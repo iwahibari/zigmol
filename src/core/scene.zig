@@ -4,7 +4,7 @@
 const std = @import("std");
 const structure = @import("structure.zig");
 const Structure = structure.Structure;
-const elements = @import("elements.zig");
+const schemes = @import("schemes.zig");
 const Camera = @import("../render/camera.zig").Camera;
 const math = @import("../render/math.zig");
 
@@ -17,11 +17,7 @@ pub const Dirty = struct {
     models: bool = false,
 };
 
-/// Chain palette (first two are the mock's chain A/B colors).
-pub const chain_palette = [_][3]u8{
-    .{ 0xf0, 0x8a, 0x7e }, .{ 0x7b, 0x74, 0xf0 }, .{ 0x5f, 0xc8, 0x8f }, .{ 0xf0, 0xc0, 0x5a }, .{ 0x66, 0xc2, 0xe8 },
-    .{ 0xe0, 0x87, 0xd6 }, .{ 0xb8, 0xd4, 0x5a }, .{ 0xf0, 0xa0, 0x66 }, .{ 0x8c, 0xa0, 0xf0 }, .{ 0x5a, 0xd4, 0xc0 },
-};
+pub const chain_palette = schemes.chain_palette;
 
 pub const accent = [3]u8{ 0xf5, 0xc8, 0x4c };
 
@@ -134,16 +130,9 @@ pub const Scene = struct {
 /// Default look: element colors with carbons in the chain color; representation per SPEC
 /// (sticks for everything; large structures fall back to lines).
 pub fn applyDefaultStyle(s: *Structure, repr: structure.Repr) void {
-    for (0..s.atomCount()) |i| {
-        const z = s.atom_element[i];
-        var col = elements.info(z).color;
-        if (z == 6) {
-            const chain = s.residueOfAtom(i).chain;
-            col = chain_palette[chain % chain_palette.len];
-        }
-        s.atom_color[i] = .{ col[0], col[1], col[2], 255 };
-        s.atom_repr[i] = repr;
-    }
+    schemes.apply(s, null, .bychain);
+    schemes.apply(s, null, .byhetero);
+    @memset(s.atom_repr, repr);
 }
 
 pub fn defaultReprFor(atom_count: usize) structure.Repr {
