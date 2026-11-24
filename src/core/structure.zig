@@ -25,6 +25,9 @@ pub const Repr = packed struct(u8) {
 
 pub const SecondaryStructure = enum(u8) { none = 0, helix = 1, strand = 2 };
 
+/// Per-atom label state set by the `label` command.
+pub const Label = enum(u8) { none = 0, atom = 1, residue = 2 };
+
 pub const Chain = struct {
     id: [4]u8, // chain id, NUL padded
     residue_start: u32,
@@ -77,7 +80,7 @@ pub const Structure = struct {
     // --- per-atom display data
     atom_color: [][4]u8 = &.{},
     atom_repr: []Repr = &.{},
-    atom_label: []bool = &.{},
+    atom_label: []Label = &.{},
     /// Selection bitset (the single selection shared by 3D, sequence and commands).
     selected: std.DynamicBitSetUnmanaged = .{},
 
@@ -138,10 +141,10 @@ pub const Structure = struct {
         self.atom_hetero = try a.alloc(bool, n);
         self.atom_color = try a.alloc([4]u8, n);
         self.atom_repr = try a.alloc(Repr, n);
-        self.atom_label = try a.alloc(bool, n);
+        self.atom_label = try a.alloc(Label, n);
         @memset(self.atom_color, .{ 0x90, 0x90, 0x90, 0xff });
         @memset(self.atom_repr, Repr.none);
-        @memset(self.atom_label, false);
+        @memset(self.atom_label, .none);
         self.selected = try std.DynamicBitSetUnmanaged.initEmpty(a, n);
         self.frames = try a.alloc([]f32, frame_count);
         for (self.frames) |*f| f.* = try a.alloc(f32, 3 * n);
@@ -183,14 +186,42 @@ pub const Structure = struct {
     }
 };
 
+const amino_acids = [_][]const u8{
+    "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE", "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL",
+    "MSE", "SEC", "PYL", "ASX", "GLX", "UNK",
+};
+const amino_one = "ARNDCQEGHILKMFPSTWYVMUOBZX";
+const nucleotides = [_][]const u8{ "A", "C", "G", "U", "I", "DA", "DC", "DG", "DT", "DI", "N" };
+
+pub fn isAminoAcid(name: []const u8) bool {
+    for (amino_acids) |s| if (std.mem.eql(u8, s, name)) return true;
+    return false;
+}
+
+pub fn isNucleotide(name: []const u8) bool {
+    for (nucleotides) |s| if (std.mem.eql(u8, s, name)) return true;
+    return false;
+}
+
+/// One-letter code for the sequence panel ('x' for non-standard residues).
+pub fn oneLetter(name: []const u8) u8 {
+    for (amino_acids, 0..) |s, i| if (std.mem.eql(u8, s, name)) return amino_one[i];
+    for (nucleotides) |s| if (std.mem.eql(u8, s, name)) return name[name.len - 1];
+    return 'x';
+}
+
+/// Backbone atom names of polymer residues (protein: N CA C O OXT; nucleic: sugar-phosphate).
+pub fn isBackboneAtom(atom: []const u8, nucleic: bool) bool {
+    const protein_bb = [_][]const u8{ "N", "CA", "C", "O", "OXT" };
+    const nucleic_bb = [_][]const u8{ "P", "OP1", "OP2", "OP3", "O5'", "C5'", "C4'", "O4'", "C3'", "O3'", "C2'", "O2'", "C1'" };
+    const list: []const []const u8 = if (nucleic) &nucleic_bb else &protein_bb;
+    for (list) |s| if (std.mem.eql(u8, s, atom)) return true;
+    return false;
+}
+
 /// Standard polymer residue names (amino acids + nucleotides).
 pub fn isStandardResidue(name: []const u8) bool {
-    const std_names = [_][]const u8{
-        "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE", "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL",
-        "MSE", "SEC", "PYL", "ASX", "GLX", "UNK", "A",   "C",   "G",   "U",   "I",   "DA",  "DC",  "DG",  "DT",  "DI",  "N",
-    };
-    for (std_names) |s| if (std.mem.eql(u8, s, name)) return true;
-    return false;
+    return isAminoAcid(name) or isNucleotide(name);
 }
 
 pub fn isWater(name: []const u8) bool {

@@ -137,4 +137,5 @@ test {
     _ = @import("core/scene.zig");
     _ = @import("render/math.zig");
     _ = @import("render/camera.zig");
+    _ = @import("cmd/spec.zig");
 }
