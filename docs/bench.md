@@ -1,4 +1,4 @@
-# ベンチマーク（M1 時点）
+# ベンチマーク（M1 時点。M2 のコマンド層追加後も 1AON 377 fps / 4HHB 1,626 fps で変化なし）
 
 `zig build bench -Doptimize=ReleaseFast` の結果。各構造を `zigmol <id> --bench --no-libdecor` で開き、
 300 フレーム回転させて計測した（vsync なし）。数値は docs/SPEC.md §10 の目標と比較するための実測値。
