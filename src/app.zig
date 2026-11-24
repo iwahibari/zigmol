@@ -122,8 +122,8 @@ pub const App = struct {
         const s = try loader.open(self.gpa, self.io, spec, self.opts.cache_dir, &timing);
         self.load_timing = timing;
         self.scene.closeAll();
-        const repr = self.opts.repr orelse scene_mod.defaultReprFor(s.atomCount());
-        try self.scene.addModel(s, repr);
+        self.scene.default_repr = self.opts.repr;
+        _ = try self.scene.addModel(s);
         log.info("open {s}: {d} atoms, {d} residues, {d} chains, {d} bonds, {d} frame(s) — read {d:.0} ms, parse {d:.0} ms, bonds {d:.0} ms", .{
             spec, s.atomCount(), s.residues.len, s.chains.len, s.bonds.len, s.frames.len, timing.read_ms, timing.parse_ms, timing.bonds_ms,
         });

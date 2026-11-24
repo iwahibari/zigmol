@@ -1,0 +1,796 @@
+//! Command engine: the single path through which GUI, command tab, chat and
+//! plugins change scene state (CLAUDE.md 設計ルール). Parses a line, dispatches
+//! to the registry, records what changed for undo, and logs every command.
+const std = @import("std");
+const log = @import("../log.zig");
+const spec = @import("spec.zig");
+const registry = @import("registry.zig");
+const commands = @import("commands.zig");
+const scene_mod = @import("../core/scene.zig");
+const Scene = scene_mod.Scene;
+const structure = @import("../core/structure.zig");
+const Structure = structure.Structure;
+const Camera = @import("../render/camera.zig").Camera;
+const settings_mod = @import("../platform/settings.zig");
+const Settings = settings_mod.Settings;
+const loader = @import("../io/loader.zig");
+
+pub const RunError = error{ CommandFailed, OutOfMemory };
+
+/// Structured result of one command (docs/SPEC.md §6: "結果を構造化データで返す").
+pub const Result = struct {
+    /// Atoms affected (0 when not applicable).
+    count: usize = 0,
+    /// Human readable summary; valid until the next command runs.
+    message: []const u8 = "",
+};
+
+pub const Outcome = struct {
+    ok: bool,
+    count: usize = 0,
+    message: []const u8 = "",
+    /// Byte offset of the error in the line, when known.
+    err_pos: ?usize = null,
+};
+
+pub const Token = struct { text: []const u8, pos: usize };
+
+/// Cursor over the argument text of one command.
+pub const Args = struct {
+    line: []const u8,
+    i: usize,
+
+    pub fn skipSpaces(a: *Args) void {
+        while (a.i < a.line.len and (a.line[a.i] == ' ' or a.line[a.i] == '\t')) a.i += 1;
+    }
+
+    pub fn atEnd(a: *Args) bool {
+        a.skipSpaces();
+        return a.i >= a.line.len;
+    }
+
+    /// Next whitespace-separated word (double quotes group words).
+    pub fn next(a: *Args) ?Token {
+        a.skipSpaces();
+        if (a.i >= a.line.len) return null;
+        const start = a.i;
+        if (a.line[a.i] == '"') {
+            a.i += 1;
+            const s = a.i;
+            while (a.i < a.line.len and a.line[a.i] != '"') a.i += 1;
+            const t = a.line[s..a.i];
+            if (a.i < a.line.len) a.i += 1;
+            return .{ .text = t, .pos = start };
+        }
+        while (a.i < a.line.len and a.line[a.i] != ' ' and a.line[a.i] != '\t') a.i += 1;
+        return .{ .text = a.line[start..a.i], .pos = start };
+    }
+
+    pub fn peek(a: *Args) ?Token {
+        const save = a.i;
+        defer a.i = save;
+        return a.next();
+    }
+
+    /// Everything left (trimmed), consumed.
+    pub fn rest(a: *Args) []const u8 {
+        a.skipSpaces();
+        const r = std.mem.trimEnd(u8, a.line[a.i..], " \t");
+        a.i = a.line.len;
+        return r;
+    }
+};
+
+pub const EditKind = enum {
+    colors,
+    repr,
+    labels,
+
+    fn elemSize(k: EditKind) usize {
+        return switch (k) {
+            .colors => 4,
+            .repr => 1,
+            .labels => 1,
+        };
+    }
+};
+
+const Snapshot = struct { model: usize, kind: EditKind, data: []u8 };
+const Delta = struct { model: usize, kind: EditKind, idx: []u32, old: []u8 };
+const SelSnap = struct { model: usize, bits: std.DynamicBitSetUnmanaged };
+
+/// What one command changed, enough to reverse it.
+const UndoEntry = struct {
+    text: []u8 = &.{},
+    snapshots: std.ArrayList(Snapshot) = .empty, // arena; only while recording
+    deltas: std.ArrayList(Delta) = .empty,
+    selections: std.ArrayList(SelSnap) = .empty,
+    camera: ?Camera = null,
+    view: ?scene_mod.ViewSettings = null,
+    setting: ?struct { index: usize, old: settings_mod.Value } = null,
+
+    fn isEmpty(e: *const UndoEntry) bool {
+        return e.deltas.items.len == 0 and e.selections.items.len == 0 and e.camera == null and e.view == null and e.setting == null;
+    }
+
+    fn deinit(e: *UndoEntry, gpa: std.mem.Allocator) void {
+        gpa.free(e.text);
+        for (e.deltas.items) |d| {
+            gpa.free(d.idx);
+            gpa.free(d.old);
+        }
+        e.deltas.deinit(gpa);
+        for (e.selections.items) |*s| s.bits.deinit(gpa);
+        e.selections.deinit(gpa);
+        if (e.setting) |s| if (s.old == .string) gpa.free(s.old.string);
+        e.* = .{};
+    }
+};
+
+pub const TranscriptLine = struct {
+    kind: enum { input, output, err },
+    text: []const u8,
+};
+
+/// Per-command state handed to command implementations.
+pub const Context = struct {
+    engine: *Engine,
+    arena: std.mem.Allocator,
+    source: log.Source,
+
+    pub fn scene(ctx: *Context) *Scene {
+        return ctx.engine.scene;
+    }
+
+    pub fn models(ctx: *Context) []const *Structure {
+        return ctx.engine.scene.models.items;
+    }
+
+    /// Fail with a message (and optional position in the line).
+    pub fn fail(ctx: *Context, pos: ?usize, comptime fmt: []const u8, args: anytype) RunError {
+        ctx.engine.err_text = std.fmt.allocPrint(ctx.arena, fmt, args) catch "error";
+        ctx.engine.err_pos = pos;
+        return error.CommandFailed;
+    }
+
+    /// `unknown <what> 'word' — did you mean 'x'?`
+    pub fn failUnknown(ctx: *Context, tok: Token, what: []const u8, suggestion: ?[]const u8) RunError {
+        if (suggestion) |s| return ctx.fail(tok.pos, "unknown {s} '{s}' — did you mean '{s}'?", .{ what, tok.text, s });
+        return ctx.fail(tok.pos, "unknown {s} '{s}'", .{ what, tok.text });
+    }
+
+    pub fn requireModels(ctx: *Context) RunError!void {
+        if (ctx.models().len == 0) return ctx.fail(null, "no structure is open — use: open <file|PDB id>", .{});
+    }
+
+    /// Parse a specifier prefix at the cursor; null when the text does not start with one.
+    pub fn parseSpec(ctx: *Context, args: *Args) RunError!?spec.Set {
+        args.skipSpaces();
+        var diag: spec.Diag = .{};
+        const parsed = spec.parse(ctx.arena, args.line[args.i..], &diag) catch |e| switch (e) {
+            error.Syntax => return ctx.fail(args.i + diag.pos, "{s}", .{diag.msg}),
+            error.OutOfMemory => return error.OutOfMemory,
+        };
+        if (parsed.root == null) return null;
+        args.i += parsed.consumed;
+        return try spec.evaluate(ctx.arena, ctx.models(), parsed);
+    }
+
+    /// Target of a command: the specifier at the cursor, else the selection, else everything.
+    pub fn target(ctx: *Context, args: *Args) RunError!spec.Set {
+        if (try ctx.parseSpec(args)) |s| return s;
+        const sel = try spec.Set.fromSelection(ctx.arena, ctx.models());
+        if (!sel.isEmpty()) return sel;
+        return spec.Set.initFull(ctx.arena, ctx.models());
+    }
+
+    /// Reject a leftover word; suggests a keyword when it looks like a misspelled specifier.
+    pub fn rejectExtra(ctx: *Context, args: *Args) RunError!void {
+        const tok = args.next() orelse return;
+        return ctx.failUnknown(tok, "keyword", spec.suggestKeyword(tok.text));
+    }
+
+    // --- undo recording
+
+    /// Record the state of a per-atom array before the command changes it.
+    pub fn beginEdit(ctx: *Context, model: usize, kind: EditKind) RunError!void {
+        const e = &ctx.engine.pending;
+        if (!ctx.engine.recording) return;
+        for (e.snapshots.items) |s| if (s.model == model and s.kind == kind) return;
+        const bytes = ctx.engine.editBytes(model, kind);
+        try e.snapshots.append(ctx.arena, .{ .model = model, .kind = kind, .data = try ctx.arena.dupe(u8, bytes) });
+    }
+
+    pub fn beginSelection(ctx: *Context) RunError!void {
+        const eng = ctx.engine;
+        if (!eng.recording or eng.pending.selections.items.len > 0) return;
+        for (ctx.models(), 0..) |m, i| {
+            try eng.pending.selections.append(eng.gpa, .{ .model = i, .bits = try m.selected.clone(eng.gpa) });
+        }
+    }
+
+    pub fn beginCamera(ctx: *Context) void {
+        if (!ctx.engine.recording or ctx.engine.pending.camera != null) return;
+        ctx.engine.pending.camera = ctx.engine.scene.camera;
+    }
+
+    pub fn beginView(ctx: *Context) void {
+        if (!ctx.engine.recording or ctx.engine.pending.view != null) return;
+        ctx.engine.pending.view = ctx.engine.scene.view;
+    }
+
+    pub fn beginSetting(ctx: *Context, index: usize) RunError!void {
+        if (!ctx.engine.recording or ctx.engine.pending.setting != null) return;
+        var old = ctx.engine.settings.get(index);
+        if (old == .string) old = .{ .string = try ctx.engine.gpa.dupe(u8, old.string) };
+        ctx.engine.pending.setting = .{ .index = index, .old = old };
+    }
+
+    /// Successful result with a formatted message (allocated in the command arena).
+    pub fn ok(ctx: *Context, count: usize, comptime fmt: []const u8, args: anytype) Result {
+        return .{ .count = count, .message = std.fmt.allocPrint(ctx.arena, fmt, args) catch "" };
+    }
+
+    pub fn redraw(ctx: *Context) void {
+        ctx.engine.needs_redraw = true;
+    }
+};
+
+pub const Engine = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    scene: *Scene,
+    settings: *Settings,
+    registry: registry.Registry = .{ .commands = &commands.all },
+    /// Where `open <PDB id>` caches downloads.
+    cache_dir: []const u8 = ".",
+    arena_state: std.heap.ArenaAllocator,
+    undo_stack: std.ArrayList(UndoEntry) = .empty,
+    redo_stack: std.ArrayList([]u8) = .empty,
+    max_undo: usize = 100,
+    pending: UndoEntry = .{},
+    recording: bool = false,
+    preview_entry: ?UndoEntry = null,
+    /// Input history of the command tab (oldest first).
+    history: std.ArrayList([]u8) = .empty,
+    transcript: std.ArrayList(TranscriptLine) = .empty,
+    err_text: []const u8 = "",
+    err_pos: ?usize = null,
+    /// Set by `quit`; the app exits its loop.
+    quit_requested: bool = false,
+    /// Set by commands that change the picture without touching scene.dirty (camera, labels, bg).
+    needs_redraw: bool = false,
+    /// Set by `open`/`close` so the app can refresh model-dependent UI.
+    models_changed: bool = false,
+    /// Set by `setting` so the app re-applies persistent settings.
+    settings_changed: bool = false,
+    /// Timing of the last `open` (for the HUD/bench).
+    last_timing: loader.Timing = .{},
+    /// Last preset applied (quick bar highlight).
+    preset: u8 = 1,
+    /// Nesting depth of `run` scripts.
+    script_depth: u8 = 0,
+
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, scene: *Scene, settings: *Settings) Engine {
+        return .{ .gpa = gpa, .io = io, .scene = scene, .settings = settings, .arena_state = std.heap.ArenaAllocator.init(gpa) };
+    }
+
+    pub fn deinit(self: *Engine) void {
+        self.clearHistory();
+        self.undo_stack.deinit(self.gpa);
+        self.redo_stack.deinit(self.gpa);
+        if (self.preview_entry) |*p| p.deinit(self.gpa);
+        for (self.history.items) |h| self.gpa.free(h);
+        self.history.deinit(self.gpa);
+        for (self.transcript.items) |t| self.gpa.free(t.text);
+        self.transcript.deinit(self.gpa);
+        self.pending.deinit(self.gpa);
+        self.arena_state.deinit();
+    }
+
+    /// Forget undo/redo history (after open/close, when model indices change).
+    pub fn clearHistory(self: *Engine) void {
+        for (self.undo_stack.items) |*e| e.deinit(self.gpa);
+        self.undo_stack.clearRetainingCapacity();
+        for (self.redo_stack.items) |t| self.gpa.free(t);
+        self.redo_stack.clearRetainingCapacity();
+    }
+
+    pub fn canUndo(self: *const Engine) bool {
+        return self.undo_stack.items.len > 0;
+    }
+
+    pub fn canRedo(self: *const Engine) bool {
+        return self.redo_stack.items.len > 0;
+    }
+
+    /// Run a line (possibly several `;`-separated commands) from `source`,
+    /// logging it and recording the command-tab transcript.
+    pub fn run(self: *Engine, source: log.Source, line: []const u8) Outcome {
+        const trimmed = std.mem.trim(u8, line, " \t\r\n");
+        if (trimmed.len == 0) return .{ .ok = true };
+        log.command(source, trimmed);
+        if (source == .cmd) {
+            self.addTranscript(.input, trimmed);
+            self.addHistory(trimmed);
+        }
+        var outcome: Outcome = .{ .ok = true };
+        var it = StatementIterator{ .line = trimmed };
+        while (it.next()) |stmt| {
+            const text = std.mem.trim(u8, stmt.text, " \t");
+            if (text.len == 0) continue;
+            if (std.mem.startsWith(u8, text, "run ") or std.mem.eql(u8, text, "run")) {
+                const o = self.runScript(source, std.mem.trim(u8, text[3..], " \t\""));
+                if (!o.ok) return o;
+                outcome = o;
+                continue;
+            }
+            const res = self.execute(source, text) catch |e| {
+                const msg = switch (e) {
+                    error.CommandFailed => self.err_text,
+                    error.OutOfMemory => "out of memory",
+                };
+                outcome = .{ .ok = false, .message = msg, .err_pos = if (self.err_pos) |p| p + stmt.pos else null };
+                log.err("{s}", .{msg});
+                if (source == .cmd) self.addTranscript(.err, msg);
+                return outcome;
+            };
+            outcome.count = res.count;
+            outcome.message = res.message;
+            if (res.message.len > 0 and source == .cmd) self.addTranscript(.output, res.message);
+        }
+        return outcome;
+    }
+
+    /// `run <file>`: execute a script line by line (comments start with #).
+    fn runScript(self: *Engine, source: log.Source, path: []const u8) Outcome {
+        if (path.len == 0) return self.failOutcome(source, "usage: run <file>");
+        if (self.script_depth >= 8) return self.failOutcome(source, "run: scripts nested too deeply");
+        const text = std.Io.Dir.cwd().readFileAlloc(self.io, path, self.gpa, .limited(64 << 20)) catch |e| {
+            var buf: [256]u8 = undefined;
+            return self.failOutcome(source, std.fmt.bufPrint(&buf, "run: cannot read '{s}': {s}", .{ path, @errorName(e) }) catch "run: cannot read file");
+        };
+        defer self.gpa.free(text);
+        self.script_depth += 1;
+        defer self.script_depth -= 1;
+        var n: usize = 0;
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |raw| {
+            const line = std.mem.trim(u8, raw[0 .. std.mem.indexOfScalar(u8, raw, '#') orelse raw.len], " \t\r");
+            if (line.len == 0) continue;
+            const o = self.run(source, line);
+            if (!o.ok) return o;
+            n += 1;
+        }
+        var buf: [128]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "run {s}: {d} commands", .{ path, n }) catch "run: done";
+        const arena = self.arena_state.allocator();
+        const owned = arena.dupe(u8, msg) catch msg;
+        if (source == .cmd) self.addTranscript(.output, owned);
+        return .{ .ok = true, .count = n, .message = owned };
+    }
+
+    fn failOutcome(self: *Engine, source: log.Source, msg: []const u8) Outcome {
+        log.err("{s}", .{msg});
+        const arena = self.arena_state.allocator();
+        const owned = arena.dupe(u8, msg) catch msg;
+        if (source == .cmd) self.addTranscript(.err, owned);
+        return .{ .ok = false, .message = owned };
+    }
+
+    const StatementIterator = struct {
+        line: []const u8,
+        i: usize = 0,
+
+        fn next(it: *StatementIterator) ?struct { text: []const u8, pos: usize } {
+            if (it.i > it.line.len) return null;
+            const start = it.i;
+            var in_quote = false;
+            while (it.i < it.line.len) : (it.i += 1) {
+                const ch = it.line[it.i];
+                if (ch == '"') in_quote = !in_quote;
+                if (ch == ';' and !in_quote) break;
+            }
+            const text = it.line[start..it.i];
+            it.i += 1;
+            return .{ .text = text, .pos = start };
+        }
+    };
+
+    /// Execute exactly one command. The result message lives in the engine arena
+    /// until the next call.
+    pub fn execute(self: *Engine, source: log.Source, text: []const u8) RunError!Result {
+        _ = self.arena_state.reset(.retain_capacity);
+        const arena = self.arena_state.allocator();
+        self.err_text = "";
+        self.err_pos = null;
+        var ctx: Context = .{ .engine = self, .arena = arena, .source = source };
+        var args: Args = .{ .line = text, .i = 0 };
+        const name_tok = args.next() orelse return .{};
+        const cmd = self.registry.find(name_tok.text) orelse return ctx.failUnknown(name_tok, "command", self.registry.suggest(name_tok.text));
+
+        self.pending.deinit(self.gpa);
+        self.recording = cmd.undoable;
+        defer self.recording = false;
+
+        const result = cmd.run(&ctx, &args) catch |e| {
+            // roll back partial edits so a failed command leaves no trace
+            self.rollbackPending();
+            self.pending.deinit(self.gpa);
+            return e;
+        };
+        if (cmd.undoable) {
+            try self.finalizePending(text);
+        } else {
+            self.pending.deinit(self.gpa);
+        }
+        return result;
+    }
+
+    fn editBytes(self: *Engine, model: usize, kind: EditKind) []u8 {
+        const m = self.scene.models.items[model];
+        return switch (kind) {
+            .colors => std.mem.sliceAsBytes(m.atom_color),
+            .repr => std.mem.sliceAsBytes(m.atom_repr),
+            .labels => std.mem.sliceAsBytes(m.atom_label),
+        };
+    }
+
+    fn markDirty(self: *Engine, kind: EditKind) void {
+        switch (kind) {
+            .colors => self.scene.dirty.colors = true,
+            .repr => self.scene.dirty.geometry = true,
+            .labels => self.needs_redraw = true,
+        }
+    }
+
+    fn rollbackPending(self: *Engine) void {
+        for (self.pending.snapshots.items) |s| {
+            if (s.model >= self.scene.models.items.len) continue;
+            @memcpy(self.editBytes(s.model, s.kind), s.data);
+            self.markDirty(s.kind);
+        }
+        self.applyEntry(&self.pending);
+    }
+
+    /// Turn full snapshots into sparse deltas and push the entry on the undo stack.
+    fn finalizePending(self: *Engine, text: []const u8) RunError!void {
+        var e = &self.pending;
+        for (e.snapshots.items) |s| {
+            if (s.model >= self.scene.models.items.len) continue;
+            const now = self.editBytes(s.model, s.kind);
+            const sz = s.kind.elemSize();
+            const n = now.len / sz;
+            var count: usize = 0;
+            for (0..n) |i| {
+                if (!std.mem.eql(u8, now[i * sz .. (i + 1) * sz], s.data[i * sz .. (i + 1) * sz])) count += 1;
+            }
+            if (count == 0) continue;
+            const idx = try self.gpa.alloc(u32, count);
+            errdefer self.gpa.free(idx);
+            const old = try self.gpa.alloc(u8, count * sz);
+            var k: usize = 0;
+            for (0..n) |i| {
+                if (!std.mem.eql(u8, now[i * sz .. (i + 1) * sz], s.data[i * sz .. (i + 1) * sz])) {
+                    idx[k] = @intCast(i);
+                    @memcpy(old[k * sz .. (k + 1) * sz], s.data[i * sz .. (i + 1) * sz]);
+                    k += 1;
+                }
+            }
+            try e.deltas.append(self.gpa, .{ .model = s.model, .kind = s.kind, .idx = idx, .old = old });
+        }
+        e.snapshots = .empty;
+        // drop selection snapshots that did not change
+        var i: usize = 0;
+        while (i < e.selections.items.len) {
+            const s = &e.selections.items[i];
+            if (s.model < self.scene.models.items.len and self.scene.models.items[s.model].selected.eql(s.bits)) {
+                s.bits.deinit(self.gpa);
+                _ = e.selections.swapRemove(i);
+            } else i += 1;
+        }
+        if (e.camera) |c| if (std.meta.eql(c, self.scene.camera)) {
+            e.camera = null;
+        };
+        if (e.view) |v| if (std.meta.eql(v, self.scene.view)) {
+            e.view = null;
+        };
+        if (e.isEmpty()) {
+            e.deinit(self.gpa);
+            return;
+        }
+        e.text = try self.gpa.dupe(u8, text);
+        const entry = e.*;
+        self.pending = .{};
+        if (self.undo_stack.items.len >= self.max_undo) {
+            var first = self.undo_stack.orderedRemove(0);
+            first.deinit(self.gpa);
+        }
+        try self.undo_stack.append(self.gpa, entry);
+        for (self.redo_stack.items) |t| self.gpa.free(t);
+        self.redo_stack.clearRetainingCapacity();
+    }
+
+    /// Restore the state recorded in `e`.
+    fn applyEntry(self: *Engine, e: *const UndoEntry) void {
+        for (e.deltas.items) |d| {
+            if (d.model >= self.scene.models.items.len) continue;
+            const bytes = self.editBytes(d.model, d.kind);
+            const sz = d.kind.elemSize();
+            for (d.idx, 0..) |i, k| @memcpy(bytes[i * sz .. (i + 1) * sz], d.old[k * sz .. (k + 1) * sz]);
+            self.markDirty(d.kind);
+        }
+        for (e.selections.items) |s| {
+            if (s.model >= self.scene.models.items.len) continue;
+            const m = self.scene.models.items[s.model];
+            if (m.selected.capacity() < s.bits.bit_length) continue;
+            m.selected.unsetAll();
+            m.selected.setUnion(s.bits);
+            self.scene.dirty.colors = true;
+        }
+        if (e.camera) |c| {
+            self.scene.camera = c;
+            self.needs_redraw = true;
+        }
+        if (e.view) |v| {
+            self.scene.view = v;
+            self.needs_redraw = true;
+        }
+        if (e.setting) |s| self.settings.setValue(s.index, s.old);
+    }
+
+    /// Undo the last command; returns its text (arena) or null when nothing to undo.
+    pub fn undo(self: *Engine) ?[]const u8 {
+        var e = self.undo_stack.pop() orelse return null;
+        self.applyEntry(&e);
+        self.redo_stack.append(self.gpa, e.text) catch self.gpa.free(e.text);
+        e.text = &.{};
+        e.deinit(self.gpa);
+        const last = self.redo_stack.items[self.redo_stack.items.len - 1];
+        return last;
+    }
+
+    /// Re-run the last undone command (returns its text or null).
+    pub fn redo(self: *Engine, source: log.Source) RunError!?[]const u8 {
+        const text = self.redo_stack.pop() orelse return null;
+        defer self.gpa.free(text);
+        // execute() clears the redo stack on success; keep the remaining entries
+        const keep = try self.gpa.dupe([]u8, self.redo_stack.items);
+        defer self.gpa.free(keep);
+        self.redo_stack.clearRetainingCapacity();
+        _ = try self.execute(source, text);
+        try self.redo_stack.appendSlice(self.gpa, keep);
+        const arena = self.arena_state.allocator();
+        return try arena.dupe(u8, text);
+    }
+
+    // --- live preview (color picker drags): run a command without logging it,
+    // undo it before the next preview, and commit by running the final command normally.
+
+    pub fn preview(self: *Engine, text: []const u8) void {
+        self.cancelPreview();
+        _ = self.execute(.gui, text) catch return;
+        // move the entry just pushed on the undo stack into the preview slot
+        if (self.undo_stack.items.len > 0) {
+            const e = self.undo_stack.pop().?;
+            self.preview_entry = e;
+        }
+    }
+
+    pub fn cancelPreview(self: *Engine) void {
+        if (self.preview_entry) |*e| {
+            self.applyEntry(e);
+            e.deinit(self.gpa);
+            self.preview_entry = null;
+        }
+    }
+
+    pub fn commitPreview(self: *Engine, source: log.Source, text: []const u8) Outcome {
+        self.cancelPreview();
+        return self.run(source, text);
+    }
+
+    // --- transcript / history
+
+    fn addTranscript(self: *Engine, kind: @FieldType(TranscriptLine, "kind"), text: []const u8) void {
+        const dup = self.gpa.dupe(u8, text) catch return;
+        if (self.transcript.items.len >= 2000) self.gpa.free(self.transcript.orderedRemove(0).text);
+        self.transcript.append(self.gpa, .{ .kind = kind, .text = dup }) catch self.gpa.free(dup);
+    }
+
+    /// Add a line to the transcript from outside (e.g. completion candidates).
+    pub fn note(self: *Engine, text: []const u8) void {
+        self.addTranscript(.output, text);
+    }
+
+    fn addHistory(self: *Engine, text: []const u8) void {
+        if (self.history.items.len > 0 and std.mem.eql(u8, self.history.items[self.history.items.len - 1], text)) return;
+        const dup = self.gpa.dupe(u8, text) catch return;
+        if (self.history.items.len >= 200) self.gpa.free(self.history.orderedRemove(0));
+        self.history.append(self.gpa, dup) catch self.gpa.free(dup);
+    }
+};
+
+// ---------------------------------------------------------------- tests
+
+const fixtures = @import("fixtures");
+const pdb = @import("../io/pdb.zig");
+const bonds = @import("../core/bonds.zig");
+
+const TestEnv = struct {
+    scene: Scene,
+    settings: Settings,
+    engine: Engine,
+
+    fn init(gpa: std.mem.Allocator) !*TestEnv {
+        const env = try gpa.create(TestEnv);
+        env.scene = Scene.init(gpa);
+        env.settings = Settings.init(gpa, std.testing.io);
+        env.engine = Engine.init(gpa, std.testing.io, &env.scene, &env.settings);
+        const s = try gpa.create(Structure);
+        s.* = Structure.init(gpa);
+        try pdb.parse(gpa, s, fixtures.crn_pdb);
+        try bonds.infer(gpa, s);
+        s.name = "1crn";
+        _ = try env.scene.addModel(s);
+        return env;
+    }
+
+    fn deinit(env: *TestEnv, gpa: std.mem.Allocator) void {
+        env.engine.deinit();
+        env.settings.deinit();
+        env.scene.deinit();
+        gpa.destroy(env);
+    }
+
+    fn run(env: *TestEnv, line: []const u8) Outcome {
+        return env.engine.run(.cmd, line);
+    }
+};
+
+test "select, color, undo and redo" {
+    const gpa = std.testing.allocator;
+    var env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    const s = env.scene.models.items[0];
+
+    var o = env.run("select :1-10");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(@as(usize, 10), spec.Set.residueCount(&(try spec.Set.fromSelection(env.engine.arena_state.allocator(), env.scene.models.items)), env.scene.models.items));
+    const n_sel = s.selectedCount();
+    try std.testing.expect(n_sel > 10);
+
+    const before = s.atom_color[0];
+    o = env.run("color sel red");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(n_sel, o.count);
+    try std.testing.expectEqual([4]u8{ 255, 0, 0, 255 }, s.atom_color[0]);
+    try std.testing.expect(env.scene.dirty.colors);
+
+    o = env.run("undo");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(before, s.atom_color[0]);
+    o = env.run("redo");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual([4]u8{ 255, 0, 0, 255 }, s.atom_color[0]);
+
+    // undo twice: color then select
+    _ = env.run("undo");
+    o = env.run("undo");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(@as(usize, 0), s.selectedCount());
+    o = env.run("undo");
+    try std.testing.expect(!o.ok); // nothing left
+}
+
+test "errors carry position and suggestions" {
+    const gpa = std.testing.allocator;
+    var env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+
+    var o = env.run("colr /A red");
+    try std.testing.expect(!o.ok);
+    try std.testing.expect(std.mem.indexOf(u8, o.message, "did you mean 'color'") != null);
+
+    o = env.run("select ligad");
+    try std.testing.expect(!o.ok);
+    try std.testing.expect(std.mem.indexOf(u8, o.message, "did you mean 'ligand'") != null);
+    try std.testing.expectEqual(@as(?usize, 7), o.err_pos);
+
+    o = env.run("color /A rde");
+    try std.testing.expect(!o.ok);
+    try std.testing.expect(std.mem.indexOf(u8, o.message, "did you mean 'red'") != null);
+
+    o = env.run("color /A &");
+    try std.testing.expect(!o.ok);
+    try std.testing.expect(std.mem.indexOf(u8, o.message, "after '&'") != null);
+
+    // a failing command leaves no undo entry
+    try std.testing.expect(!env.engine.canUndo());
+}
+
+test "show/hide/label/set/view and multiple statements" {
+    const gpa = std.testing.allocator;
+    var env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    const s = env.scene.models.items[0];
+
+    var o = env.run("show :1-5 spheres; hide :1-5 sticks");
+    try std.testing.expect(o.ok);
+    try std.testing.expect(s.atom_repr[0].spheres and !s.atom_repr[0].sticks);
+    try std.testing.expect(s.atom_repr[s.atomCount() - 1].sticks);
+    try std.testing.expect(env.scene.dirty.geometry);
+
+    o = env.run("label :1 atoms");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(structure.Label.atom, s.atom_label[0]);
+    o = env.run("label off");
+    try std.testing.expectEqual(structure.Label.none, s.atom_label[0]);
+
+    o = env.run("set bg white");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual([3]u8{ 255, 255, 255 }, env.scene.view.bg);
+    _ = env.run("undo");
+    try std.testing.expectEqual([3]u8{ 0, 0, 0 }, env.scene.view.bg);
+
+    const d0 = env.scene.camera.distance;
+    o = env.run("view :1");
+    try std.testing.expect(o.ok);
+    try std.testing.expect(env.scene.camera.distance < d0);
+    o = env.run("turn y 90; zoom 2");
+    try std.testing.expect(o.ok);
+    _ = env.run("undo"); // zoom
+    _ = env.run("undo"); // turn
+    _ = env.run("undo"); // view
+    try std.testing.expectApproxEqAbs(d0, env.scene.camera.distance, 1e-4);
+
+    o = env.run("color bychain; color byhetero");
+    try std.testing.expect(o.ok);
+    o = env.run("color bfactor");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(s.atomCount(), o.count);
+
+    o = env.run("setting mouse.zoom_invert on");
+    try std.testing.expect(o.ok);
+    try std.testing.expect(env.settings.getBool("mouse.zoom_invert"));
+    _ = env.run("undo");
+    try std.testing.expect(!env.settings.getBool("mouse.zoom_invert"));
+    o = env.run("setting render.quality ultra");
+    try std.testing.expect(!o.ok);
+
+    o = env.run("help color");
+    try std.testing.expect(o.ok);
+    try std.testing.expect(std.mem.indexOf(u8, o.message, "color [spec]") != null);
+}
+
+test "preview runs silently and commit logs once" {
+    const gpa = std.testing.allocator;
+    var env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    env.engine.preview("set bg #ff0000");
+    try std.testing.expectEqual([3]u8{ 255, 0, 0 }, env.scene.view.bg);
+    env.engine.preview("set bg #00ff00");
+    try std.testing.expectEqual([3]u8{ 0, 255, 0 }, env.scene.view.bg);
+    try std.testing.expect(!env.engine.canUndo());
+    const o = env.engine.commitPreview(.gui, "set bg #0000ff");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual([3]u8{ 0, 0, 255 }, env.scene.view.bg);
+    try std.testing.expectEqual(@as(usize, 1), env.engine.undo_stack.items.len);
+    env.engine.preview("set bg #ffffff");
+    env.engine.cancelPreview();
+    try std.testing.expectEqual([3]u8{ 0, 0, 255 }, env.scene.view.bg);
+}
+
+test "completion" {
+    var buf: [32][]const u8 = undefined;
+    const reg: registry.Registry = .{ .commands = &commands.all };
+    const c1 = reg.complete("col", &buf);
+    try std.testing.expectEqual(@as(usize, 1), c1.items.len);
+    try std.testing.expectEqualStrings("color", c1.items[0]);
+    const c2 = reg.complete("color lig", &buf);
+    try std.testing.expectEqualStrings("ligand", c2.items[0]);
+    const c3 = reg.complete("color /A by", &buf);
+    try std.testing.expect(c3.items.len >= 2);
+    const c4 = reg.complete("select :1; sho", &buf);
+    try std.testing.expectEqualStrings("show", c4.items[0]);
+}

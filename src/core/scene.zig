@@ -21,11 +21,27 @@ pub const chain_palette = schemes.chain_palette;
 
 pub const accent = [3]u8{ 0xf5, 0xc8, 0x4c };
 
+pub const Quality = enum { low, medium, high };
+
+/// Session-only view settings changed by the `set` command (docs/SPEC.md §5:
+/// `set` affects the session, `setting` persists). Projection lives in the camera.
+pub const ViewSettings = struct {
+    bg: [3]u8 = .{ 0, 0, 0 },
+    outline: bool = true,
+    ambient_occlusion: bool = true,
+    depth_cue: bool = true,
+    shadows: bool = false,
+    quality: Quality = .high,
+};
+
 pub const Scene = struct {
     gpa: std.mem.Allocator,
     models: std.ArrayList(*Structure) = .empty,
     camera: Camera = .{},
+    view: ViewSettings = .{},
     dirty: Dirty = .{},
+    /// Representation for newly opened models (null = by size, see `defaultReprFor`).
+    default_repr: ?structure.Repr = null,
 
     pub fn init(gpa: std.mem.Allocator) Scene {
         return .{ .gpa = gpa };
@@ -39,12 +55,34 @@ pub const Scene = struct {
         self.models.deinit(self.gpa);
     }
 
-    /// Take ownership of a parsed structure, apply default style and fit the camera.
-    pub fn addModel(self: *Scene, s: *Structure, default_repr: structure.Repr) !void {
+    /// Take ownership of a parsed structure and apply the default style. The
+    /// camera is fitted when this is the first model (later models keep the view).
+    pub fn addModel(self: *Scene, s: *Structure) !usize {
         try self.models.append(self.gpa, s);
-        applyDefaultStyle(s, default_repr);
+        applyDefaultStyle(s, self.default_repr orelse defaultReprFor(s.atomCount()));
         self.dirty.models = true;
-        self.fitCamera();
+        if (self.models.items.len == 1) self.fitCamera();
+        return self.models.items.len - 1;
+    }
+
+    /// Close model `index`; later models shift down (`#3` becomes `#2`).
+    pub fn removeModel(self: *Scene, index: usize) void {
+        if (index >= self.models.items.len) return;
+        const m = self.models.orderedRemove(index);
+        m.deinit();
+        self.gpa.destroy(m);
+        self.dirty.models = true;
+    }
+
+    /// Model and local atom index of a global pick id (atoms numbered across models in order).
+    pub fn locateAtom(self: *const Scene, global: u32) ?struct { model: usize, atom: u32 } {
+        var base: u32 = 0;
+        for (self.models.items, 0..) |m, i| {
+            const n: u32 = @intCast(m.atomCount());
+            if (global < base + n) return .{ .model = i, .atom = global - base };
+            base += n;
+        }
+        return null;
     }
 
     pub fn closeAll(self: *Scene) void {
@@ -68,8 +106,9 @@ pub const Scene = struct {
         return n;
     }
 
-    pub fn fitCamera(self: *Scene) void {
-        if (self.models.items.len == 0) return;
+    /// Bounding sphere of every open model (center of the AABB, max distance).
+    pub fn boundingSphere(self: *const Scene) struct { center: math.Vec3, radius: f32 } {
+        if (self.models.items.len == 0) return .{ .center = .{ 0, 0, 0 }, .radius = 1 };
         var lo = math.vec3(std.math.inf(f32), std.math.inf(f32), std.math.inf(f32));
         var hi = -lo;
         for (self.models.items) |m| {
@@ -87,7 +126,13 @@ pub const Scene = struct {
                 r2 = @max(r2, math.dot(d, d));
             }
         }
-        self.camera.fit(center, @max(@sqrt(r2), 2.0));
+        return .{ .center = center, .radius = @max(@sqrt(r2), 2.0) };
+    }
+
+    pub fn fitCamera(self: *Scene) void {
+        if (self.models.items.len == 0) return;
+        const b = self.boundingSphere();
+        self.camera.fit(b.center, b.radius);
     }
 
     /// Selection edit from a click. `add` keeps the current selection (Ctrl+click).
@@ -152,4 +197,25 @@ test "default style colors carbons by chain" {
     try std.testing.expectEqual(chain_palette[0][0], s.atom_color[0][0]);
     try std.testing.expectEqual(@as(u8, 0x30), s.atom_color[1][0]);
     try std.testing.expect(s.atom_repr[0].sticks);
+}
+
+test "locateAtom maps global pick ids to models" {
+    const gpa = std.testing.allocator;
+    var scene = Scene.init(gpa);
+    defer scene.deinit();
+    for (0..2) |_| {
+        const s = try gpa.create(Structure);
+        s.* = Structure.init(gpa);
+        try s.allocAtoms(3, 1);
+        var b = structure.Builder.init(gpa, s);
+        defer b.deinit();
+        for (0..3) |k| try b.addAtom(.{ .name = "CA", .element = 6, .serial = @intCast(k), .chain = "A", .res_name = "GLY", .res_seq = @intCast(k), .ins_code = 0, .x = @floatFromInt(k), .y = 0, .z = 0, .occupancy = 1, .bfactor = 0, .hetero = false });
+        try b.finish();
+        _ = try scene.addModel(s);
+    }
+    try std.testing.expectEqual(@as(usize, 1), scene.locateAtom(4).?.model);
+    try std.testing.expectEqual(@as(u32, 1), scene.locateAtom(4).?.atom);
+    try std.testing.expect(scene.locateAtom(6) == null);
+    scene.removeModel(0);
+    try std.testing.expectEqual(@as(usize, 1), scene.models.items.len);
 }

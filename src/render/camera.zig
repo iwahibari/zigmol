@@ -40,6 +40,17 @@ pub const Camera = struct {
         c.rot = qy.mulq(qx).mulq(c.rot).normalized();
     }
 
+    /// Rotate about a screen axis (0 = x/right, 1 = y/up, 2 = z/viewing) by `angle` radians.
+    pub fn turn(c: *Camera, axis: u2, angle: f32) void {
+        const unit: m.Vec3 = switch (axis) {
+            0 => .{ 1, 0, 0 },
+            1 => .{ 0, 1, 0 },
+            else => .{ 0, 0, 1 },
+        };
+        const world_axis = c.rot.rotate(unit);
+        c.rot = m.Quat.fromAxisAngle(world_axis, angle).mulq(c.rot).normalized();
+    }
+
     /// Rotate about the viewing axis.
     pub fn roll(c: *Camera, angle: f32) void {
         const fwd = c.rot.rotate(.{ 0, 0, 1 });

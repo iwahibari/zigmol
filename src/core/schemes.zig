@@ -27,7 +27,11 @@ pub const Scheme = enum {
     }
 };
 
-pub const scheme_names = std.meta.fieldNames(Scheme);
+pub const scheme_names: [std.meta.fieldNames(Scheme).len][]const u8 = blk: {
+    var out: [std.meta.fieldNames(Scheme).len][]const u8 = undefined;
+    for (std.meta.fieldNames(Scheme), 0..) |f, i| out[i] = f;
+    break :blk out;
+};
 
 /// Chain palette (first two are the mock's chain A/B colors).
 pub const chain_palette = [_][3]u8{

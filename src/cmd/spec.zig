@@ -48,7 +48,11 @@ pub const Keyword = enum {
     }
 };
 
-pub const keyword_names = std.meta.fieldNames(Keyword);
+pub const keyword_names: [std.meta.fieldNames(Keyword).len][]const u8 = blk: {
+    var out: [std.meta.fieldNames(Keyword).len][]const u8 = undefined;
+    for (std.meta.fieldNames(Keyword), 0..) |f, i| out[i] = f;
+    break :blk out;
+};
 
 pub const Level = enum { model, chain, residue, atom };
 
@@ -353,7 +357,7 @@ pub fn parse(arena: std.mem.Allocator, text: []const u8, diag: *Diag) ParseError
 
 /// Edit distance based suggestion for a misspelled keyword (null when nothing is close).
 pub fn suggestKeyword(word: []const u8) ?[]const u8 {
-    return closest(word, keyword_names, 2);
+    return closest(word, &keyword_names, 2);
 }
 
 /// Closest candidate by Levenshtein distance (≤ max_dist), case-insensitive.

@@ -142,6 +142,7 @@ pub fn parseValue(gpa: std.mem.Allocator, e: Entry, text: []const u8, err_buf: [
             w.print("{s}: expected one of", .{e.key}) catch {};
             for (spec.options) |o| w.print(" {s}", .{o}) catch {};
             w.print(", got '{s}'", .{t}) catch {};
+            if (w.end < err_buf.len) err_buf[w.end] = 0;
             return error.InvalidValue;
         },
         .color => {
@@ -320,7 +321,7 @@ pub const Settings = struct {
             const sec = root.object.get(e.section()) orelse continue;
             if (sec != .object) continue;
             const jv = sec.object.get(e.name()) orelse continue;
-            err_buf[0] = 0;
+            @memset(&err_buf, 0);
             const v = parseJsonValue(self.gpa, e, jv, &err_buf) catch {
                 if (problems.written().len > 0) problems.writer.writeAll("; ") catch {};
                 problems.writer.writeAll(std.mem.sliceTo(&err_buf, 0)) catch {};
