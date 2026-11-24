@@ -18,6 +18,7 @@ struct Uniforms {
 @group(1) @binding(3) var<storage, read> sphere_atoms: array<u32>; // instance -> atom
 @group(1) @binding(4) var<storage, read> bond_atoms: array<u32>;   // 2 per stick instance
 @group(1) @binding(5) var<storage, read> line_atoms: array<u32>;   // 2 per line bond
+@group(1) @binding(6) var<uniform> model_info: vec4<u32>;          // x = first pick id of this model
 
 fn atom_pos(i: u32) -> vec3<f32> {
     return vec3<f32>(positions[3u * i], positions[3u * i + 1u], positions[3u * i + 2u]);
@@ -90,7 +91,7 @@ fn vs_sphere(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     o.radius = r;
     o.point = q;
     o.color = unpack4x8unorm(colors[atom]);
-    o.atom_id = atom + 1u;
+    o.atom_id = atom + 1u + model_info.x;
     return o;
 }
 
@@ -290,7 +291,7 @@ fn vs_line(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     var o: LineVary;
     o.pos = c;
     o.color = unpack4x8unorm(colors[atom]);
-    o.atom_id = atom + 1u;
+    o.atom_id = atom + 1u + model_info.x;
     return o;
 }
 

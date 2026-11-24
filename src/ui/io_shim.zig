@@ -25,3 +25,15 @@ pub fn mousePos() c.ImVec2 {
     zm_io_mouse_pos(&p.x, &p.y);
     return p;
 }
+
+pub const InputCb = *const fn (user: ?*anyopaque, event_flag: c_int, event_key: c_int, data: ?*anyopaque) callconv(.c) c_int;
+pub extern fn zm_input_text(label: [*:0]const u8, hint: [*:0]const u8, buf: [*]u8, size: usize, flags: c_int, cb: InputCb, user: ?*anyopaque) bool;
+pub extern fn zm_input_text_multiline(label: [*:0]const u8, buf: [*]u8, size: usize, w: f32, h: f32, flags: c_int) bool;
+pub extern fn zm_itcd_replace(data: ?*anyopaque, text: [*]const u8, len: c_int) void;
+pub extern fn zm_itcd_buf(data: ?*anyopaque, len: *c_int) [*]const u8;
+
+pub fn inputBuf(data: ?*anyopaque) []const u8 {
+    var len: c_int = 0;
+    const p = zm_itcd_buf(data, &len);
+    return p[0..@intCast(len)];
+}

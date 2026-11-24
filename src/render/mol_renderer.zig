@@ -33,7 +33,7 @@ const Uniforms = extern struct {
     camera: [4]f32,
 };
 
-const bind_count = 6;
+const bind_count = 7;
 
 /// GPU resources for one structure.
 pub const Model = struct {
@@ -44,13 +44,14 @@ pub const Model = struct {
     sphere_atoms: c.WGPUBuffer = null,
     bond_atoms: c.WGPUBuffer = null,
     line_atoms: c.WGPUBuffer = null,
+    info: c.WGPUBuffer = null,
     bind_group: c.WGPUBindGroup = null,
     sphere_count: u32 = 0,
     bond_count: u32 = 0,
     line_count: u32 = 0,
 
     fn release(m: *Model) void {
-        inline for (.{ "positions", "colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms" }) |f| {
+        inline for (.{ "positions", "colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms", "info" }) |f| {
             if (@field(m, f) != null) c.wgpuBufferRelease(@field(m, f));
         }
         if (m.bind_group != null) c.wgpuBindGroupRelease(m.bind_group);
@@ -102,7 +103,7 @@ pub const MolRenderer = struct {
         for (&model_entries, 0..) |*e, i| e.* = .{
             .binding = @intCast(i),
             .visibility = c.WGPUShaderStage_Vertex | c.WGPUShaderStage_Fragment,
-            .buffer = .{ .type = c.WGPUBufferBindingType_ReadOnlyStorage },
+            .buffer = .{ .type = if (i == bind_count - 1) c.WGPUBufferBindingType_Uniform else c.WGPUBufferBindingType_ReadOnlyStorage },
         };
         const model_layout = c.wgpuDeviceCreateBindGroupLayout(dev, &.{ .label = gpu_mod.str("model"), .entryCount = bind_count, .entries = &model_entries }) orelse return error.Layout;
         errdefer c.wgpuBindGroupLayoutRelease(model_layout);
@@ -207,8 +208,11 @@ pub const MolRenderer = struct {
     }
 
     /// (Re)build all GPU data for structure `index` (positions, colors, radii, instance lists).
+    /// Pick ids are numbered across models in order, so models must be uploaded in order.
     pub fn uploadModel(self: *MolRenderer, index: usize, s: *const Structure) !void {
         while (self.models.items.len <= index) try self.models.append(self.gpa, .{});
+        var id_base: u32 = 0;
+        for (self.models.items[0..index]) |pm| id_base += pm.atom_count;
         const m = &self.models.items[index];
         m.release();
         const n = s.atomCount();
@@ -261,6 +265,9 @@ pub const MolRenderer = struct {
         m.sphere_atoms = try self.makeStorage("sphere_atoms", std.mem.sliceAsBytes(sphere_atoms.items));
         m.bond_atoms = try self.makeStorage("bond_atoms", std.mem.sliceAsBytes(bond_atoms.items));
         m.line_atoms = try self.makeStorage("line_atoms", std.mem.sliceAsBytes(line_atoms.items));
+        const info = [4]u32{ id_base, 0, 0, 0 };
+        m.info = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("model_info"), .usage = c.WGPUBufferUsage_Uniform | c.WGPUBufferUsage_CopyDst, .size = 16 }) orelse return error.Buffer;
+        c.wgpuQueueWriteBuffer(self.gpu.queue, m.info, 0, &info, 16);
         m.sphere_count = @intCast(sphere_atoms.items.len);
         m.bond_count = @intCast(bond_atoms.items.len / 2);
         m.line_count = @intCast(line_atoms.items.len / 2);
@@ -272,6 +279,7 @@ pub const MolRenderer = struct {
             .{ .binding = 3, .buffer = m.sphere_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.sphere_atoms) },
             .{ .binding = 4, .buffer = m.bond_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.bond_atoms) },
             .{ .binding = 5, .buffer = m.line_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.line_atoms) },
+            .{ .binding = 6, .buffer = m.info, .offset = 0, .size = 16 },
         };
         m.bind_group = c.wgpuDeviceCreateBindGroup(self.gpu.device, &.{ .label = gpu_mod.str("model"), .layout = self.model_layout, .entryCount = bind_count, .entries = &entries }) orelse return error.Layout;
     }
@@ -381,7 +389,8 @@ pub const MolRenderer = struct {
     pub var debug_dump_path: ?[]const u8 = null;
 
     /// Render atom ids and read back the atom under pixel (px, py) (framebuffer
-    /// coordinates). Returns the atom index or null. Synchronous (used on click).
+    /// coordinates). Returns the global atom id (atoms numbered across models in
+    /// order; see Scene.locateAtom) or null. Synchronous (used on click).
     pub fn pick(self: *MolRenderer, camera: *const Camera, rect: Rect, px: u32, py: u32) !?u32 {
         if (px >= self.gpu.width or py >= self.gpu.height) return null;
         try self.ensurePickTargets();

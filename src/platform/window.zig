@@ -86,6 +86,10 @@ pub const Window = struct {
         _ = c.glfwSetWindowFocusCallback(self.handle, onFocus);
     }
 
+    pub fn requestClose(self: *Window) void {
+        c.glfwSetWindowShouldClose(self.handle, c.GLFW_TRUE);
+    }
+
     pub fn shouldClose(self: *const Window) bool {
         return c.glfwWindowShouldClose(self.handle) == c.GLFW_TRUE;
     }

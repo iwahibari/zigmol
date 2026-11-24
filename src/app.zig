@@ -1,12 +1,14 @@
-//! Application: owns window, GPU, UI, scene and renderer; runs the main loop.
-//! Rendering is event driven: a frame is produced only after input, a resize,
-//! or an explicit request (SPEC §5 "描画は変化があったときだけ行う").
+//! Application: owns window, GPU, UI, scene, settings and the command engine;
+//! runs the main loop. Rendering is event driven: a frame is produced only after
+//! input, a resize, a command, or an explicit request (SPEC §5 "描画は変化があったときだけ行う").
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
 const log = @import("log.zig");
 const window_mod = @import("platform/window.zig");
 const sysinfo = @import("platform/sysinfo.zig");
+const settings_mod = @import("platform/settings.zig");
+const Settings = settings_mod.Settings;
 const Window = window_mod.Window;
 const gpu_mod = @import("render/gpu.zig");
 const Gpu = gpu_mod.Gpu;
@@ -20,6 +22,8 @@ const Scene = scene_mod.Scene;
 const structure = @import("core/structure.zig");
 const loader = @import("io/loader.zig");
 const math = @import("render/math.zig");
+const Engine = @import("cmd/engine.zig").Engine;
+const spec = @import("cmd/spec.zig");
 
 pub const Options = struct {
     file: ?[]const u8 = null,
@@ -37,8 +41,14 @@ pub const Options = struct {
     /// Benchmark mode: open the file, rotate for 300 frames without vsync, print JSON.
     bench: bool = false,
     cache_dir: []const u8 = ".",
+    /// Config directory holding setting.json (null = in-memory settings).
+    config_dir: ?[]const u8 = null,
     /// Test hook: pick the atom at this view-relative logical pixel on frame 2 and log it.
     pick_test: ?[2]f32 = null,
+    /// Commands to run after the file is opened (`;`-separated).
+    cmd: ?[]const u8 = null,
+    /// Test hook: initial UI state (lower tab name, "settings" or "picker") for screenshots.
+    ui: ?[]const u8 = null,
 };
 
 pub const App = struct {
@@ -51,6 +61,8 @@ pub const App = struct {
     ui: Ui,
     renderer: MolRenderer,
     scene: Scene,
+    settings: Settings,
+    engine: Engine,
     state: layout.State = .{},
     frame_count: u64 = 0,
     /// Frames still owed after an input event (ImGui needs one extra frame to settle hover state).
@@ -59,10 +71,10 @@ pub const App = struct {
     fps: f32 = 0,
     rss_kb: ?u64 = null,
     rss_checked_at: f64 = -10,
+    settings_generation: u32 = 0,
     /// Process uptime when the first frame was presented (startup time; Linux only).
     first_frame_uptime_ms: ?f64 = null,
     first_frame_time: f64 = 0,
-    load_timing: loader.Timing = .{},
     upload_ms: f64 = 0,
     load_to_first_frame_ms: f64 = 0,
     load_started_at: f64 = 0,
@@ -80,9 +92,17 @@ pub const App = struct {
             .ui = undefined,
             .renderer = undefined,
             .scene = Scene.init(gpa),
+            .settings = Settings.init(gpa, io),
+            .engine = undefined,
         };
         log.global = &self.log;
         log.info("zigmol {s} started", .{build_options.version});
+
+        if (opts.config_dir) |dir| self.settings.attach(dir) catch |e| log.err("settings: {s}", .{@errorName(e)});
+        self.engine = Engine.init(gpa, io, &self.scene, &self.settings);
+        self.engine.cache_dir = opts.cache_dir;
+        self.scene.default_repr = opts.repr;
+        self.applySettings(true);
 
         self.window = try Window.init(.{ .width = opts.width, .height = opts.height, .platform = opts.platform, .libdecor = opts.libdecor });
         errdefer self.window.deinit();
@@ -98,41 +118,53 @@ pub const App = struct {
         self.ui = try Ui.init(&self.window, &self.gpu, scale);
         errdefer self.ui.deinit();
 
-        if (opts.file) |f| self.open(f) catch |e| log.err("open {s}: {s}", .{ f, @errorName(e) });
+        if (opts.file) |f| {
+            self.load_started_at = Window.time();
+            var cb: [1024]u8 = undefined;
+            _ = self.engine.run(.cmd, std.fmt.bufPrint(&cb, "open \"{s}\"", .{f}) catch "open");
+        }
+        if (opts.cmd) |line| _ = self.engine.run(.cmd, line);
+        if (opts.ui) |ui| {
+            if (std.meta.stringToEnum(layout.LowerTab, ui)) |t| self.state.lower_tab = t;
+            if (std.meta.stringToEnum(layout.UpperTab, ui)) |t| self.state.upper_tab = t;
+            if (std.mem.eql(u8, ui, "settings")) self.state.settings_win.open = true;
+            if (std.mem.eql(u8, ui, "picker")) self.state.picker.show("Background", "set bg ", self.scene.view.bg, .{ .x = 820, .y = 110 });
+        }
         return self;
     }
 
     pub fn deinit(self: *App) void {
         self.ui.deinit();
         self.renderer.deinit();
+        self.engine.deinit();
         self.scene.deinit();
+        self.settings.deinit();
         self.gpu.deinit();
         self.window.deinit();
-        for (self.state.transcript.items) |l| self.gpa.free(l.text);
-        self.state.transcript.deinit(self.gpa);
         log.global = null;
         self.log.deinit();
         self.gpa.destroy(self);
     }
 
-    /// Open a file or PDB id as model #1 (replacing the current models until M2 adds `open` semantics).
-    pub fn open(self: *App, spec: []const u8) !void {
-        self.load_started_at = Window.time();
-        var timing: loader.Timing = .{};
-        const s = try loader.open(self.gpa, self.io, spec, self.opts.cache_dir, &timing);
-        self.load_timing = timing;
-        self.scene.closeAll();
-        self.scene.default_repr = self.opts.repr;
-        _ = try self.scene.addModel(s);
-        log.info("open {s}: {d} atoms, {d} residues, {d} chains, {d} bonds, {d} frame(s) — read {d:.0} ms, parse {d:.0} ms, bonds {d:.0} ms", .{
-            spec, s.atomCount(), s.residues.len, s.chains.len, s.bonds.len, s.frames.len, timing.read_ms, timing.parse_ms, timing.bonds_ms,
-        });
-        self.pending_frames = @max(self.pending_frames, 2);
+    /// Push persistent settings into the live state (startup and after changes).
+    fn applySettings(self: *App, startup: bool) void {
+        const st = &self.settings;
+        if (startup or st.generation != self.settings_generation) {
+            // render.background seeds the session background; `set bg` can still override it
+            const bg = st.getColor("render.background");
+            if (startup or !std.mem.eql(u8, &bg, &self.scene.view.bg)) self.scene.view.bg = bg;
+            self.settings_generation = st.generation;
+            self.pending_frames = @max(self.pending_frames, 2);
+        }
+    }
+
+    fn uiScale(self: *App) f32 {
+        return self.window.contentScale() * @as(f32, @floatCast(self.settings.getFloat("appearance.ui_scale")));
     }
 
     /// Event-driven loop: a frame is rendered only after input/resize/expose
     /// (plus one settle frame for ImGui hover state) or on a 1 s heartbeat that
-    /// refreshes the status HUD. `--frames N` and `--bench` render continuously.
+    /// refreshes the status HUD and polls setting.json. `--frames N` and `--bench` render continuously.
     pub fn run(self: *App) !void {
         defer if (self.opts.frames != 0 or self.opts.bench) self.printMetrics();
         const continuous = self.opts.frames != 0 or self.opts.bench;
@@ -151,7 +183,9 @@ pub const App = struct {
             if (now - last_heartbeat >= 1.0) {
                 last_heartbeat = now;
                 self.pending_frames = @max(self.pending_frames, 1);
+                if (self.settings.poll()) self.applySettings(false);
             }
+            if (self.engine.quit_requested) self.window.requestClose();
             if (self.pending_frames == 0 and !continuous) continue;
             if (self.opts.screenshot != null and self.frame_count + 1 == self.screenshotFrame()) self.gpu.capture_next = true;
             if (self.opts.bench) self.scene.camera.orbit(6, 2); // keep the GPU busy with a rotating view
@@ -188,10 +222,28 @@ pub const App = struct {
         }
     }
 
+    /// React to engine side effects after any command ran this frame.
+    fn pollEngine(self: *App) void {
+        const e = &self.engine;
+        if (e.needs_redraw or e.models_changed or e.settings_changed or self.scene.dirty.colors or self.scene.dirty.geometry or self.scene.dirty.models) {
+            self.pending_frames = @max(self.pending_frames, 2);
+        }
+        e.needs_redraw = false;
+        if (e.models_changed) {
+            e.models_changed = false;
+            self.state.seq = .{};
+        }
+        if (e.settings_changed) {
+            e.settings_changed = false;
+            self.applySettings(false);
+        }
+    }
+
     fn handleViewInput(self: *App, ctx: *const layout.Context, fb_scale: f32) void {
         const vin = ctx.view_input;
         const cam = &self.scene.camera;
         var changed = false;
+        const invert: f32 = if (self.settings.getBool("mouse.zoom_invert")) -1 else 1;
         if (vin.drag_left) |d| {
             if (vin.shift) cam.pan(d.x, d.y, ctx.view_rect.h) else cam.orbit(d.x, d.y);
             changed = true;
@@ -201,11 +253,11 @@ pub const App = struct {
             changed = true;
         }
         if (vin.drag_right) |d| {
-            cam.zoom(std.math.pow(f32, 1.01, d.y));
+            cam.zoom(std.math.pow(f32, 1.01, d.y * invert));
             changed = true;
         }
         if (vin.wheel != 0) {
-            cam.zoom(std.math.pow(f32, 0.9, vin.wheel));
+            cam.zoom(std.math.pow(f32, 0.9, vin.wheel * invert));
             changed = true;
         }
         if (vin.click orelse vin.double_click) |p| {
@@ -213,29 +265,29 @@ pub const App = struct {
                 const rect = self.viewRectPx(ctx, fb_scale);
                 const px: u32 = @intFromFloat(@max(0, p.x * fb_scale));
                 const py: u32 = @intFromFloat(@max(0, p.y * fb_scale));
-                const hit = self.renderer.pick(cam, rect, rect.x + px, rect.y + py) catch |e| blk: {
+                const hit_id = self.renderer.pick(cam, rect, rect.x + px, rect.y + py) catch |e| blk: {
                     log.err("pick failed: {s}", .{@errorName(e)});
                     break :blk null;
                 };
-                const m = self.scene.models.items[0];
-                var cb: [96]u8 = undefined;
+                const hit = if (hit_id) |id| self.scene.locateAtom(id) else null;
+                var sb: [96]u8 = undefined;
+                var cb: [128]u8 = undefined;
                 if (vin.double_click != null) {
-                    if (hit) |atom| {
-                        const pos = m.atomPos(atom);
-                        cam.target = .{ pos[0], pos[1], pos[2] };
-                        log.command(.gui, std.fmt.bufPrint(&cb, "view @@{d}", .{atom}) catch "view");
+                    if (hit) |h| {
+                        const m = self.scene.models.items[h.model];
+                        _ = self.engine.run(.gui, std.fmt.bufPrint(&cb, "view center {s}", .{spec.atomSpec(&sb, h.model, m, h.atom)}) catch "view");
                     }
-                } else if (hit) |atom| {
-                    if (self.opts.pick_test != null) log.info("pick test: atom {d} {s}", .{ atom, m.atomName(atom) });
-                    self.scene.clickSelect(0, atom, vin.ctrl);
-                    const res = m.residueOfAtom(atom);
-                    const ch = m.chainOfAtom(atom);
-                    log.command(.gui, std.fmt.bufPrint(&cb, "select {s}/{s}:{d}@{s}", .{ if (vin.ctrl) "add " else "", ch.name(), res.seq, m.atomName(atom) }) catch "select");
-                } else if (self.opts.pick_test != null and hit == null) {
+                } else if (hit) |h| {
+                    const m = self.scene.models.items[h.model];
+                    if (self.opts.pick_test != null) log.info("pick test: model {d} atom {d} {s}", .{ h.model, h.atom, m.atomName(h.atom) });
+                    const was = m.selected.isSet(h.atom);
+                    const verb: []const u8 = if (vin.ctrl and was) "select subtract" else if (vin.ctrl) "select add" else if (was and self.scene.selectedCount() == 1) "select clear" else "select";
+                    const atom_spec = spec.atomSpec(&sb, h.model, m, h.atom);
+                    _ = self.engine.run(.gui, if (std.mem.eql(u8, verb, "select clear")) verb else std.fmt.bufPrint(&cb, "{s} {s}", .{ verb, atom_spec }) catch "select");
+                } else if (self.opts.pick_test != null) {
                     log.info("pick test: nothing", .{});
                 } else if (!vin.ctrl and self.scene.selectedCount() > 0) {
-                    self.scene.clearSelection();
-                    log.command(.gui, "select clear");
+                    _ = self.engine.run(.gui, "select clear");
                 }
             }
             changed = true;
@@ -267,7 +319,7 @@ pub const App = struct {
         const size = self.window.framebufferSize();
         if (size[0] == 0 or size[1] == 0) return; // minimized
         if (size[0] != self.gpu.width or size[1] != self.gpu.height) self.gpu.configure(size[0], size[1]);
-        self.ui.setScale(self.window.contentScale());
+        self.ui.setScale(self.uiScale());
 
         try self.syncRenderer();
 
@@ -276,11 +328,13 @@ pub const App = struct {
 
         // --- UI layout first: it yields the 3D view rectangle and the mouse input in it.
         self.ui.newFrame();
-        const model: ?*structure.Structure = if (self.scene.models.items.len > 0) self.scene.models.items[0] else null;
         var ctx: layout.Context = .{
             .gpa = self.gpa,
             .state = &self.state,
             .log = &self.log,
+            .engine = &self.engine,
+            .scene = &self.scene,
+            .settings = &self.settings,
             .font_ui = self.ui.font_ui,
             .font_mono = self.ui.font_mono,
             .scale = self.ui.scale,
@@ -288,12 +342,6 @@ pub const App = struct {
             .adapter_name = self.gpu.adapterName(),
             .fps = self.fps,
             .rss_kb = self.rss_kb,
-            .model_name = if (model) |m| m.name else null,
-            .atom_count = self.scene.atomCount(),
-            .sel_count = self.scene.selectedCount(),
-            .chain_count = if (model) |m| m.chains.len else 0,
-            .residue_count = if (model) |m| m.residues.len else 0,
-            .repr_name = if (model) |m| reprName(m) else "",
         };
         layout.draw(&ctx);
         if (self.opts.pick_test) |pt| {
@@ -303,11 +351,12 @@ pub const App = struct {
         // --- input → camera / selection (framebuffer px per logical px)
         const fb_scale = @as(f32, @floatFromInt(self.gpu.width)) / @max(ctx.view_rect.w + self.state.panel_w, 1);
         self.handleViewInput(&ctx, fb_scale);
+        self.pollEngine();
         try self.syncRenderer();
 
         // --- scene pass
-        const bg = self.state.bg;
-        const scene_pass = self.gpu.beginScenePass(fr, .{ .r = toLinear(bg.r), .g = toLinear(bg.g), .b = toLinear(bg.b) });
+        const bg = self.scene.view.bg;
+        const scene_pass = self.gpu.beginScenePass(fr, .{ .r = toLinear(bg[0]), .g = toLinear(bg[1]), .b = toLinear(bg[2]) });
         self.renderer.draw(scene_pass, &self.scene.camera, self.viewRectPx(&ctx, fb_scale));
         self.gpu.endPass(scene_pass);
 
@@ -344,6 +393,7 @@ pub const App = struct {
         const elapsed = Window.time() - self.first_frame_time;
         const avg_ms = if (self.frame_count > 1) elapsed * 1000.0 / @as(f64, @floatFromInt(self.frame_count - 1)) else 0;
         const model: ?*structure.Structure = if (self.scene.models.items.len > 0) self.scene.models.items[0] else null;
+        const t = self.engine.last_timing;
         std.debug.print(
             "{{\"app\":\"zigmol\",\"file\":\"{s}\",\"atoms\":{d},\"bonds\":{d},\"backend\":\"{s}\",\"adapter\":\"{s}\",\"startup_ms\":{?d:.1},\"read_ms\":{d:.1},\"parse_ms\":{d:.1},\"bonds_ms\":{d:.1},\"upload_ms\":{d:.1},\"open_to_frame_ms\":{d:.1},\"rss_kb\":{?d},\"frames\":{d},\"avg_frame_ms\":{d:.3},\"fps\":{d:.1}}}\n",
             .{
@@ -353,9 +403,9 @@ pub const App = struct {
                 self.gpu.backendName(),
                 self.gpu.adapterName(),
                 self.first_frame_uptime_ms,
-                self.load_timing.read_ms,
-                self.load_timing.parse_ms,
-                self.load_timing.bonds_ms,
+                t.read_ms,
+                t.parse_ms,
+                t.bonds_ms,
                 self.upload_ms,
                 self.load_to_first_frame_ms,
                 sysinfo.rssKb(self.io),
@@ -366,17 +416,6 @@ pub const App = struct {
         );
     }
 };
-
-fn reprName(m: *const structure.Structure) []const u8 {
-    if (m.atomCount() == 0) return "";
-    const r = m.atom_repr[0];
-    if (r.spheres) return "spheres";
-    if (r.ballstick) return "ballstick";
-    if (r.sticks) return "sticks";
-    if (r.lines) return "lines";
-    if (r.cartoon) return "cartoon";
-    return "hidden";
-}
 
 /// Binary PPM (P6) writer: no dependencies, readable by any image tool.
 pub fn writePpm(io: std.Io, gpa: std.mem.Allocator, path: []const u8, img: gpu_mod.Image) !void {

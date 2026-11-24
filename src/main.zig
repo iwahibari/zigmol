@@ -1,6 +1,6 @@
 //! zigmol entry point: parses the command line and runs the app.
 //!
-//!   zigmol [file] [--platform any|x11|wayland|win32] [--frames N] [--no-vsync] [--size WxH]
+//!   zigmol [file|PDB id] [--repr ...] [--cmd "..."] [--platform any|x11|wayland|win32] [--frames N] ...
 const std = @import("std");
 const build_options = @import("build_options");
 const App = @import("app.zig").App;
@@ -8,29 +8,39 @@ const AppOptions = @import("app.zig").Options;
 const Platform = @import("platform/window.zig").Platform;
 const Repr = @import("core/structure.zig").Repr;
 const fetch = @import("io/fetch.zig");
+const settings_mod = @import("platform/settings.zig");
+const registry = @import("cmd/registry.zig");
+const commands = @import("cmd/commands.zig");
 
 pub const std_options: std.Options = .{
     .log_level = .info,
 };
 
 const usage =
-    \\usage: zigmol [file] [options]
-    \\  --platform <any|x11|wayland|win32>  window system (default: any)
-    \\  --frames <N>                        exit after N frames (tests)
-    \\  --no-vsync                          present immediately
-    \\  --size <W>x<H>                      initial window size (default 1280x800)
-    \\  --screenshot <file.ppm>             save the last frame (with --frames) as PPM
-    \\  --no-libdecor                       Wayland: no libdecor decorations (saves GTK load)
+    \\usage: zigmol [file|PDB id] [options]
     \\  --repr <spheres|sticks|ballstick|lines>  initial representation
+    \\  --cmd "<commands>"                  run commands after opening (';'-separated)
+    \\  --platform <any|x11|wayland|win32>  window system (default: any)
+    \\  --size <W>x<H>                      initial window size (default 1280x800)
+    \\  --no-vsync                          present immediately
+    \\  --no-libdecor                       Wayland: no libdecor decorations (saves GTK load)
+    \\  --frames <N>                        exit after N frames (tests)
+    \\  --screenshot <file.ppm>             save the last frame (with --frames) as PPM
+    \\  --pick <x,y>                        test hook: click the view at this point on frame 2
+    \\  --ui <command|log|view|settings|picker>  test hook: initial tab / window for screenshots
     \\  --bench                             open, rotate 300 frames without vsync, print JSON
+    \\  --write-commands-doc <file.md>      write docs/commands.md from the registry and exit
     \\  --version / --help
+    \\
+    \\environment: ZIGMOL_NO_SETTINGS=1 keeps settings in memory (tests);
+    \\             ZIGMOL_DEBUG_PICK=<out.pgm> dumps the pick id buffer.
     \\
 ;
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    const opts = parseArgs(args[1..]) catch |e| switch (e) {
+    const cli = parseArgs(args[1..]) catch |e| switch (e) {
         error.Help => {
             std.debug.print("{s}", .{usage});
             return;
@@ -44,20 +54,43 @@ pub fn main(init: std.process.Init) !void {
             std.process.exit(2);
         },
     };
+    if (cli.commands_doc) |path| {
+        try writeCommandsDoc(init.io, path);
+        return;
+    }
 
-    var opts_with_env = opts;
+    var opts = cli.app;
     var cache_buf: [std.fs.max_path_bytes]u8 = undefined;
-    opts_with_env.cache_dir = fetch.cacheDir(&cache_buf, init.environ_map) catch ".";
+    opts.cache_dir = fetch.cacheDir(&cache_buf, init.environ_map) catch ".";
+    var config_buf: [std.fs.max_path_bytes]u8 = undefined;
+    opts.config_dir = if (init.environ_map.get("ZIGMOL_NO_SETTINGS") != null) null else settings_mod.configDir(&config_buf, init.environ_map) catch null;
     if (init.environ_map.get("ZIGMOL_DEBUG_PICK")) |path| @import("render/mol_renderer.zig").MolRenderer.debug_dump_path = path;
-    const app = try App.init(init.gpa, init.io, opts_with_env);
+    const app = try App.init(init.gpa, init.io, opts);
     defer app.deinit();
     try app.run();
 }
 
+/// Generate docs/commands.md from the command registry (`zig build docs`).
+fn writeCommandsDoc(io: std.Io, path: []const u8) !void {
+    var file = try std.Io.Dir.cwd().createFile(io, path, .{});
+    defer file.close(io);
+    var wbuf: [8192]u8 = undefined;
+    var writer = file.writer(io, &wbuf);
+    const reg: registry.Registry = .{ .commands = &commands.all };
+    try reg.writeMarkdown(&writer.interface);
+    try writer.interface.flush();
+}
+
 const ParseError = error{ Help, Version, InvalidArgument, MissingValue };
 
-pub fn parseArgs(args: []const [:0]const u8) ParseError!AppOptions {
-    var opts: AppOptions = .{};
+pub const Cli = struct {
+    app: AppOptions = .{},
+    commands_doc: ?[]const u8 = null,
+};
+
+pub fn parseArgs(args: []const [:0]const u8) ParseError!Cli {
+    var cli: Cli = .{};
+    const opts = &cli.app;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -67,6 +100,8 @@ pub fn parseArgs(args: []const [:0]const u8) ParseError!AppOptions {
             opts.vsync = false;
         } else if (std.mem.eql(u8, a, "--no-libdecor")) {
             opts.libdecor = false;
+        } else if (std.mem.eql(u8, a, "--bench")) {
+            opts.bench = true;
         } else if (std.mem.eql(u8, a, "--pick")) {
             i += 1;
             if (i >= args.len) return error.MissingValue;
@@ -75,8 +110,18 @@ pub fn parseArgs(args: []const [:0]const u8) ParseError!AppOptions {
                 std.fmt.parseFloat(f32, args[i][0..comma]) catch return error.InvalidArgument,
                 std.fmt.parseFloat(f32, args[i][comma + 1 ..]) catch return error.InvalidArgument,
             };
-        } else if (std.mem.eql(u8, a, "--bench")) {
-            opts.bench = true;
+        } else if (std.mem.eql(u8, a, "--cmd")) {
+            i += 1;
+            if (i >= args.len) return error.MissingValue;
+            opts.cmd = args[i];
+        } else if (std.mem.eql(u8, a, "--ui")) {
+            i += 1;
+            if (i >= args.len) return error.MissingValue;
+            opts.ui = args[i];
+        } else if (std.mem.eql(u8, a, "--write-commands-doc")) {
+            i += 1;
+            if (i >= args.len) return error.MissingValue;
+            cli.commands_doc = args[i];
         } else if (std.mem.eql(u8, a, "--repr")) {
             i += 1;
             if (i >= args.len) return error.MissingValue;
@@ -106,20 +151,24 @@ pub fn parseArgs(args: []const [:0]const u8) ParseError!AppOptions {
             opts.file = a;
         }
     }
-    return opts;
+    return cli;
 }
 
 test "parseArgs" {
-    const o = try parseArgs(&.{ "model.cif", "--frames", "3", "--platform", "x11", "--no-vsync", "--size", "640x480" });
+    const cli = try parseArgs(&.{ "model.cif", "--frames", "3", "--platform", "x11", "--no-vsync", "--size", "640x480", "--cmd", "color red; show spheres" });
+    const o = cli.app;
     try std.testing.expectEqualStrings("model.cif", o.file.?);
     try std.testing.expectEqual(@as(u32, 3), o.frames);
     try std.testing.expectEqual(Platform.x11, o.platform);
     try std.testing.expect(!o.vsync);
     try std.testing.expectEqual(@as(u32, 640), o.width);
     try std.testing.expectEqual(@as(u32, 480), o.height);
+    try std.testing.expectEqualStrings("color red; show spheres", o.cmd.?);
     try std.testing.expectError(error.InvalidArgument, parseArgs(&.{"--bogus"}));
     try std.testing.expectError(error.MissingValue, parseArgs(&.{"--frames"}));
     try std.testing.expectError(error.Help, parseArgs(&.{"-h"}));
+    const d = try parseArgs(&.{ "--write-commands-doc", "x.md" });
+    try std.testing.expectEqualStrings("x.md", d.commands_doc.?);
 }
 
 test {

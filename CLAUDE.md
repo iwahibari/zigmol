@@ -9,6 +9,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - ベンチ: zig build bench -Doptimize=ReleaseFast（1crn/4hhb/1aon/3j3q を RCSB から取得して計測。結果は docs/bench.md に記録）
 - 単体テスト用フィクスチャは tests/fixtures/fixtures.zig 経由で @import("fixtures")（@embedFile はモジュール外を参照できない）
 - 画面確認: zigmol <file> --frames 10 --screenshot out.ppm（GPU 読み戻し）。ピッキング確認: --pick x,y、ID バッファのダンプは環境変数 ZIGMOL_DEBUG_PICK=out.pgm
+- コマンド確認: zigmol <file> --cmd "select :1-10; color sel red" --frames 6 --ui command --screenshot out.ppm（--ui は command|log|view|settings|picker）。
+  テスト中は ZIGMOL_NO_SETTINGS=1 か XDG_CONFIG_HOME を一時ディレクトリにして、実際の setting.json を汚さない。
+- docs/commands.md の再生成: zig build docs（レジストリ src/cmd/commands.zig から生成。手で編集しない）
 - GPU層スパイク（M0）: zig build spike → zig-out/bin/spike-wgpu, spike-sokol
 - Windows向けクロスビルド確認: zig build check -Dtarget=x86_64-windows-gnu
 - Zigのバージョンは build.zig.zon の minimum_zig_version に固定。勝手に上げない。
@@ -19,9 +22,14 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - Linux の X11/Wayland/GL ヘッダは vendor/linux-sdk/include に同梱（-dev パッケージ不要）。
   Wayland プロトコル生成物は vendor/glfw-wayland に同梱。
 - C API は src/platform/c.h を translate-c した `@import("c")` モジュール経由で使う。@cImport は使わない（Zig 0.17 では廃止）。
+- ImGuiIO と ImGuiInputTextCallbackData は ImGuiContext* を含むため Zig から直接触れない。src/ui/imgui_io.c の zm_* 関数経由で読む。
+- ImGui で SetCursorScreenPos を使って領域を広げた後は必ず Dummy() などのアイテムを置く（デバッグビルドで assert）。
 
 ## 設計ルール
 - 状態変更は必ずコマンド層(src/cmd)を通す。UI・チャット・プラグインからシーン状態を直接書き換えない。
+  UI は `engine.run(.gui, "コマンド文字列")` を呼ぶ。カラーピッカーのプレビューだけは engine.preview/commitPreview を使う（確定時に 1 コマンド）。
+- コマンドの実装は src/cmd/commands.zig の `all` テーブルに追加する（name, usage, args, examples, run）。
+  undo は ctx.beginEdit/beginSelection/beginCamera/beginView/beginSetting を変更前に呼ぶだけでエンジンが差分を記録する。
 - 新しいコマンドはレジストリに登録し、引数スキーマ・説明・undoを必ず付ける。
 - 原子データはSoA。原子ごとの構造体やポインタの木を作らない。
 - アロケータは引数で渡す。フレームごとのヒープ確保は禁止。構造ごとにアリーナを使う。

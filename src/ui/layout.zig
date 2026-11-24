@@ -1,8 +1,8 @@
 //! Main screen layout following docs/mock: menu bar, 3D view (left), operation
 //! panel (right: quick bar, upper tabs, lower tabs, input line), footer.
 //!
-//! M0 scope: the frame, tabs and quick bar are real widgets; their actions are
-//! recorded as commands in the log (they will go through src/cmd in M2).
+//! The layout never changes scene state directly: every control turns into a
+//! command string that goes through the engine (and therefore into the log).
 const std = @import("std");
 const c = @import("c");
 const theme = @import("theme.zig");
@@ -10,6 +10,14 @@ const w = @import("widgets.zig");
 const log = @import("../log.zig");
 const build_options = @import("build_options");
 const io_shim = @import("io_shim.zig");
+const Engine = @import("../cmd/engine.zig").Engine;
+const Scene = @import("../core/scene.zig").Scene;
+const structure = @import("../core/structure.zig");
+const Settings = @import("../platform/settings.zig").Settings;
+const Picker = @import("color_picker.zig").Picker;
+const SettingsWindow = @import("settings_window.zig").SettingsWindow;
+const sequence = @import("sequence.zig");
+const math = @import("../render/math.zig");
 
 pub const UpperTab = enum { sequence, view, analysis, plugin };
 pub const LowerTab = enum { chat, command, terminal, log };
@@ -26,15 +34,20 @@ pub const State = struct {
     upper_h: f32 = theme.upper_default_h,
     upper_tab: UpperTab = .sequence,
     lower_tab: LowerTab = .chat,
-    preset: u8 = 1,
-    scheme: Scheme = .chain,
-    bg: theme.Rgb = theme.black,
+    scheme: ?Scheme = .chain,
     input: [1024]u8 = @splat(0),
+    log_filter: [128]u8 = @splat(0),
     show_demo: bool = false,
-    /// Command tab transcript (M0: echo only; M2 wires the command layer).
-    transcript: std.ArrayList(TranscriptLine) = .empty,
-
-    pub const TranscriptLine = struct { kind: enum { input, output, err }, text: []const u8 };
+    picker: Picker = .{},
+    settings_win: SettingsWindow = .{},
+    seq: sequence.State = .{},
+    /// Command history navigation (index from the end; null = editing a new line).
+    history_pos: ?usize = null,
+    /// Request keyboard focus on the input line next frame.
+    focus_input: bool = false,
+    /// Labels drawn last frame (for the HUD warning when capped).
+    labels_drawn: usize = 0,
+    labels_total: usize = 0,
 };
 
 /// Per-frame inputs from the app.
@@ -42,6 +55,9 @@ pub const Context = struct {
     gpa: std.mem.Allocator,
     state: *State,
     log: *log.Log,
+    engine: *Engine,
+    scene: *Scene,
+    settings: *Settings,
     font_ui: [*c]c.ImFont,
     font_mono: [*c]c.ImFont,
     scale: f32,
@@ -49,14 +65,6 @@ pub const Context = struct {
     adapter_name: []const u8,
     fps: f32,
     rss_kb: ?u64,
-    model_name: ?[]const u8,
-    atom_count: usize,
-    sel_count: usize,
-    chain_count: usize = 0,
-    residue_count: usize = 0,
-    repr_name: []const u8 = "",
-    /// Set by the layout when the user asked to quit (file > quit).
-    quit: bool = false,
     /// Output: 3D view rectangle (logical pixels) and the mouse interaction that happened in it.
     view_rect: Rect = .{},
     view_input: ViewInput = .{},
@@ -97,7 +105,6 @@ pub fn draw(ctx: *Context) void {
     c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(0, 0));
     _ = c.igBegin("##root", null, root_flags);
     c.igPopStyleVar(1);
-    defer c.igEnd();
 
     const menubar_h = theme.menubar_h * s;
     const footer_h = theme.footer_h * s;
@@ -117,40 +124,150 @@ pub fn draw(ctx: *Context) void {
 
     drawPanel(ctx, w.v2(panel_x, main_y0), w.v2(W, main_y1));
     drawFooter(ctx, w.v2(0, main_y1), w.v2(W, H));
+    c.igEnd();
 
+    // floating windows on top of the root
+    st.settings_win.draw(ctx.engine, ctx.settings, &st.picker, ctx.font_ui, ctx.font_mono, s);
+    st.picker.draw(ctx.engine, ctx.font_mono, s);
     if (build_options.imgui_demo and st.show_demo) c.igShowDemoWindow(&st.show_demo);
 }
 
+// ---------------------------------------------------------------- menu bar
+
+const MenuEntry = struct { label: []const u8, cmd: []const u8, enabled: bool = true };
+const menus = [_]struct { label: []const u8, items: []const MenuEntry }{
+    .{ .label = "file", .items = &.{
+        .{ .label = "open…", .cmd = "@open" },
+        .{ .label = "close all", .cmd = "close" },
+        .{ .label = "quit", .cmd = "quit" },
+    } },
+    .{ .label = "select", .items = &.{
+        .{ .label = "all", .cmd = "select all" },
+        .{ .label = "clear", .cmd = "select clear" },
+        .{ .label = "invert", .cmd = "select ~sel" },
+        .{ .label = "protein", .cmd = "select protein" },
+        .{ .label = "ligand", .cmd = "select ligand" },
+        .{ .label = "solvent", .cmd = "select solvent" },
+        .{ .label = "undo", .cmd = "undo" },
+        .{ .label = "redo", .cmd = "redo" },
+    } },
+    .{ .label = "actions", .items = &.{
+        .{ .label = "show sticks", .cmd = "show sticks" },
+        .{ .label = "show spheres", .cmd = "show spheres" },
+        .{ .label = "show ball & stick", .cmd = "show ballstick" },
+        .{ .label = "show lines", .cmd = "show lines" },
+        .{ .label = "hide", .cmd = "hide" },
+        .{ .label = "color by chain", .cmd = "color bychain" },
+        .{ .label = "color by element", .cmd = "color byelement" },
+        .{ .label = "color by B-factor", .cmd = "color bfactor" },
+        .{ .label = "color rainbow", .cmd = "color rainbow" },
+        .{ .label = "label residues", .cmd = "label residues" },
+        .{ .label = "label atoms", .cmd = "label atoms" },
+        .{ .label = "label off", .cmd = "label off" },
+        .{ .label = "view all", .cmd = "view" },
+    } },
+    .{ .label = "save", .items = &.{
+        .{ .label = "image… (M3)", .cmd = "", .enabled = false },
+        .{ .label = "session… (M6)", .cmd = "", .enabled = false },
+    } },
+    .{ .label = "tools", .items = &.{
+        .{ .label = "measure distance (M6)", .cmd = "", .enabled = false },
+        .{ .label = "hydrogen bonds (M6)", .cmd = "", .enabled = false },
+        .{ .label = "plugins (M5)", .cmd = "", .enabled = false },
+    } },
+    .{ .label = "setting", .items = &.{} },
+    .{ .label = "help", .items = &.{
+        .{ .label = "commands", .cmd = "@help" },
+        .{ .label = "about", .cmd = "@about" },
+    } },
+};
+
 fn drawMenuBar(ctx: *Context, W: f32, h: f32) void {
     const s = ctx.scale;
+    const st = ctx.state;
     w.rect(w.v2(0, 0), w.v2(W, h), theme.panel_bg, 255, 0);
     w.hline(0, W, h - 1, theme.border);
 
     w.logo(w.v2(12 * s, (h - 16 * s) / 2), 16 * s);
     var x = (12 + 21 + 10) * s;
-    const items = [_][]const u8{ "file", "select", "actions", "save", "tools", "setting", "help" };
     var id_buf: [32]u8 = undefined;
-    for (items, 0..) |label, i| {
+    for (menus, 0..) |menu, i| {
         c.igSetCursorScreenPos(w.v2(x, (h - 26 * s) / 2));
-        if (w.menuItem(w.fmtZ(&id_buf, "##menu-{d}", .{i}), label, s)) {
-            log.command(.gui, label);
-            if (build_options.imgui_demo and std.mem.eql(u8, label, "help")) ctx.state.show_demo = !ctx.state.show_demo;
+        const popup_id = w.fmtZ(&id_buf, "##menu-{d}", .{i});
+        const item_pos = c.igGetCursorScreenPos();
+        var ib: [32]u8 = undefined;
+        if (w.menuItem(w.fmtZ(&ib, "##menu-btn-{d}", .{i}), menu.label, s)) {
+            if (std.mem.eql(u8, menu.label, "setting")) {
+                st.settings_win.open = !st.settings_win.open;
+                log.command(.gui, if (st.settings_win.open) "setting (open screen)" else "setting (close screen)");
+            } else {
+                _ = c.igOpenPopup_Str(popup_id.ptr, 0);
+            }
         }
         x = c.igGetItemRectMax().x + 2 * s;
+        if (menu.items.len == 0) continue;
+        c.igSetNextWindowPos(w.v2(item_pos.x, h), c.ImGuiCond_Always, w.v2(0, 0));
+        c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(6 * s, 6 * s));
+        c.igPushStyleColor_Vec4(c.ImGuiCol_PopupBg, theme.vec4(theme.panel_bg, 1));
+        c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.field_border, 1));
+        if (c.igBeginPopup(popup_id.ptr, c.ImGuiWindowFlags_NoMove)) {
+            var mb: [48]u8 = undefined;
+            for (menu.items, 0..) |item, k| {
+                if (!item.enabled) {
+                    c.igSetCursorPosX(c.igGetCursorPosX() + 10 * s);
+                    w.textColored(theme.text_dim, item.label);
+                    continue;
+                }
+                if (w.button(w.fmtZ(&mb, "##mi-{d}-{d}", .{ i, k }), item.label, .{ .pad_x = 10, .min_width = 150, .height = 26 }, s)) {
+                    menuAction(ctx, item.cmd);
+                    c.igCloseCurrentPopup();
+                }
+            }
+            c.igEndPopup();
+        }
+        c.igPopStyleColor(2);
+        c.igPopStyleVar(1);
     }
 }
+
+fn menuAction(ctx: *Context, cmd: []const u8) void {
+    const st = ctx.state;
+    if (std.mem.eql(u8, cmd, "@open")) {
+        st.lower_tab = .command;
+        @memset(&st.input, 0);
+        @memcpy(st.input[0..5], "open ");
+        st.focus_input = true;
+        log.command(.gui, "file > open (type a path or PDB id)");
+        return;
+    }
+    if (std.mem.eql(u8, cmd, "@help")) {
+        st.lower_tab = .command;
+        _ = ctx.engine.run(.cmd, "help");
+        return;
+    }
+    if (std.mem.eql(u8, cmd, "@about")) {
+        log.info("zigmol {s} — {s} on {s}", .{ build_options.version, ctx.backend_name, ctx.adapter_name });
+        st.lower_tab = .log;
+        return;
+    }
+    _ = ctx.engine.run(.gui, cmd);
+}
+
+// ---------------------------------------------------------------- 3D view
 
 fn drawView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
     const st = ctx.state;
-    const light = theme.luminance(st.bg) > 0.5;
+    const scene = ctx.scene;
+    const bg: theme.Rgb = .{ .r = scene.view.bg[0], .g = scene.view.bg[1], .b = scene.view.bg[2] };
+    const light = theme.luminance(bg) > 0.5;
     const hud_fg = if (light) theme.hex("#1a1d22") else theme.text_soft;
     const hud_bg: theme.Rgb = if (light) theme.app_bg else theme.white;
     const hud_alpha: u8 = 20; // rgba(…, 0.08)
     const dl = c.igGetWindowDrawList();
 
-    // The 3D scene is rendered underneath by the GPU layer (clear color = st.bg);
-    // only the HUD is drawn here. An invisible button captures mouse input for the view.
+    // The 3D scene is rendered underneath by the GPU layer (clear color = view.bg);
+    // only the HUD and labels are drawn here. An invisible button captures mouse input.
     ctx.view_rect = .{ .x = p0.x / s, .y = p0.y / s, .w = (p1.x - p0.x) / s, .h = (p1.y - p0.y) / s };
     c.igSetCursorScreenPos(p0);
     _ = c.igInvisibleButton("##view3d", w.v2(@max(p1.x - p0.x, 1), @max(p1.y - p0.y, 1)), c.ImGuiButtonFlags_MouseButtonLeft | c.ImGuiButtonFlags_MouseButtonMiddle | c.ImGuiButtonFlags_MouseButtonRight);
@@ -172,50 +289,136 @@ fn drawView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         } else if (c.igIsMouseReleased_Nil(c.ImGuiMouseButton_Left) and !c.igIsMouseDragPastThreshold(c.ImGuiMouseButton_Left, -1)) {
             vin.click = rel;
         }
+        // keyboard shortcuts while the pointer is over the view
+        if (!io_shim.zm_io_want_text_input() and vin.ctrl) {
+            if (c.igIsKeyPressed_Bool(c.ImGuiKey_Z, false)) _ = ctx.engine.run(.gui, if (vin.shift) "redo" else "undo");
+            if (c.igIsKeyPressed_Bool(c.ImGuiKey_Y, false)) _ = ctx.engine.run(.gui, "redo");
+        }
     }
     ctx.view_input = vin;
+
+    drawLabels(ctx, p0, p1, light);
 
     w.pushFont(ctx.font_mono, theme.font_small);
     defer w.popFont();
 
-    // top-left: model chip
+    // top-left: one chip per model
     var buf: [256]u8 = undefined;
-    const title = if (ctx.model_name) |m| w.fmtZ(&buf, "#1  {s}", .{m}) else w.fmtZ(&buf, "no structure — open <file|PDB id>", .{});
-    _ = drawHudChip(dl, w.v2(p0.x + 12 * s, p0.y + 12 * s), title, hud_bg, hud_alpha, hud_fg, s, 26);
+    var ty = p0.y + 12 * s;
+    if (scene.models.items.len == 0) {
+        _ = drawHudChip(dl, w.v2(p0.x + 12 * s, ty), "no structure — open <file|PDB id>", hud_bg, hud_alpha, hud_fg, s, 26);
+    } else for (scene.models.items, 0..) |m, i| {
+        if (i >= 6) {
+            _ = drawHudChip(dl, w.v2(p0.x + 12 * s, ty), w.fmtZ(&buf, "… {d} models", .{scene.models.items.len}), hud_bg, hud_alpha, hud_fg, s, 26);
+            break;
+        }
+        _ = drawHudChip(dl, w.v2(p0.x + 12 * s, ty), w.fmtZ(&buf, "#{d}  {s}", .{ i + 1, m.name }), hud_bg, hud_alpha, hud_fg, s, 26);
+        ty += 30 * s;
+    }
 
     // bottom-left: status chips (atoms · selection · fps · memory) per SPEC §5
     var sb: [128]u8 = undefined;
     var x = p0.x + 12 * s;
     const y = p1.y - (12 + 22) * s;
-    if (ctx.repr_name.len > 0) {
+    const repr = reprName(scene);
+    if (repr.len > 0) {
         var rb: [64]u8 = undefined;
-        x = drawHudChip(dl, w.v2(x, y), w.fmtZ(&rb, "{s} · {s}", .{ ctx.repr_name, scheme_labels[@backingInt(st.scheme)] }), hud_bg, hud_alpha, hud_fg, s, 22) + 6 * s;
+        const label = if (st.scheme) |sc| w.fmtZ(&rb, "{s} · {s}", .{ repr, scheme_labels[@backingInt(sc)] }) else w.fmtZ(&rb, "{s}", .{repr});
+        x = drawHudChip(dl, w.v2(x, y), label, hud_bg, hud_alpha, hud_fg, s, 22) + 6 * s;
     }
-    const stat1 = w.fmtZ(&sb, "{d} atoms", .{ctx.atom_count});
-    x = drawHudChip(dl, w.v2(x, y), stat1, hud_bg, hud_alpha, hud_fg, s, 22) + 6 * s;
+    x = drawHudChip(dl, w.v2(x, y), w.fmtZ(&sb, "{d} atoms", .{scene.atomCount()}), hud_bg, hud_alpha, hud_fg, s, 22) + 6 * s;
     var sb2: [64]u8 = undefined;
-    const stat2 = w.fmtZ(&sb2, "sel {d}", .{ctx.sel_count});
-    x = drawHudChip(dl, w.v2(x, y), stat2, hud_bg, hud_alpha, hud_fg, s, 22) + 6 * s;
+    x = drawHudChip(dl, w.v2(x, y), w.fmtZ(&sb2, "sel {d}", .{scene.selectedCount()}), hud_bg, hud_alpha, hud_fg, s, 22) + 6 * s;
     var sb3: [64]u8 = undefined;
-    const stat3 = w.fmtZ(&sb3, "{d:.0} fps", .{ctx.fps});
-    x = drawHudChip(dl, w.v2(x, y), stat3, hud_bg, hud_alpha, hud_fg, s, 22) + 6 * s;
+    x = drawHudChip(dl, w.v2(x, y), w.fmtZ(&sb3, "{d:.0} fps", .{ctx.fps}), hud_bg, hud_alpha, hud_fg, s, 22) + 6 * s;
     if (ctx.rss_kb) |kb| {
         var sb4: [64]u8 = undefined;
-        const stat4 = w.fmtZ(&sb4, "{d} MB", .{kb / 1024});
-        _ = drawHudChip(dl, w.v2(x, y), stat4, hud_bg, hud_alpha, hud_fg, s, 22);
+        x = drawHudChip(dl, w.v2(x, y), w.fmtZ(&sb4, "{d} MB", .{kb / 1024}), hud_bg, hud_alpha, hud_fg, s, 22) + 6 * s;
+    }
+    if (st.labels_total > st.labels_drawn) {
+        var sb5: [64]u8 = undefined;
+        _ = drawHudChip(dl, w.v2(x, y), w.fmtZ(&sb5, "{d}/{d} labels", .{ st.labels_drawn, st.labels_total }), hud_bg, hud_alpha, theme.warn_yellow, s, 22);
     }
 
-    // bottom-right: axis gizmo (52x52, viewBox 56)
+    // bottom-right: axis gizmo (52x52, viewBox 56) following the camera
     const gz = w.v2(p1.x - (12 + 52) * s, p1.y - (10 + 52) * s);
     const k = 52.0 * s / 56.0;
-    const o = w.v2(gz.x + 22 * k, gz.y + 34 * k);
-    c.ImDrawList_AddLine(dl, o, w.v2(gz.x + 48 * k, gz.y + 30 * k), theme.col32(theme.axis_x, 255), 1.5 * s, 0);
-    c.ImDrawList_AddLine(dl, o, w.v2(gz.x + 20 * k, gz.y + 8 * k), theme.col32(theme.axis_y, 255), 1.5 * s, 0);
-    c.ImDrawList_AddLine(dl, o, w.v2(gz.x + 8 * k, gz.y + 48 * k), theme.col32(theme.axis_z, 255), 1.5 * s, 0);
+    const o = w.v2(gz.x + 28 * k, gz.y + 28 * k);
+    const inv = scene.camera.rot.conj();
+    const axes = [_]struct { v: math.Vec3, col: theme.Rgb, label: [*:0]const u8 }{
+        .{ .v = .{ 1, 0, 0 }, .col = theme.axis_x, .label = "x" },
+        .{ .v = .{ 0, 1, 0 }, .col = theme.axis_y, .label = "y" },
+        .{ .v = .{ 0, 0, 1 }, .col = theme.axis_z, .label = "z" },
+    };
     const fg = theme.col32(hud_fg, 255);
-    c.ImDrawList_AddText_Vec2(dl, w.v2(gz.x + 50 * k, gz.y + 26 * k), fg, "x", null);
-    c.ImDrawList_AddText_Vec2(dl, w.v2(gz.x + 24 * k, gz.y + 0 * k), fg, "y", null);
-    c.ImDrawList_AddText_Vec2(dl, w.v2(gz.x + 2 * k, gz.y + 44 * k), fg, "z", null);
+    for (axes) |a| {
+        const d = inv.rotate(a.v);
+        const tip = w.v2(o.x + d[0] * 20 * k, o.y - d[1] * 20 * k);
+        c.ImDrawList_AddLine(dl, o, tip, theme.col32(a.col, 255), 1.5 * s, 0);
+        c.ImDrawList_AddText_Vec2(dl, w.v2(o.x + d[0] * 26 * k - 3 * s, o.y - d[1] * 26 * k - 6 * s), fg, a.label, null);
+    }
+}
+
+fn reprName(scene: *const Scene) []const u8 {
+    if (scene.models.items.len == 0) return "";
+    const m = scene.models.items[0];
+    if (m.atomCount() == 0) return "";
+    const r = m.atom_repr[0];
+    if (r.cartoon) return "cartoon";
+    if (r.spheres) return "spheres";
+    if (r.ballstick) return "ballstick";
+    if (r.sticks) return "sticks";
+    if (r.lines) return "lines";
+    if (r.surface) return "surface";
+    return "hidden";
+}
+
+/// Interim label rendering with ImGui text (SDF labels arrive in M3).
+fn drawLabels(ctx: *Context, p0: w.Vec2, p1: w.Vec2, light: bool) void {
+    const st = ctx.state;
+    const scene = ctx.scene;
+    st.labels_drawn = 0;
+    st.labels_total = 0;
+    const max_labels: usize = 3000;
+    const vw = p1.x - p0.x;
+    const vh = p1.y - p0.y;
+    if (vw < 1 or vh < 1) return;
+    const view = scene.camera.viewMatrix();
+    const proj = scene.camera.projMatrix(vw / vh);
+    const vp = math.mul(proj, view);
+    const dl = c.igGetWindowDrawList();
+    c.ImDrawList_PushClipRect(dl, p0, p1, true);
+    defer c.ImDrawList_PopClipRect(dl);
+    w.pushFont(ctx.font_mono, theme.font_small);
+    defer w.popFont();
+    const fg = theme.col32(if (light) theme.hex("#1a1d22") else theme.white, 255);
+    const shadow = theme.col32(if (light) theme.white else theme.black, 180);
+    var tb: [48]u8 = undefined;
+    for (scene.models.items) |m| {
+        for (m.atom_label, 0..) |lab, i| {
+            if (lab == .none) continue;
+            st.labels_total += 1;
+            if (st.labels_drawn >= max_labels) continue;
+            const p = m.atomPos(i);
+            const clip = math.transformPoint4(vp, .{ p[0], p[1], p[2] });
+            if (clip[3] <= 0) continue;
+            const nx = clip[0] / clip[3];
+            const ny = clip[1] / clip[3];
+            if (nx < -1 or nx > 1 or ny < -1 or ny > 1) continue;
+            const sx = p0.x + (nx + 1) * 0.5 * vw;
+            const sy = p0.y + (1 - ny) * 0.5 * vh;
+            const r = m.residueOfAtom(i);
+            const text = switch (lab) {
+                .atom => std.fmt.bufPrint(&tb, "{s}", .{m.atomName(i)}) catch "",
+                .residue => std.fmt.bufPrint(&tb, "{s} {d}", .{ r.compId(), r.seq }) catch "",
+                .none => unreachable,
+            };
+            const pos = w.v2(sx + 4 * ctx.scale, sy - 14 * ctx.scale);
+            c.ImDrawList_AddText_Vec2(dl, w.v2(pos.x + 1, pos.y + 1), shadow, text.ptr, text.ptr + text.len);
+            c.ImDrawList_AddText_Vec2(dl, pos, fg, text.ptr, text.ptr + text.len);
+            st.labels_drawn += 1;
+        }
+    }
 }
 
 /// Draw a rounded HUD chip with text; returns the right edge x.
@@ -229,9 +432,12 @@ fn drawHudChip(dl: [*c]c.ImDrawList, pos: w.Vec2, text: [:0]const u8, bg: theme.
     return p1.x;
 }
 
+// ---------------------------------------------------------------- right panel
+
 fn drawPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
     const st = ctx.state;
+    const scene = ctx.scene;
     w.rect(p0, p1, theme.panel_bg, 255, 0);
     const pad_x = 12 * s;
     var y = p0.y;
@@ -251,31 +457,28 @@ fn drawPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         c.igSetCursorScreenPos(w.v2(x, y));
         var lb: [4]u8 = undefined;
         const label = w.fmtZ(&lb, "{d}", .{i + 1});
-        if (w.chip(w.fmtZ(&id_buf, "##preset-{d}", .{i}), label, st.preset == i + 1, s)) {
-            st.preset = @intCast(i + 1);
+        if (w.chip(w.fmtZ(&id_buf, "##preset-{d}", .{i}), label, ctx.engine.preset == i + 1, s)) {
             var cb: [32]u8 = undefined;
-            log.command(.gui, w.fmtZ(&cb, "preset {d}", .{i + 1}));
+            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "preset {d}", .{i + 1}));
         }
         x = c.igGetItemRectMax().x + 2 * s;
     }
     c.igSetCursorScreenPos(w.v2(x, y));
-    if (w.chip("##preset-add", "+", false, s)) log.command(.gui, "preset save");
+    if (w.chip("##preset-add", "+", false, s)) log.command(.gui, "preset save (M3)");
     y += row_h + row_gap;
 
     // Background row
     c.igSetCursorScreenPos(w.v2(p0.x + pad_x, y + (row_h - c.igGetTextLineHeight()) / 2));
     w.textColored(theme.text_muted, "Background");
     c.igSetCursorScreenPos(w.v2(p0.x + pad_x + label_w + 5 * s, y + (row_h - 18 * s) / 2));
-    if (w.swatch("##bg-swatch", st.bg, 18, s)) {
-        // M2: color picker. M0: toggle black/white so the chip is exercised.
-        st.bg = if (theme.luminance(st.bg) > 0.5) theme.black else theme.white;
-        var cb: [32]u8 = undefined;
-        log.command(.gui, w.fmtZ(&cb, "set bg #{x:0>2}{x:0>2}{x:0>2}", .{ st.bg.r, st.bg.g, st.bg.b }));
+    const bg: theme.Rgb = .{ .r = scene.view.bg[0], .g = scene.view.bg[1], .b = scene.view.bg[2] };
+    if (w.swatch("##bg-swatch", bg, 18, s)) {
+        st.picker.show("Background", "set bg ", scene.view.bg, w.v2(c.igGetItemRectMin().x, c.igGetItemRectMax().y + 6 * s));
     }
     c.igSetCursorScreenPos(w.v2(c.igGetItemRectMax().x + 8 * s, y + (row_h - c.igGetTextLineHeight()) / 2));
     w.pushFont(ctx.font_mono, theme.font_small);
     var hb: [16]u8 = undefined;
-    w.textColored(theme.text_muted, w.fmtZ(&hb, "#{x:0>2}{x:0>2}{x:0>2}", .{ st.bg.r, st.bg.g, st.bg.b }));
+    w.textColored(theme.text_muted, w.fmtZ(&hb, "#{x:0>2}{x:0>2}{x:0>2}", .{ bg.r, bg.g, bg.b }));
     w.popFont();
     y += row_h + row_gap;
 
@@ -285,9 +488,10 @@ fn drawPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     x = p0.x + pad_x + label_w;
     for (scheme_labels, 0..) |label, i| {
         c.igSetCursorScreenPos(w.v2(x, y));
-        if (w.chip(w.fmtZ(&id_buf, "##scheme-{d}", .{i}), label, @backingInt(st.scheme) == i, s)) {
-            st.scheme = @fromBackingInt(@intCast(i));
-            log.command(.gui, scheme_commands[i]);
+        const on = if (st.scheme) |sc| @backingInt(sc) == i else false;
+        if (w.chip(w.fmtZ(&id_buf, "##scheme-{d}", .{i}), label, on, s)) {
+            const o = ctx.engine.run(.gui, scheme_commands[i]);
+            if (o.ok) st.scheme = @fromBackingInt(@intCast(i));
         }
         x = c.igGetItemRectMax().x + 2 * s;
         if (x > p1.x - 60 * s and i + 1 < scheme_labels.len) { // wrap
@@ -300,7 +504,7 @@ fn drawPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
 
     // ---- upper tabs
     y = drawTabs(ctx, p0.x, p1.x, y, &upper_labels, @backingInt(st.upper_tab), "upper");
-    if (tabClicked(&upper_labels, "upper")) |i| st.upper_tab = @fromBackingInt(@intCast(i));
+    if (tabClicked("upper")) |i| st.upper_tab = @fromBackingInt(@intCast(i));
 
     // ---- upper content (scrollable)
     const remaining_after_upper = (theme.tab_h + theme.input_h + 12 + 120) * s; // lower tabs + input + min lower content
@@ -311,7 +515,10 @@ fn drawPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(12 * s, 12 * s));
     if (c.igBeginChild_Str("##upper", w.v2(p1.x - p0.x, upper_h), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags)) {
         switch (st.upper_tab) {
-            .sequence => drawSequenceTab(ctx),
+            .sequence => {
+                var sctx: sequence.Context = .{ .engine = ctx.engine, .scene = scene, .picker = &st.picker, .state = &st.seq, .font_mono = ctx.font_mono, .font_ui = ctx.font_ui, .scale = s };
+                sequence.draw(&sctx);
+            },
             .view => drawViewTab(ctx),
             .analysis => drawAnalysisTab(ctx),
             .plugin => drawPluginTab(ctx),
@@ -328,7 +535,10 @@ fn drawPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
 
     // ---- lower tabs
     y = drawTabs(ctx, p0.x, p1.x, y, &lower_labels, @backingInt(st.lower_tab), "lower");
-    if (tabClicked(&lower_labels, "lower")) |i| st.lower_tab = @fromBackingInt(@intCast(i));
+    if (tabClicked("lower")) |i| {
+        st.lower_tab = @fromBackingInt(@intCast(i));
+        if (st.lower_tab == .command) st.focus_input = true;
+    }
 
     // ---- lower content
     const show_input = st.lower_tab != .terminal;
@@ -370,54 +580,137 @@ fn drawTabs(ctx: *Context, x0: f32, x1: f32, y: f32, labels: []const []const u8,
     return y1;
 }
 
-fn tabClicked(labels: []const []const u8, group: []const u8) ?usize {
-    _ = labels;
+fn tabClicked(group: []const u8) ?usize {
     const t = tab_clicked orelse return null;
     if (!std.mem.eql(u8, t.group, group)) return null;
     tab_clicked = null;
     return t.index;
 }
 
-fn drawSequenceTab(ctx: *Context) void {
-    const s = ctx.scale;
-    if (ctx.model_name == null) {
-        w.textColored(theme.text_muted, "No structure loaded. Open a file or PDB ID (M1).");
-        return;
+// ---------------------------------------------------------------- upper tabs
+
+/// Representation / label bits present in the current target (selection, else everything).
+const TargetState = struct { repr: u8 = 0, label_atom: bool = false, label_res: bool = false };
+
+fn targetState(scene: *const Scene) TargetState {
+    var ts: TargetState = .{};
+    const any_sel = scene.selectedCount() > 0;
+    for (scene.models.items) |m| {
+        if (any_sel) {
+            var it = m.selected.iterator(.{});
+            while (it.next()) |i| {
+                ts.repr |= @as(u8, @bitCast(m.atom_repr[i]));
+                switch (m.atom_label[i]) {
+                    .atom => ts.label_atom = true,
+                    .residue => ts.label_res = true,
+                    .none => {},
+                }
+            }
+        } else {
+            for (m.atom_repr, 0..) |r, i| {
+                ts.repr |= @as(u8, @bitCast(r));
+                switch (m.atom_label[i]) {
+                    .atom => ts.label_atom = true,
+                    .residue => ts.label_res = true,
+                    .none => {},
+                }
+                if (ts.repr == 0x3f and ts.label_atom and ts.label_res) break;
+            }
+        }
     }
-    _ = s;
-    w.textColored(theme.text_muted, "Chain sequences appear here (M2).");
+    return ts;
 }
 
 fn drawViewTab(ctx: *Context) void {
     const s = ctx.scale;
-    const rows = [_]struct { label: []const u8, items: []const []const u8, on: usize, cmd_prefix: []const u8 }{
-        .{ .label = "Representation", .items = &.{ "cartoon", "sticks", "spheres", "ballstick", "lines", "surface" }, .on = 0, .cmd_prefix = "show" },
-        .{ .label = "Effects", .items = &.{ "ambient occlusion", "outline", "depth cue", "shadows" }, .on = 0, .cmd_prefix = "set" },
-        .{ .label = "Projection", .items = &.{ "perspective", "orthographic" }, .on = 0, .cmd_prefix = "set projection" },
-        .{ .label = "Quality", .items = &.{ "low", "medium", "high" }, .on = 2, .cmd_prefix = "set quality" },
-        .{ .label = "Labels", .items = &.{ "residues", "atoms", "off" }, .on = 2, .cmd_prefix = "label" },
+    const scene = ctx.scene;
+    const ts = targetState(scene);
+    const reprs = [_]struct { name: []const u8, bit: structure.Repr }{
+        .{ .name = "cartoon", .bit = .{ .cartoon = true } },
+        .{ .name = "sticks", .bit = .{ .sticks = true } },
+        .{ .name = "spheres", .bit = .{ .spheres = true } },
+        .{ .name = "ballstick", .bit = .{ .ballstick = true } },
+        .{ .name = "lines", .bit = .{ .lines = true } },
+        .{ .name = "surface", .bit = .{ .surface = true } },
     };
     const x0 = c.igGetCursorScreenPos().x;
     var y = c.igGetCursorScreenPos().y;
     var id_buf: [48]u8 = undefined;
+    var cb: [96]u8 = undefined;
+
+    const Row = struct { label: []const u8 };
+    const rows = [_]Row{ .{ .label = "Representation" }, .{ .label = "Effects" }, .{ .label = "Projection" }, .{ .label = "Quality" }, .{ .label = "Labels" } };
     for (rows, 0..) |row, r| {
         c.igSetCursorScreenPos(w.v2(x0, y + (theme.chip_h * s - c.igGetTextLineHeight()) / 2));
         w.textColored(theme.text_muted, row.label);
         var x = x0 + 110 * s;
-        for (row.items, 0..) |item, i| {
-            c.igSetCursorScreenPos(w.v2(x, y));
-            if (w.chip(w.fmtZ(&id_buf, "##view-{d}-{d}", .{ r, i }), item, i == row.on, s)) {
-                var cb: [96]u8 = undefined;
-                log.command(.gui, w.fmtZ(&cb, "{s} {s}", .{ row.cmd_prefix, item }));
-            }
-            x = c.igGetItemRectMax().x + 2 * s;
+        switch (r) {
+            0 => for (reprs, 0..) |rp, i| {
+                c.igSetCursorScreenPos(w.v2(x, y));
+                const on = ts.repr & @as(u8, @bitCast(rp.bit)) != 0;
+                if (w.chip(w.fmtZ(&id_buf, "##view-repr-{d}", .{i}), rp.name, on, s)) {
+                    _ = ctx.engine.run(.gui, w.fmtZ(&cb, "{s} {s}", .{ if (on) "hide" else "show", rp.name }));
+                }
+                x = c.igGetItemRectMax().x + 2 * s;
+            },
+            1 => {
+                const effects = [_]struct { label: []const u8, key: []const u8, on: bool }{
+                    .{ .label = "ambient occlusion", .key = "ao", .on = scene.view.ambient_occlusion },
+                    .{ .label = "outline", .key = "outline", .on = scene.view.outline },
+                    .{ .label = "depth cue", .key = "depthcue", .on = scene.view.depth_cue },
+                    .{ .label = "shadows", .key = "shadows", .on = scene.view.shadows },
+                };
+                for (effects, 0..) |e, i| {
+                    c.igSetCursorScreenPos(w.v2(x, y));
+                    if (w.chip(w.fmtZ(&id_buf, "##view-fx-{d}", .{i}), e.label, e.on, s)) {
+                        _ = ctx.engine.run(.gui, w.fmtZ(&cb, "set {s} {s}", .{ e.key, if (e.on) "off" else "on" }));
+                    }
+                    x = c.igGetItemRectMax().x + 2 * s;
+                }
+            },
+            2 => {
+                const items = [_][]const u8{ "perspective", "orthographic" };
+                for (items, 0..) |it, i| {
+                    c.igSetCursorScreenPos(w.v2(x, y));
+                    const on = scene.camera.ortho == (i == 1);
+                    if (w.chip(w.fmtZ(&id_buf, "##view-proj-{d}", .{i}), it, on, s) and !on) {
+                        _ = ctx.engine.run(.gui, w.fmtZ(&cb, "set projection {s}", .{it}));
+                    }
+                    x = c.igGetItemRectMax().x + 2 * s;
+                }
+            },
+            3 => {
+                const items = [_][]const u8{ "low", "medium", "high" };
+                for (items, 0..) |it, i| {
+                    c.igSetCursorScreenPos(w.v2(x, y));
+                    const on = @backingInt(scene.view.quality) == i;
+                    if (w.chip(w.fmtZ(&id_buf, "##view-q-{d}", .{i}), it, on, s) and !on) {
+                        _ = ctx.engine.run(.gui, w.fmtZ(&cb, "set quality {s}", .{it}));
+                    }
+                    x = c.igGetItemRectMax().x + 2 * s;
+                }
+            },
+            else => {
+                const items = [_]struct { label: []const u8, on: bool }{
+                    .{ .label = "residues", .on = ts.label_res },
+                    .{ .label = "atoms", .on = ts.label_atom },
+                    .{ .label = "off", .on = !ts.label_res and !ts.label_atom },
+                };
+                for (items, 0..) |it, i| {
+                    c.igSetCursorScreenPos(w.v2(x, y));
+                    if (w.chip(w.fmtZ(&id_buf, "##view-lab-{d}", .{i}), it.label, it.on, s)) {
+                        _ = ctx.engine.run(.gui, w.fmtZ(&cb, "label {s}", .{it.label}));
+                    }
+                    x = c.igGetItemRectMax().x + 2 * s;
+                }
+            },
         }
         y += (theme.chip_h + 10) * s;
     }
     c.igSetCursorScreenPos(w.v2(x0, y));
     w.pushFont(ctx.font_ui, theme.font_small);
     c.igPushTextWrapPos(0);
-    w.textColored(theme.text_muted, "Applies to the selection, or to everything when nothing is selected. Every action is recorded in log as a command.");
+    w.textColored(theme.text_muted, "Applies to the selection, or to everything when nothing is selected. Every action is recorded in log as a command. Cartoon, surface and the effects render from M3/M6.");
     c.igPopTextWrapPos();
     w.popFont();
 }
@@ -439,7 +732,7 @@ fn drawListRows(ctx: *Context, rows: []const [3][]const u8, name_w: f32, action:
         const bw = w.textSize(action).x + 20 * s;
         c.igSetCursorScreenPos(w.v2(x1 - bw, y + 7 * s));
         if (w.outlineButton(w.fmtZ(&id_buf, "##row-{s}-{d}", .{ action, i }), action, s)) {
-            log.command(.gui, row[2]);
+            _ = ctx.engine.run(.gui, row[2]);
         }
         y += row_h;
         w.hline(x0, x1, y - 1, theme.border);
@@ -466,10 +759,12 @@ fn drawPluginTab(ctx: *Context) void {
     const s = ctx.scale;
     w.textColored(theme.text_muted, "No plugins installed (M5: WASM plugins from ~/.config/zigmol/plugins).");
     c.igDummy(w.v2(0, 8 * s));
-    if (w.outlineButton("##plugin-install", "install from file…", s)) log.command(.gui, "plugin install");
+    if (w.outlineButton("##plugin-install", "install from file…", s)) log.command(.gui, "plugin install (M5)");
     c.igSameLine(0, 8 * s);
-    if (w.outlineButton("##plugin-folder", "open plugins folder", s)) log.command(.gui, "plugin folder");
+    if (w.outlineButton("##plugin-folder", "open plugins folder", s)) log.command(.gui, "plugin folder (M5)");
 }
+
+// ---------------------------------------------------------------- lower tabs
 
 fn drawChatTab(ctx: *Context) void {
     w.pushFont(ctx.font_ui, theme.font_small);
@@ -482,22 +777,24 @@ fn drawChatTab(ctx: *Context) void {
 fn drawCommandTab(ctx: *Context) void {
     const s = ctx.scale;
     w.pushFont(ctx.font_mono, theme.font_mono);
-    for (ctx.state.transcript.items) |line| {
+    c.igPushTextWrapPos(0);
+    for (ctx.engine.transcript.items) |line| {
         switch (line.kind) {
             .input => {
                 w.textColored(theme.text_dim, "> ");
                 c.igSameLine(0, 0);
                 w.textSlice(line.text);
             },
-            .output => w.textColored(theme.text_muted, line.text),
+            .output => w.textColored(theme.cmd_green, line.text),
             .err => w.textColored(theme.err_red, line.text),
         }
     }
+    c.igPopTextWrapPos();
     w.popFont();
     if (c.igGetScrollY() >= c.igGetScrollMaxY() - 1) c.igSetScrollHereY(1.0);
     c.igDummy(w.v2(0, 10 * s));
     w.pushFont(ctx.font_ui, theme.font_small);
-    w.textColored(theme.text_muted, "Tab: complete   Up/Down: history   help <command>: syntax");
+    w.textColored(theme.text_muted, "Tab: complete   Up/Down: history   help <command>: syntax   ; separates commands");
     w.popFont();
 }
 
@@ -510,11 +807,15 @@ fn drawTerminalTab(ctx: *Context) void {
 }
 
 fn drawLogTab(ctx: *Context) void {
+    const filter = std.mem.sliceTo(&ctx.state.log_filter, 0);
     w.pushFont(ctx.font_mono, theme.font_small);
+    c.igPushTextWrapPos(0);
     for (ctx.log.lines.items) |line| {
+        if (filter.len > 0 and !containsIgnoreCase(line.text, filter) and !containsIgnoreCase(line.source.tag(), filter)) continue;
         const col = switch (line.source) {
             .warn => theme.warn_yellow,
             .err => theme.err_red,
+            .gui, .cmd, .chat, .plugin => theme.cmd_green,
             else => theme.text_dim,
         };
         w.textColored(col, line.source.tag());
@@ -523,8 +824,69 @@ fn drawLogTab(ctx: *Context) void {
         c.igSameLine(0, 0);
         w.textSlice(line.text);
     }
+    c.igPopTextWrapPos();
     w.popFont();
     if (c.igGetScrollY() >= c.igGetScrollMaxY() - 1) c.igSetScrollHereY(1.0);
+}
+
+fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
+    if (needle.len > haystack.len) return false;
+    var i: usize = 0;
+    while (i + needle.len <= haystack.len) : (i += 1) {
+        if (std.ascii.eqlIgnoreCase(haystack[i .. i + needle.len], needle)) return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------- input line
+
+/// InputText callback: history (Up/Down) and completion (Tab) for the command tab.
+fn inputCallback(user: ?*anyopaque, event_flag: c_int, event_key: c_int, data: ?*anyopaque) callconv(.c) c_int {
+    const ctx: *Context = @ptrCast(@alignCast(user));
+    const st = ctx.state;
+    const eng = ctx.engine;
+    if (event_flag == c.ImGuiInputTextFlags_CallbackHistory) {
+        const n = eng.history.items.len;
+        if (n == 0) return 0;
+        if (event_key == c.ImGuiKey_UpArrow) {
+            st.history_pos = if (st.history_pos) |p| @min(p + 1, n) else 1;
+        } else if (event_key == c.ImGuiKey_DownArrow) {
+            if (st.history_pos) |p| st.history_pos = if (p <= 1) null else p - 1;
+        }
+        if (st.history_pos) |p| {
+            const text = eng.history.items[n - p];
+            io_shim.zm_itcd_replace(data, text.ptr, @intCast(text.len));
+        } else {
+            io_shim.zm_itcd_replace(data, "", 0);
+        }
+    } else if (event_flag == c.ImGuiInputTextFlags_CallbackCompletion) {
+        const line = io_shim.inputBuf(data);
+        var cands: [64][]const u8 = undefined;
+        const comp = eng.registry.complete(line, &cands);
+        if (comp.items.len == 0) return 0;
+        // longest common prefix of the candidates
+        var common = comp.items[0];
+        for (comp.items[1..]) |cand| {
+            var k: usize = 0;
+            while (k < common.len and k < cand.len and common[k] == cand[k]) k += 1;
+            common = common[0..k];
+        }
+        var buf: [1024]u8 = undefined;
+        const head = line[0 .. line.len - comp.partial.len];
+        const suffix: []const u8 = if (comp.items.len == 1) " " else "";
+        const new_line = std.fmt.bufPrint(&buf, "{s}{s}{s}", .{ head, common, suffix }) catch return 0;
+        io_shim.zm_itcd_replace(data, new_line.ptr, @intCast(new_line.len));
+        if (comp.items.len > 1) {
+            var lb: [512]u8 = undefined;
+            var wr: std.Io.Writer = .fixed(&lb);
+            for (comp.items, 0..) |cand, i| {
+                if (i > 0) wr.writeAll("  ") catch break;
+                wr.writeAll(cand) catch break;
+            }
+            eng.note(wr.buffered());
+        }
+    }
+    return 0;
 }
 
 fn drawInput(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
@@ -536,7 +898,7 @@ fn drawInput(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
 
     const prompt: []const u8 = if (st.lower_tab == .chat) "\xE2\x80\xBA" else ">";
     const hint: [:0]const u8 = switch (st.lower_tab) {
-        .chat => "Ask or instruct claude agent",
+        .chat => "Ask or instruct claude agent (M4)",
         .command => "Enter command — e.g. color /A:10-50 red",
         .log => "filter log",
         .terminal => "",
@@ -554,7 +916,19 @@ fn drawInput(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBg, theme.vec4(theme.field_bg, 0));
     c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBgHovered, theme.vec4(theme.field_bg, 0));
     c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBgActive, theme.vec4(theme.field_bg, 0));
-    const submitted = c.igInputTextWithHint("##input", hint.ptr, &st.input, st.input.len, c.ImGuiInputTextFlags_EnterReturnsTrue, null, null);
+    if (st.focus_input) {
+        c.igSetKeyboardFocusHere(0);
+        st.focus_input = false;
+    }
+    w.pushFont(ctx.font_mono, theme.font_mono);
+    var submitted = false;
+    if (st.lower_tab == .log) {
+        _ = c.igInputTextWithHint("##logfilter", hint.ptr, &st.log_filter, st.log_filter.len, 0, null, null);
+    } else {
+        const flags: c_int = c.ImGuiInputTextFlags_EnterReturnsTrue | c.ImGuiInputTextFlags_CallbackHistory | c.ImGuiInputTextFlags_CallbackCompletion;
+        submitted = io_shim.zm_input_text("##input", hint.ptr, &st.input, st.input.len, flags, inputCallback, ctx);
+    }
+    w.popFont();
     c.igPopStyleColor(3);
     if (submitted) c.igSetKeyboardFocusHere(-1);
 
@@ -580,27 +954,19 @@ fn submit(ctx: *Context) void {
     const trimmed = std.mem.trim(u8, text, " \t");
     if (trimmed.len == 0) return;
     switch (st.lower_tab) {
-        .command => {
-            const dup = ctx.gpa.dupe(u8, trimmed) catch return;
-            st.transcript.append(ctx.gpa, .{ .kind = .input, .text = dup }) catch {
-                ctx.gpa.free(dup);
-                return;
-            };
-            log.command(.cmd, trimmed);
-            // M2 wires the command layer; until then every command is reported as unknown.
-            const first_len = std.mem.indexOfScalar(u8, trimmed, ' ') orelse trimmed.len;
-            const msg = std.fmt.allocPrint(ctx.gpa, " unknown command '{s}' — command layer arrives in M2", .{trimmed[0..first_len]}) catch return;
-            st.transcript.append(ctx.gpa, .{ .kind = .err, .text = msg }) catch ctx.gpa.free(msg);
-        },
+        .command => _ = ctx.engine.run(.cmd, trimmed),
         .chat => log.command(.chat, trimmed),
-        .log => {},
-        .terminal => {},
+        .log, .terminal => {},
     }
+    st.history_pos = null;
     @memset(&st.input, 0);
 }
 
+// ---------------------------------------------------------------- footer
+
 fn drawFooter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
+    const scene = ctx.scene;
     w.rect(p0, p1, theme.panel_bg, 255, 0);
     w.hline(p0.x, p1.x, p0.y, theme.border);
     w.pushFont(ctx.font_ui, theme.font_small);
@@ -610,10 +976,16 @@ fn drawFooter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     var buf: [256]u8 = undefined;
     var cb: [32]u8 = undefined;
     var rb: [32]u8 = undefined;
+    var chains: usize = 0;
+    var residues: usize = 0;
+    for (scene.models.items) |m| {
+        chains += m.chains.len;
+        residues += m.residues.len;
+    }
     const items = [_][]const u8{
-        if (ctx.model_name) |m| w.fmtZ(&buf, "#1 {s}", .{m}) else "no model",
-        w.fmtZ(&cb, "{d} chains", .{ctx.chain_count}),
-        w.fmtZ(&rb, "{d} residues", .{ctx.residue_count}),
+        if (scene.models.items.len == 1) w.fmtZ(&buf, "#1 {s}", .{scene.models.items[0].name}) else if (scene.models.items.len > 1) w.fmtZ(&buf, "{d} models", .{scene.models.items.len}) else "no model",
+        w.fmtZ(&cb, "{d} chains", .{chains}),
+        w.fmtZ(&rb, "{d} residues", .{residues}),
     };
     for (items) |it| {
         c.igSetCursorScreenPos(w.v2(x, ty));
@@ -622,7 +994,13 @@ fn drawFooter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     }
     var sb: [32]u8 = undefined;
     c.igSetCursorScreenPos(w.v2(x, ty));
-    w.textColored(theme.text_muted, w.fmtZ(&sb, "sel {d}", .{ctx.sel_count}));
+    w.textColored(theme.text_muted, w.fmtZ(&sb, "sel {d}", .{scene.selectedCount()}));
+    x = c.igGetItemRectMax().x + 16 * s;
+    if (ctx.engine.canUndo()) {
+        var ub: [32]u8 = undefined;
+        c.igSetCursorScreenPos(w.v2(x, ty));
+        w.textColored(theme.text_dim, w.fmtZ(&ub, "undo {d}", .{ctx.engine.undo_stack.items.len}));
+    }
 
     // right side: agent / MCP / backend
     var rx = p1.x - 12 * s;

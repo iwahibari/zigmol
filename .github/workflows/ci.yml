@@ -55,6 +55,16 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 10 --pick 350,264 --screenshot crn.ppm
       - name: open 5F2B (mmCIF)
         run: xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/5f2b.cif --platform x11 --frames 10 --repr spheres
+      - name: run commands, sequence/command/settings/picker screens
+        env:
+          XDG_CONFIG_HOME: ${{ runner.temp }}/cfg
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/5f2b.cif --platform x11 --frames 6 --ui command --cmd "select ligand; color sel red; show ligand spheres; label ligand residues; set bg white; setting mouse.zoom_invert on; undo; undo; preset 2; view" --screenshot cmd.ppm
+          xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 6 --ui settings --screenshot settings.ppm
+          xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 6 --ui picker --screenshot picker.ppm
+          cat "$XDG_CONFIG_HOME/zigmol/setting.json"
+      - name: docs/commands.md is up to date
+        run: ./zig-out/bin/zigmol --write-commands-doc /tmp/commands.md && diff -u docs/commands.md /tmp/commands.md
       - name: run GPU spikes
         run: |
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/spike-wgpu --frames 60 || true

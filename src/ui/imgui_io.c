@@ -33,3 +33,33 @@ void zm_io_mouse_pos(float* x, float* y) {
 float zm_io_mouse_wheel(void) { return igGetIO_Nil()->MouseWheel; }
 bool zm_io_key_ctrl(void) { return igGetIO_Nil()->KeyCtrl; }
 bool zm_io_key_shift(void) { return igGetIO_Nil()->KeyShift; }
+
+/* --- InputText with history/completion callbacks.
+ * ImGuiInputTextCallbackData also embeds ImGuiContext*, so the callback is
+ * trampolined here and Zig only sees an opaque pointer plus accessors. */
+typedef int (*zm_input_cb)(void* user, int event_flag, int event_key, void* data);
+struct zm_input_ud { zm_input_cb cb; void* user; };
+static int zm_input_trampoline(ImGuiInputTextCallbackData* d) {
+    struct zm_input_ud* ud = (struct zm_input_ud*)d->UserData;
+    return ud->cb(ud->user, d->EventFlag, d->EventKey, d);
+}
+bool zm_input_text(const char* label, const char* hint, char* buf, size_t size, int flags, zm_input_cb cb, void* user) {
+    struct zm_input_ud ud = { cb, user };
+    return igInputTextWithHint(label, hint, buf, size, flags, zm_input_trampoline, &ud);
+}
+bool zm_input_text_multiline(const char* label, char* buf, size_t size, float w, float h, int flags) {
+    ImVec2 sz = { w, h };
+    return igInputTextMultiline(label, buf, size, sz, flags, NULL, NULL);
+}
+/* Replace the whole edit buffer with `text` and put the cursor at the end. */
+void zm_itcd_replace(void* data, const char* text, int len) {
+    ImGuiInputTextCallbackData* d = (ImGuiInputTextCallbackData*)data;
+    ImGuiInputTextCallbackData_DeleteChars(d, 0, d->BufTextLen);
+    ImGuiInputTextCallbackData_InsertChars(d, 0, text, text + len);
+    d->CursorPos = d->SelectionStart = d->SelectionEnd = d->BufTextLen;
+}
+const char* zm_itcd_buf(void* data, int* len) {
+    ImGuiInputTextCallbackData* d = (ImGuiInputTextCallbackData*)data;
+    *len = d->BufTextLen;
+    return d->Buf;
+}

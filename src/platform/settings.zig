@@ -499,7 +499,7 @@ pub const Settings = struct {
         self.last_mtime_ns = self.fileMtime();
     }
 
-    fn setValueNoWrite(self: *Settings, index: usize, v: Value) void {
+    pub fn setValueNoWrite(self: *Settings, index: usize, v: Value) void {
         const owned: Value = if (v == .string) .{ .string = self.gpa.dupe(u8, v.string) catch return } else v;
         _ = self.storeValue(index, owned);
     }

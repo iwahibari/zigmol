@@ -102,6 +102,12 @@ pub fn build(b: *std.Build) void {
 
     // ---- bench: open the four reference structures (SPEC §10) in --bench mode.
     // Use `zig build bench -Doptimize=ReleaseFast`; entries are fetched from RCSB into the cache on first use.
+    const docs_step = b.step("docs", "Regenerate docs/commands.md from the command registry");
+    const docs_run = b.addRunArtifact(exe);
+    docs_run.addArgs(&.{ "--write-commands-doc", "docs/commands.md" });
+    docs_run.has_side_effects = true;
+    docs_step.dependOn(&docs_run.step);
+
     const bench_step = b.step("bench", "Run load/render benchmarks (1crn, 4hhb, 1aon, 3j3q)");
     for ([_][]const u8{ "1crn", "4hhb", "1aon", "3j3q" }) |id| {
         const run = b.addRunArtifact(exe);

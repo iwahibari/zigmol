@@ -62,6 +62,16 @@ pub fn transformPoint(m: Mat4, p: Vec3) Vec3 {
     return .{ x, y, z };
 }
 
+/// Full homogeneous transform (x, y, z, w) of a point.
+pub fn transformPoint4(m: Mat4, p: Vec3) [4]f32 {
+    return .{
+        m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
+        m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
+        m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+        m[3] * p[0] + m[7] * p[1] + m[11] * p[2] + m[15],
+    };
+}
+
 /// Perspective projection, right-handed, camera looking down -z, depth 0..1.
 pub fn perspective(fov_y: f32, aspect: f32, near: f32, far: f32) Mat4 {
     const f = 1.0 / @tan(fov_y / 2.0);
