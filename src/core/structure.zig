@@ -1,0 +1,345 @@
+//! Molecular structure data model (docs/SPEC.md §4, §10).
+//!
+//! Hierarchy model → chain → residue → atom is stored as ranges (start, count)
+//! over flat arrays; there are no pointer trees. Atom attributes are structs of
+//! arrays. Coordinates are one `f32` array per frame (x,y,z interleaved), so a
+//! static structure is a one-frame trajectory. Everything lives in one arena
+//! and is freed at once when the structure is closed.
+const std = @import("std");
+const elements = @import("elements.zig");
+
+pub const Repr = packed struct(u8) {
+    spheres: bool = false,
+    sticks: bool = false,
+    lines: bool = false,
+    ballstick: bool = false,
+    cartoon: bool = false,
+    surface: bool = false,
+    _pad: u2 = 0,
+
+    pub const none: Repr = .{};
+    pub fn any(r: Repr) bool {
+        return @as(u8, @bitCast(r)) != 0;
+    }
+};
+
+pub const SecondaryStructure = enum(u8) { none = 0, helix = 1, strand = 2 };
+
+pub const Chain = struct {
+    id: [4]u8, // chain id, NUL padded
+    residue_start: u32,
+    residue_count: u32,
+
+    pub fn name(c: *const Chain) []const u8 {
+        return std.mem.sliceTo(&c.id, 0);
+    }
+};
+
+pub const Residue = struct {
+    name: [6]u8, // comp id, NUL padded
+    seq: i32, // author sequence number
+    ins_code: u8, // insertion code or 0
+    chain: u32,
+    atom_start: u32,
+    atom_count: u32,
+    ss: SecondaryStructure = .none,
+    /// Standard amino acid / nucleotide (polymer residue).
+    is_standard: bool = false,
+
+    pub fn compId(r: *const Residue) []const u8 {
+        return std.mem.sliceTo(&r.name, 0);
+    }
+};
+
+pub const Bond = struct {
+    a: u32,
+    b: u32,
+};
+
+pub const Structure = struct {
+    arena: std.heap.ArenaAllocator,
+    name: []const u8 = "",
+    /// Source file path or PDB id (for the terminal's working directory and the HUD).
+    source: []const u8 = "",
+
+    chains: []Chain = &.{},
+    residues: []Residue = &.{},
+
+    // --- per-atom immutable data
+    atom_name: [][4]u8 = &.{}, // NUL padded (mmCIF names up to 4 chars)
+    atom_element: []u8 = &.{},
+    atom_residue: []u32 = &.{},
+    atom_serial: []u32 = &.{},
+    atom_bfactor: []f32 = &.{},
+    atom_occupancy: []f32 = &.{},
+    atom_hetero: []bool = &.{}, // HETATM
+
+    // --- per-atom display data
+    atom_color: [][4]u8 = &.{},
+    atom_repr: []Repr = &.{},
+    atom_label: []bool = &.{},
+    /// Selection bitset (the single selection shared by 3D, sequence and commands).
+    selected: std.DynamicBitSetUnmanaged = .{},
+
+    // --- coordinates: one f32[3*atom_count] per frame
+    frames: [][]f32 = &.{},
+    current_frame: u32 = 0,
+
+    // --- bonds
+    bonds: []Bond = &.{},
+
+    pub fn init(gpa: std.mem.Allocator) Structure {
+        return .{ .arena = std.heap.ArenaAllocator.init(gpa) };
+    }
+
+    pub fn deinit(self: *Structure) void {
+        self.arena.deinit();
+        self.* = undefined;
+    }
+
+    pub fn allocator(self: *Structure) std.mem.Allocator {
+        return self.arena.allocator();
+    }
+
+    pub fn atomCount(self: *const Structure) usize {
+        return self.atom_element.len;
+    }
+
+    pub fn coords(self: *const Structure) []f32 {
+        return self.frames[self.current_frame];
+    }
+
+    pub fn atomPos(self: *const Structure, i: usize) [3]f32 {
+        const c = self.coords();
+        return .{ c[3 * i], c[3 * i + 1], c[3 * i + 2] };
+    }
+
+    pub fn atomName(self: *const Structure, i: usize) []const u8 {
+        return std.mem.sliceTo(&self.atom_name[i], 0);
+    }
+
+    pub fn residueOfAtom(self: *const Structure, i: usize) *const Residue {
+        return &self.residues[self.atom_residue[i]];
+    }
+
+    pub fn chainOfAtom(self: *const Structure, i: usize) *const Chain {
+        return &self.chains[self.residueOfAtom(i).chain];
+    }
+
+    /// Allocate the per-atom arrays for `n` atoms in the arena (called once by parsers).
+    pub fn allocAtoms(self: *Structure, n: usize, frame_count: usize) !void {
+        const a = self.allocator();
+        self.atom_name = try a.alloc([4]u8, n);
+        self.atom_element = try a.alloc(u8, n);
+        self.atom_residue = try a.alloc(u32, n);
+        self.atom_serial = try a.alloc(u32, n);
+        self.atom_bfactor = try a.alloc(f32, n);
+        self.atom_occupancy = try a.alloc(f32, n);
+        self.atom_hetero = try a.alloc(bool, n);
+        self.atom_color = try a.alloc([4]u8, n);
+        self.atom_repr = try a.alloc(Repr, n);
+        self.atom_label = try a.alloc(bool, n);
+        @memset(self.atom_color, .{ 0x90, 0x90, 0x90, 0xff });
+        @memset(self.atom_repr, Repr.none);
+        @memset(self.atom_label, false);
+        self.selected = try std.DynamicBitSetUnmanaged.initEmpty(a, n);
+        self.frames = try a.alloc([]f32, frame_count);
+        for (self.frames) |*f| f.* = try a.alloc(f32, 3 * n);
+    }
+
+    pub fn selectedCount(self: *const Structure) usize {
+        return self.selected.count();
+    }
+
+    /// Axis-aligned bounding box of the current frame.
+    pub fn bounds(self: *const Structure) struct { min: [3]f32, max: [3]f32 } {
+        var lo = [3]f32{ std.math.inf(f32), std.math.inf(f32), std.math.inf(f32) };
+        var hi = [3]f32{ -std.math.inf(f32), -std.math.inf(f32), -std.math.inf(f32) };
+        const c = self.coords();
+        var i: usize = 0;
+        while (i + 2 < c.len) : (i += 3) {
+            inline for (0..3) |k| {
+                lo[k] = @min(lo[k], c[i + k]);
+                hi[k] = @max(hi[k], c[i + k]);
+            }
+        }
+        if (c.len == 0) return .{ .min = .{ 0, 0, 0 }, .max = .{ 0, 0, 0 } };
+        return .{ .min = lo, .max = hi };
+    }
+
+    pub fn boundingSphere(self: *const Structure) struct { center: [3]f32, radius: f32 } {
+        const b = self.bounds();
+        const center = [3]f32{ (b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2 };
+        var r2: f32 = 0;
+        const c = self.coords();
+        var i: usize = 0;
+        while (i + 2 < c.len) : (i += 3) {
+            const dx = c[i] - center[0];
+            const dy = c[i + 1] - center[1];
+            const dz = c[i + 2] - center[2];
+            r2 = @max(r2, dx * dx + dy * dy + dz * dz);
+        }
+        return .{ .center = center, .radius = @sqrt(r2) };
+    }
+};
+
+/// Standard polymer residue names (amino acids + nucleotides).
+pub fn isStandardResidue(name: []const u8) bool {
+    const std_names = [_][]const u8{
+        "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE", "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL",
+        "MSE", "SEC", "PYL", "ASX", "GLX", "UNK", "A",   "C",   "G",   "U",   "I",   "DA",  "DC",  "DG",  "DT",  "DI",  "N",
+    };
+    for (std_names) |s| if (std.mem.eql(u8, s, name)) return true;
+    return false;
+}
+
+pub fn isWater(name: []const u8) bool {
+    return std.mem.eql(u8, name, "HOH") or std.mem.eql(u8, name, "WAT") or std.mem.eql(u8, name, "DOD");
+}
+
+/// Copy a string into a fixed NUL-padded buffer (truncating).
+pub fn fixed(comptime n: usize, s: []const u8) [n]u8 {
+    var out: [n]u8 = @splat(0);
+    const len = @min(n, s.len);
+    @memcpy(out[0..len], s[0..len]);
+    return out;
+}
+
+/// Incremental builder used by the parsers: residues and chains are appended as
+/// atoms stream in; atom arrays are preallocated from a first counting pass.
+pub const Builder = struct {
+    s: *Structure,
+    gpa: std.mem.Allocator,
+    chains: std.ArrayList(Chain) = .empty,
+    residues: std.ArrayList(Residue) = .empty,
+    atom_index: usize = 0,
+    frame: usize = 0,
+    cur_chain: ?usize = null,
+    cur_residue: ?usize = null,
+    chain_key: [4]u8 = @splat(0),
+    residue_key: struct { seq: i32 = 0, ins: u8 = 0, name: [6]u8 = @splat(0) } = .{},
+
+    pub fn init(gpa: std.mem.Allocator, s: *Structure) Builder {
+        return .{ .s = s, .gpa = gpa };
+    }
+
+    pub fn deinit(b: *Builder) void {
+        b.chains.deinit(b.gpa);
+        b.residues.deinit(b.gpa);
+    }
+
+    pub const AtomInput = struct {
+        name: []const u8,
+        element: u8,
+        serial: u32,
+        chain: []const u8,
+        res_name: []const u8,
+        res_seq: i32,
+        ins_code: u8,
+        x: f32,
+        y: f32,
+        z: f32,
+        occupancy: f32,
+        bfactor: f32,
+        hetero: bool,
+    };
+
+    /// Append an atom of the first frame (builds chains/residues as they change).
+    pub fn addAtom(b: *Builder, in: AtomInput) !void {
+        const s = b.s;
+        const i = b.atom_index;
+        if (i >= s.atomCount()) return error.TooManyAtoms;
+        const chain_key = fixed(4, in.chain);
+        if (b.cur_chain == null or !std.mem.eql(u8, &chain_key, &b.chain_key)) {
+            try b.chains.append(b.gpa, .{ .id = chain_key, .residue_start = @intCast(b.residues.items.len), .residue_count = 0 });
+            b.cur_chain = b.chains.items.len - 1;
+            b.chain_key = chain_key;
+            b.cur_residue = null;
+        }
+        const res_name = fixed(6, in.res_name);
+        if (b.cur_residue == null or in.res_seq != b.residue_key.seq or in.ins_code != b.residue_key.ins or !std.mem.eql(u8, &res_name, &b.residue_key.name)) {
+            try b.residues.append(b.gpa, .{
+                .name = res_name,
+                .seq = in.res_seq,
+                .ins_code = in.ins_code,
+                .chain = @intCast(b.cur_chain.?),
+                .atom_start = @intCast(i),
+                .atom_count = 0,
+                .is_standard = isStandardResidue(in.res_name),
+            });
+            b.cur_residue = b.residues.items.len - 1;
+            b.residue_key = .{ .seq = in.res_seq, .ins = in.ins_code, .name = res_name };
+            b.chains.items[b.cur_chain.?].residue_count += 1;
+        }
+        b.residues.items[b.cur_residue.?].atom_count += 1;
+        s.atom_name[i] = fixed(4, in.name);
+        s.atom_element[i] = in.element;
+        s.atom_residue[i] = @intCast(b.cur_residue.?);
+        s.atom_serial[i] = in.serial;
+        s.atom_bfactor[i] = in.bfactor;
+        s.atom_occupancy[i] = in.occupancy;
+        s.atom_hetero[i] = in.hetero;
+        const c = s.frames[0];
+        c[3 * i] = in.x;
+        c[3 * i + 1] = in.y;
+        c[3 * i + 2] = in.z;
+        b.atom_index += 1;
+    }
+
+    /// Set coordinates of atom `i` in a later frame.
+    pub fn setFrameCoord(b: *Builder, frame: usize, i: usize, x: f32, y: f32, z: f32) void {
+        const c = b.s.frames[frame];
+        c[3 * i] = x;
+        c[3 * i + 1] = y;
+        c[3 * i + 2] = z;
+    }
+
+    /// Move chains/residues into the arena. The atom arrays are already final;
+    /// if fewer atoms were added than allocated the slices are shrunk.
+    pub fn finish(b: *Builder) !void {
+        const s = b.s;
+        const a = s.allocator();
+        s.chains = try a.dupe(Chain, b.chains.items);
+        s.residues = try a.dupe(Residue, b.residues.items);
+        const n = b.atom_index;
+        if (n < s.atomCount()) {
+            s.atom_name = s.atom_name[0..n];
+            s.atom_element = s.atom_element[0..n];
+            s.atom_residue = s.atom_residue[0..n];
+            s.atom_serial = s.atom_serial[0..n];
+            s.atom_bfactor = s.atom_bfactor[0..n];
+            s.atom_occupancy = s.atom_occupancy[0..n];
+            s.atom_hetero = s.atom_hetero[0..n];
+            s.atom_color = s.atom_color[0..n];
+            s.atom_repr = s.atom_repr[0..n];
+            s.atom_label = s.atom_label[0..n];
+            for (s.frames) |*f| f.* = f.*[0 .. 3 * n];
+            s.selected = try std.DynamicBitSetUnmanaged.initEmpty(a, n);
+        }
+    }
+};
+
+test "builder groups atoms into residues and chains" {
+    var s = Structure.init(std.testing.allocator);
+    defer s.deinit();
+    try s.allocAtoms(4, 1);
+    var b = Builder.init(std.testing.allocator, &s);
+    defer b.deinit();
+    try b.addAtom(.{ .name = "N", .element = 7, .serial = 1, .chain = "A", .res_name = "ALA", .res_seq = 1, .ins_code = 0, .x = 0, .y = 0, .z = 0, .occupancy = 1, .bfactor = 10, .hetero = false });
+    try b.addAtom(.{ .name = "CA", .element = 6, .serial = 2, .chain = "A", .res_name = "ALA", .res_seq = 1, .ins_code = 0, .x = 1.5, .y = 0, .z = 0, .occupancy = 1, .bfactor = 10, .hetero = false });
+    try b.addAtom(.{ .name = "N", .element = 7, .serial = 3, .chain = "A", .res_name = "GLY", .res_seq = 2, .ins_code = 0, .x = 3, .y = 0, .z = 0, .occupancy = 1, .bfactor = 10, .hetero = false });
+    try b.addAtom(.{ .name = "O", .element = 8, .serial = 4, .chain = "B", .res_name = "HOH", .res_seq = 101, .ins_code = 0, .x = 9, .y = 0, .z = 0, .occupancy = 1, .bfactor = 30, .hetero = true });
+    try b.finish();
+    try std.testing.expectEqual(@as(usize, 2), s.chains.len);
+    try std.testing.expectEqual(@as(usize, 3), s.residues.len);
+    try std.testing.expectEqualStrings("A", s.chains[0].name());
+    try std.testing.expectEqual(@as(u32, 2), s.chains[0].residue_count);
+    try std.testing.expectEqualStrings("GLY", s.residues[1].compId());
+    try std.testing.expect(s.residues[0].is_standard);
+    try std.testing.expect(!s.residues[2].is_standard);
+    try std.testing.expectEqualStrings("CA", s.atomName(1));
+    try std.testing.expectEqual(@as(f32, 1.5), s.atomPos(1)[0]);
+    const bs = s.boundingSphere();
+    try std.testing.expectApproxEqAbs(@as(f32, 4.5), bs.center[0], 1e-5);
+    try std.testing.expectApproxEqAbs(@as(f32, 4.5), bs.radius, 1e-5);
+}

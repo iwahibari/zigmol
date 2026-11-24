@@ -30,3 +30,6 @@ void zm_io_mouse_pos(float* x, float* y) {
     *x = io->MousePos.x;
     *y = io->MousePos.y;
 }
+float zm_io_mouse_wheel(void) { return igGetIO_Nil()->MouseWheel; }
+bool zm_io_key_ctrl(void) { return igGetIO_Nil()->KeyCtrl; }
+bool zm_io_key_shift(void) { return igGetIO_Nil()->KeyShift; }

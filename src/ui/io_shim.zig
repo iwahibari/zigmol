@@ -10,6 +10,9 @@ pub extern fn zm_io_want_text_input() bool;
 pub extern fn zm_io_framerate() f32;
 pub extern fn zm_io_mouse_delta(dx: *f32, dy: *f32) void;
 pub extern fn zm_io_mouse_pos(x: *f32, y: *f32) void;
+pub extern fn zm_io_mouse_wheel() f32;
+pub extern fn zm_io_key_ctrl() bool;
+pub extern fn zm_io_key_shift() bool;
 
 pub fn mouseDelta() c.ImVec2 {
     var d: c.ImVec2 = .{ .x = 0, .y = 0 };

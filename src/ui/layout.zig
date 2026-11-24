@@ -9,6 +9,7 @@ const theme = @import("theme.zig");
 const w = @import("widgets.zig");
 const log = @import("../log.zig");
 const build_options = @import("build_options");
+const io_shim = @import("io_shim.zig");
 
 pub const UpperTab = enum { sequence, view, analysis, plugin };
 pub const LowerTab = enum { chat, command, terminal, log };
@@ -51,8 +52,30 @@ pub const Context = struct {
     model_name: ?[]const u8,
     atom_count: usize,
     sel_count: usize,
+    chain_count: usize = 0,
+    residue_count: usize = 0,
+    repr_name: []const u8 = "",
     /// Set by the layout when the user asked to quit (file > quit).
     quit: bool = false,
+    /// Output: 3D view rectangle (logical pixels) and the mouse interaction that happened in it.
+    view_rect: Rect = .{},
+    view_input: ViewInput = .{},
+};
+
+pub const Rect = struct { x: f32 = 0, y: f32 = 0, w: f32 = 0, h: f32 = 0 };
+
+pub const ViewInput = struct {
+    hovered: bool = false,
+    /// Mouse delta while dragging with the given button (logical px).
+    drag_left: ?w.Vec2 = null,
+    drag_middle: ?w.Vec2 = null,
+    drag_right: ?w.Vec2 = null,
+    wheel: f32 = 0,
+    /// Click position (logical px, relative to the view) when a click without drag was released.
+    click: ?w.Vec2 = null,
+    double_click: ?w.Vec2 = null,
+    ctrl: bool = false,
+    shift: bool = false,
 };
 
 const root_flags: c.ImGuiWindowFlags = c.ImGuiWindowFlags_NoTitleBar | c.ImGuiWindowFlags_NoResize | c.ImGuiWindowFlags_NoMove |
@@ -127,7 +150,31 @@ fn drawView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const dl = c.igGetWindowDrawList();
 
     // The 3D scene is rendered underneath by the GPU layer (clear color = st.bg);
-    // only the HUD is drawn here.
+    // only the HUD is drawn here. An invisible button captures mouse input for the view.
+    ctx.view_rect = .{ .x = p0.x / s, .y = p0.y / s, .w = (p1.x - p0.x) / s, .h = (p1.y - p0.y) / s };
+    c.igSetCursorScreenPos(p0);
+    _ = c.igInvisibleButton("##view3d", w.v2(@max(p1.x - p0.x, 1), @max(p1.y - p0.y, 1)), c.ImGuiButtonFlags_MouseButtonLeft | c.ImGuiButtonFlags_MouseButtonMiddle | c.ImGuiButtonFlags_MouseButtonRight);
+    const hovered = c.igIsItemHovered(0);
+    const active = c.igIsItemActive();
+    var vin: ViewInput = .{ .hovered = hovered, .ctrl = io_shim.zm_io_key_ctrl(), .shift = io_shim.zm_io_key_shift() };
+    if (active) {
+        const d = io_shim.mouseDelta();
+        if (c.igIsMouseDragging(c.ImGuiMouseButton_Left, -1)) vin.drag_left = w.v2(d.x / s, d.y / s);
+        if (c.igIsMouseDragging(c.ImGuiMouseButton_Middle, -1)) vin.drag_middle = w.v2(d.x / s, d.y / s);
+        if (c.igIsMouseDragging(c.ImGuiMouseButton_Right, -1)) vin.drag_right = w.v2(d.x / s, d.y / s);
+    }
+    if (hovered) {
+        vin.wheel = io_shim.zm_io_mouse_wheel();
+        const mp = io_shim.mousePos();
+        const rel = w.v2((mp.x - p0.x) / s, (mp.y - p0.y) / s);
+        if (c.igIsMouseDoubleClicked_Nil(c.ImGuiMouseButton_Left)) {
+            vin.double_click = rel;
+        } else if (c.igIsMouseReleased_Nil(c.ImGuiMouseButton_Left) and !c.igIsMouseDragPastThreshold(c.ImGuiMouseButton_Left, -1)) {
+            vin.click = rel;
+        }
+    }
+    ctx.view_input = vin;
+
     w.pushFont(ctx.font_mono, theme.font_small);
     defer w.popFont();
 
@@ -140,6 +187,10 @@ fn drawView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     var sb: [128]u8 = undefined;
     var x = p0.x + 12 * s;
     const y = p1.y - (12 + 22) * s;
+    if (ctx.repr_name.len > 0) {
+        var rb: [64]u8 = undefined;
+        x = drawHudChip(dl, w.v2(x, y), w.fmtZ(&rb, "{s} · {s}", .{ ctx.repr_name, scheme_labels[@backingInt(st.scheme)] }), hud_bg, hud_alpha, hud_fg, s, 22) + 6 * s;
+    }
     const stat1 = w.fmtZ(&sb, "{d} atoms", .{ctx.atom_count});
     x = drawHudChip(dl, w.v2(x, y), stat1, hud_bg, hud_alpha, hud_fg, s, 22) + 6 * s;
     var sb2: [64]u8 = undefined;
@@ -333,7 +384,6 @@ fn drawSequenceTab(ctx: *Context) void {
         w.textColored(theme.text_muted, "No structure loaded. Open a file or PDB ID (M1).");
         return;
     }
-    // Legend row (helix / strand / selected) as in the mock.
     _ = s;
     w.textColored(theme.text_muted, "Chain sequences appear here (M2).");
 }
@@ -558,10 +608,12 @@ fn drawFooter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const ty = p0.y + ((p1.y - p0.y) - c.igGetTextLineHeight()) / 2;
     var x = p0.x + 12 * s;
     var buf: [256]u8 = undefined;
+    var cb: [32]u8 = undefined;
+    var rb: [32]u8 = undefined;
     const items = [_][]const u8{
         if (ctx.model_name) |m| w.fmtZ(&buf, "#1 {s}", .{m}) else "no model",
-        "0 chains",
-        "0 residues",
+        w.fmtZ(&cb, "{d} chains", .{ctx.chain_count}),
+        w.fmtZ(&rb, "{d} residues", .{ctx.residue_count}),
     };
     for (items) |it| {
         c.igSetCursorScreenPos(w.v2(x, ty));

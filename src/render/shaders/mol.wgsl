@@ -1,0 +1,305 @@
+// zigmol molecular impostors: spheres, cylinders (sticks) and screen-space lines.
+// All geometry is generated from vertex/instance indices; atom data comes from
+// storage buffers, so no per-vertex buffers are needed.
+
+struct Uniforms {
+    view: mat4x4<f32>,
+    proj: mat4x4<f32>,
+    viewport: vec4<f32>,   // x, y, w, h in pixels
+    light_dir: vec4<f32>,  // view-space direction toward the light; w = ambient
+    params: vec4<f32>,     // x = stick radius, y = line width (px), z = fog start, w = fog end
+    camera: vec4<f32>,     // x = near, y = far, z = 1 for orthographic
+};
+
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(1) @binding(0) var<storage, read> positions: array<f32>;    // xyz per atom
+@group(1) @binding(1) var<storage, read> colors: array<u32>;       // RGBA8 per atom
+@group(1) @binding(2) var<storage, read> radii: array<f32>;        // sphere radius per atom
+@group(1) @binding(3) var<storage, read> sphere_atoms: array<u32>; // instance -> atom
+@group(1) @binding(4) var<storage, read> bond_atoms: array<u32>;   // 2 per stick instance
+@group(1) @binding(5) var<storage, read> line_atoms: array<u32>;   // 2 per line bond
+
+fn atom_pos(i: u32) -> vec3<f32> {
+    return vec3<f32>(positions[3u * i], positions[3u * i + 1u], positions[3u * i + 2u]);
+}
+
+fn is_ortho() -> bool {
+    return u.camera.z > 0.5;
+}
+
+// Ray through a view-space point: origin + direction (not normalized for ortho).
+fn ray(point_v: vec3<f32>) -> array<vec3<f32>, 2> {
+    if (is_ortho()) {
+        return array<vec3<f32>, 2>(vec3<f32>(point_v.xy, 0.0), vec3<f32>(0.0, 0.0, -1.0));
+    }
+    return array<vec3<f32>, 2>(vec3<f32>(0.0), normalize(point_v));
+}
+
+fn shade(albedo: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let l = normalize(u.light_dir.xyz);
+    let ambient = u.light_dir.w;
+    let diffuse = max(dot(n, l), 0.0);
+    let h = normalize(l + vec3<f32>(0.0, 0.0, 1.0));
+    let spec = pow(max(dot(n, h), 0.0), 40.0) * 0.25;
+    return albedo * (ambient + (1.0 - ambient) * diffuse) + vec3<f32>(spec);
+}
+
+fn depth_of(hit_v: vec3<f32>) -> f32 {
+    let clip = u.proj * vec4<f32>(hit_v, 1.0);
+    return clip.z / clip.w;
+}
+
+struct FragOut {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+struct PickOut {
+    @location(0) id: u32,
+    @builtin(frag_depth) depth: f32,
+};
+
+// ---------------------------------------------------------------- spheres
+
+struct SphereVary {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) @interpolate(flat) center: vec3<f32>,
+    @location(1) @interpolate(flat) radius: f32,
+    @location(2) point: vec3<f32>,
+    @location(3) @interpolate(flat) color: vec4<f32>,
+    @location(4) @interpolate(flat) atom_id: u32,
+};
+
+@vertex
+fn vs_sphere(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> SphereVary {
+    let atom = sphere_atoms[ii];
+    let r = radii[atom];
+    let c = (u.view * vec4<f32>(atom_pos(atom), 1.0)).xyz;
+    let corner = vec2<f32>(f32(vi & 1u) * 2.0 - 1.0, f32((vi >> 1u) & 1u) * 2.0 - 1.0);
+    var rr = r;
+    if (!is_ortho()) {
+        let d = length(c);
+        rr = r / sqrt(max(1.0 - (r * r) / (d * d), 0.01));
+    }
+    // Quad through the sphere center facing the camera. The fragment shader
+    // ray-casts the true sphere and writes its depth.
+    let q = c + vec3<f32>(corner * rr, 0.0);
+    var o: SphereVary;
+    o.pos = u.proj * vec4<f32>(q, 1.0);
+    o.center = c;
+    o.radius = r;
+    o.point = q;
+    o.color = unpack4x8unorm(colors[atom]);
+    o.atom_id = atom + 1u;
+    return o;
+}
+
+fn sphere_hit(center: vec3<f32>, radius: f32, point: vec3<f32>) -> vec4<f32> {
+    let rr = ray(point);
+    let ro = rr[0];
+    let rd = rr[1];
+    let oc = ro - center;
+    let b = dot(oc, rd);
+    let cc = dot(oc, oc) - radius * radius;
+    let disc = b * b - cc;
+    if (disc < 0.0) {
+        return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    }
+    let t = -b - sqrt(disc);
+    return vec4<f32>(ro + t * rd, 1.0);
+}
+
+@fragment
+fn fs_sphere(in: SphereVary) -> FragOut {
+    let h = sphere_hit(in.center, in.radius, in.point);
+    if (h.w < 0.0) { discard; }
+    let n = (h.xyz - in.center) / in.radius;
+    var o: FragOut;
+    o.color = vec4<f32>(shade(in.color.rgb, n), 1.0);
+    o.depth = depth_of(h.xyz);
+    return o;
+}
+
+@fragment
+fn fs_sphere_pick(in: SphereVary) -> PickOut {
+    let h = sphere_hit(in.center, in.radius, in.point);
+    if (h.w < 0.0) { discard; }
+    var o: PickOut;
+    o.id = in.atom_id;
+    o.depth = depth_of(h.xyz);
+    return o;
+}
+
+// ---------------------------------------------------------------- cylinders (sticks)
+
+struct CylVary {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) @interpolate(flat) pa: vec3<f32>,
+    @location(1) @interpolate(flat) pb: vec3<f32>,
+    @location(2) point: vec3<f32>,
+    @location(3) @interpolate(flat) color_a: vec4<f32>,
+    @location(4) @interpolate(flat) color_b: vec4<f32>,
+    @location(5) @interpolate(flat) id_a: u32,
+    @location(6) @interpolate(flat) id_b: u32,
+};
+
+// 12 triangles of a unit box; bit 0 = along axis, bit 1 = u, bit 2 = v.
+const BOX_IDX = array<u32, 36>(
+    0u, 2u, 1u, 1u, 2u, 3u,  // -w face... (orientation irrelevant, cull is off)
+    4u, 5u, 6u, 5u, 7u, 6u,
+    0u, 1u, 4u, 1u, 5u, 4u,
+    2u, 6u, 3u, 3u, 6u, 7u,
+    0u, 4u, 2u, 2u, 4u, 6u,
+    1u, 3u, 5u, 3u, 7u, 5u
+);
+
+fn perp_basis(d: vec3<f32>) -> array<vec3<f32>, 2> {
+    var a = vec3<f32>(1.0, 0.0, 0.0);
+    if (abs(d.x) > 0.9) { a = vec3<f32>(0.0, 1.0, 0.0); }
+    let u1 = normalize(cross(d, a));
+    let u2 = cross(d, u1);
+    return array<vec3<f32>, 2>(u1, u2);
+}
+
+@vertex
+fn vs_cylinder(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> CylVary {
+    let a = bond_atoms[2u * ii];
+    let b = bond_atoms[2u * ii + 1u];
+    let pa = (u.view * vec4<f32>(atom_pos(a), 1.0)).xyz;
+    let pb = (u.view * vec4<f32>(atom_pos(b), 1.0)).xyz;
+    let r = u.params.x * 1.02;
+    let axis = pb - pa;
+    let d = normalize(axis);
+    let basis = perp_basis(d);
+    let corner = BOX_IDX[vi];
+    let s = f32(corner & 1u);
+    let su = f32((corner >> 1u) & 1u) * 2.0 - 1.0;
+    let sv = f32((corner >> 2u) & 1u) * 2.0 - 1.0;
+    let q = pa + axis * s + basis[0] * (su * r) + basis[1] * (sv * r);
+    var o: CylVary;
+    o.pos = u.proj * vec4<f32>(q, 1.0);
+    o.pa = pa;
+    o.pb = pb;
+    o.point = q;
+    o.color_a = unpack4x8unorm(colors[a]);
+    o.color_b = unpack4x8unorm(colors[b]);
+    o.id_a = a + 1u;
+    o.id_b = b + 1u;
+    return o;
+}
+
+// Returns hit point (xyz) and axial fraction (w) or w < 0 on miss.
+fn cylinder_hit(pa: vec3<f32>, pb: vec3<f32>, radius: f32, point: vec3<f32>) -> vec4<f32> {
+    let rr = ray(point);
+    let ro = rr[0];
+    let rd = rr[1];
+    let axis = pb - pa;
+    let len = length(axis);
+    let d = axis / len;
+    let oc = ro - pa;
+    let rd_p = rd - dot(rd, d) * d;
+    let oc_p = oc - dot(oc, d) * d;
+    let a = dot(rd_p, rd_p);
+    if (a < 1e-8) {
+        return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    }
+    let b = dot(rd_p, oc_p);
+    let c = dot(oc_p, oc_p) - radius * radius;
+    let disc = b * b - a * c;
+    if (disc < 0.0) {
+        return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    }
+    let t = (-b - sqrt(disc)) / a;
+    let hit = ro + t * rd;
+    let axial = dot(hit - pa, d) / len;
+    if (axial < 0.0 || axial > 1.0) {
+        return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    }
+    return vec4<f32>(hit, axial);
+}
+
+@fragment
+fn fs_cylinder(in: CylVary) -> FragOut {
+    let r = u.params.x;
+    let h = cylinder_hit(in.pa, in.pb, r, in.point);
+    if (h.w < 0.0) { discard; }
+    let axis = normalize(in.pb - in.pa);
+    let rel = h.xyz - in.pa;
+    let n = normalize(rel - dot(rel, axis) * axis);
+    let col = select(in.color_b, in.color_a, h.w < 0.5);
+    var o: FragOut;
+    o.color = vec4<f32>(shade(col.rgb, n), 1.0);
+    o.depth = depth_of(h.xyz);
+    return o;
+}
+
+@fragment
+fn fs_cylinder_pick(in: CylVary) -> PickOut {
+    let h = cylinder_hit(in.pa, in.pb, u.params.x, in.point);
+    if (h.w < 0.0) { discard; }
+    var o: PickOut;
+    o.id = select(in.id_b, in.id_a, h.w < 0.5);
+    o.depth = depth_of(h.xyz);
+    return o;
+}
+
+// ---------------------------------------------------------------- lines
+
+struct LineVary {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) @interpolate(flat) color: vec4<f32>,
+    @location(1) @interpolate(flat) atom_id: u32,
+};
+
+const LINE_IDX = array<u32, 6>(0u, 1u, 2u, 2u, 1u, 3u);
+
+@vertex
+fn vs_line(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> LineVary {
+    // Two half-segments per bond so each half carries its atom's color.
+    let bond = ii >> 1u;
+    let half = ii & 1u;
+    let a = line_atoms[2u * bond];
+    let b = line_atoms[2u * bond + 1u];
+    let wa = atom_pos(a);
+    let wb = atom_pos(b);
+    let mid = (wa + wb) * 0.5;
+    var p0 = wa;
+    var p1 = mid;
+    var atom = a;
+    if (half == 1u) {
+        p0 = mid;
+        p1 = wb;
+        atom = b;
+    }
+    let c0 = u.proj * u.view * vec4<f32>(p0, 1.0);
+    let c1 = u.proj * u.view * vec4<f32>(p1, 1.0);
+    let n0 = c0.xy / c0.w;
+    let n1 = c1.xy / c1.w;
+    let px0 = n0 * u.viewport.zw * 0.5;
+    let px1 = n1 * u.viewport.zw * 0.5;
+    var dir = px1 - px0;
+    let l = length(dir);
+    if (l > 0.0) { dir = dir / l; } else { dir = vec2<f32>(1.0, 0.0); }
+    let perp_px = vec2<f32>(-dir.y, dir.x) * (u.params.y * 0.5);
+    let off_ndc = perp_px * 2.0 / u.viewport.zw;
+    let corner = LINE_IDX[vi];
+    var c = c0;
+    if ((corner & 2u) != 0u) { c = c1; }
+    let sgn = select(1.0, -1.0, (corner & 1u) != 0u);
+    c = vec4<f32>(c.xy + off_ndc * sgn * c.w, c.z, c.w);
+    var o: LineVary;
+    o.pos = c;
+    o.color = unpack4x8unorm(colors[atom]);
+    o.atom_id = atom + 1u;
+    return o;
+}
+
+@fragment
+fn fs_line(in: LineVary) -> @location(0) vec4<f32> {
+    return vec4<f32>(in.color.rgb * 0.95, 1.0);
+}
+
+@fragment
+fn fs_line_pick(in: LineVary) -> @location(0) u32 {
+    return in.atom_id;
+}

@@ -23,7 +23,6 @@ pub const Frame = struct {
     texture: c.WGPUTexture,
     view: c.WGPUTextureView,
     encoder: c.WGPUCommandEncoder,
-    pass: c.WGPURenderPassEncoder,
     /// Non-null when this frame renders into an offscreen capture target instead of the swapchain.
     capture: ?Capture = null,
 };
@@ -58,6 +57,8 @@ pub const Gpu = struct {
     width: u32 = 0,
     height: u32 = 0,
     vsync: bool = true,
+    /// Present mode used when vsync is off (Immediate if the surface supports it, else Mailbox/Fifo).
+    fast_present_mode: c.WGPUPresentMode = c.WGPUPresentMode_Fifo,
     backend: c.WGPUBackendType = c.WGPUBackendType_Undefined,
     adapter_name: [128]u8 = @splat(0),
     adapter_name_len: usize = 0,
@@ -65,6 +66,10 @@ pub const Gpu = struct {
     error_count: u32 = 0,
     /// When set, the next beginFrame renders offscreen and endFrame returns the pixels.
     capture_next: bool = false,
+    depth_tex: c.WGPUTexture = null,
+    depth_view: c.WGPUTextureView = null,
+
+    pub const depth_format: c.WGPUTextureFormat = c.WGPUTextureFormat_Depth32Float;
 
     pub const Options = struct { vsync: bool = true };
 
@@ -160,6 +165,11 @@ pub const Gpu = struct {
                 break;
             }
         }
+        // wgpu panics on an unsupported present mode, so pick from the capabilities.
+        for (caps.presentModes[0..caps.presentModeCount]) |pm| {
+            if (pm == c.WGPUPresentMode_Immediate) self.fast_present_mode = pm;
+            if (pm == c.WGPUPresentMode_Mailbox and self.fast_present_mode != c.WGPUPresentMode_Immediate) self.fast_present_mode = pm;
+        }
 
         const size = window.framebufferSize();
         self.configure(size[0], size[1]);
@@ -168,6 +178,7 @@ pub const Gpu = struct {
     }
 
     pub fn deinit(self: *Gpu) void {
+        self.releaseDepth();
         c.wgpuSurfaceUnconfigure(self.surface);
         c.wgpuQueueRelease(self.queue);
         c.wgpuDeviceRelease(self.device);
@@ -189,18 +200,39 @@ pub const Gpu = struct {
             .width = width,
             .height = height,
             .alphaMode = c.WGPUCompositeAlphaMode_Auto,
-            .presentMode = if (self.vsync) c.WGPUPresentMode_Fifo else c.WGPUPresentMode_Immediate,
+            .presentMode = if (self.vsync) c.WGPUPresentMode_Fifo else self.fast_present_mode,
         };
         c.wgpuSurfaceConfigure(self.surface, &config);
+        self.createDepth();
     }
 
-    /// Acquire the next swapchain image and open the main render pass cleared to
-    /// `clear`. Returns null when the surface is outdated (resized/minimized);
-    /// the caller should simply skip this frame.
-    pub fn beginFrame(self: *Gpu, clear: Color) Error!?Frame {
+    fn releaseDepth(self: *Gpu) void {
+        if (self.depth_view != null) c.wgpuTextureViewRelease(self.depth_view);
+        if (self.depth_tex != null) c.wgpuTextureRelease(self.depth_tex);
+        self.depth_view = null;
+        self.depth_tex = null;
+    }
+
+    fn createDepth(self: *Gpu) void {
+        self.releaseDepth();
+        self.depth_tex = c.wgpuDeviceCreateTexture(self.device, &.{
+            .label = str("depth"),
+            .usage = c.WGPUTextureUsage_RenderAttachment,
+            .dimension = c.WGPUTextureDimension_2D,
+            .size = .{ .width = self.width, .height = self.height, .depthOrArrayLayers = 1 },
+            .format = depth_format,
+            .mipLevelCount = 1,
+            .sampleCount = 1,
+        });
+        if (self.depth_tex != null) self.depth_view = c.wgpuTextureCreateView(self.depth_tex, null);
+    }
+
+    /// Acquire the next swapchain image and a command encoder. Returns null when
+    /// the surface is outdated (resized/minimized); the caller skips this frame.
+    pub fn beginFrame(self: *Gpu) Error!?Frame {
         if (self.capture_next) {
             self.capture_next = false;
-            return try self.beginCaptureFrame(clear);
+            return try self.beginCaptureFrame();
         }
         var st: c.WGPUSurfaceTexture = .{};
         c.wgpuSurfaceGetCurrentTexture(self.surface, &st);
@@ -219,30 +251,60 @@ pub const Gpu = struct {
             else => return error.SurfaceTexture,
         }
         const view = c.wgpuTextureCreateView(st.texture, null);
-        return self.openPass(st.texture, view, clear, null);
+        const encoder = c.wgpuDeviceCreateCommandEncoder(self.device, &.{ .label = str("frame") });
+        return .{ .texture = st.texture, .view = view, .encoder = encoder };
     }
 
-    fn openPass(self: *Gpu, texture: c.WGPUTexture, view: c.WGPUTextureView, clear: Color, capture: ?Capture) Frame {
-        const encoder = c.wgpuDeviceCreateCommandEncoder(self.device, &.{ .label = str("frame") });
+    /// Open the scene pass: color cleared to `clear`, depth cleared to 1.
+    pub fn beginScenePass(self: *Gpu, frame: Frame, clear: Color) c.WGPURenderPassEncoder {
         const attachment: c.WGPURenderPassColorAttachment = .{
-            .view = view,
+            .view = frame.view,
             .depthSlice = c.WGPU_DEPTH_SLICE_UNDEFINED,
             .loadOp = c.WGPULoadOp_Clear,
             .storeOp = c.WGPUStoreOp_Store,
             .clearValue = .{ .r = clear.r, .g = clear.g, .b = clear.b, .a = clear.a },
         };
+        const depth: c.WGPURenderPassDepthStencilAttachment = .{
+            .view = self.depth_view,
+            .depthLoadOp = c.WGPULoadOp_Clear,
+            .depthStoreOp = c.WGPUStoreOp_Store,
+            .depthClearValue = 1.0,
+            .stencilLoadOp = c.WGPULoadOp_Undefined,
+            .stencilStoreOp = c.WGPUStoreOp_Undefined,
+        };
         const pass_desc: c.WGPURenderPassDescriptor = .{
-            .label = str("main"),
+            .label = str("scene"),
+            .colorAttachmentCount = 1,
+            .colorAttachments = &attachment,
+            .depthStencilAttachment = &depth,
+        };
+        return c.wgpuCommandEncoderBeginRenderPass(frame.encoder, &pass_desc);
+    }
+
+    /// Open the UI pass on top of the scene (color preserved, no depth).
+    pub fn beginUiPass(_: *Gpu, frame: Frame) c.WGPURenderPassEncoder {
+        const attachment: c.WGPURenderPassColorAttachment = .{
+            .view = frame.view,
+            .depthSlice = c.WGPU_DEPTH_SLICE_UNDEFINED,
+            .loadOp = c.WGPULoadOp_Load,
+            .storeOp = c.WGPUStoreOp_Store,
+        };
+        const pass_desc: c.WGPURenderPassDescriptor = .{
+            .label = str("ui"),
             .colorAttachmentCount = 1,
             .colorAttachments = &attachment,
         };
-        const pass = c.wgpuCommandEncoderBeginRenderPass(encoder, &pass_desc);
-        return .{ .texture = texture, .view = view, .encoder = encoder, .pass = pass, .capture = capture };
+        return c.wgpuCommandEncoderBeginRenderPass(frame.encoder, &pass_desc);
+    }
+
+    pub fn endPass(_: *Gpu, pass: c.WGPURenderPassEncoder) void {
+        c.wgpuRenderPassEncoderEnd(pass);
+        c.wgpuRenderPassEncoderRelease(pass);
     }
 
     /// Render into an offscreen texture of the swapchain's size/format with a
     /// readback buffer attached (used by `--screenshot` and, from M3, `save image`).
-    fn beginCaptureFrame(self: *Gpu, clear: Color) Error!?Frame {
+    fn beginCaptureFrame(self: *Gpu) Error!?Frame {
         const bytes_per_row = alignUp(self.width * 4, 256);
         const tex_desc: c.WGPUTextureDescriptor = .{
             .label = str("capture"),
@@ -264,18 +326,17 @@ pub const Gpu = struct {
             return error.SurfaceTexture;
         };
         const view = c.wgpuTextureCreateView(texture, null);
-        return self.openPass(texture, view, clear, .{
+        const encoder = c.wgpuDeviceCreateCommandEncoder(self.device, &.{ .label = str("frame") });
+        return .{ .texture = texture, .view = view, .encoder = encoder, .capture = .{
             .texture = texture,
             .buffer = buffer,
             .width = self.width,
             .height = self.height,
             .bytes_per_row = bytes_per_row,
-        });
+        } };
     }
 
     pub fn endFrame(self: *Gpu, frame: Frame) void {
-        c.wgpuRenderPassEncoderEnd(frame.pass);
-        c.wgpuRenderPassEncoderRelease(frame.pass);
         if (frame.capture) |cap| {
             const src: c.WGPUTexelCopyTextureInfo = .{ .texture = cap.texture, .mipLevel = 0, .origin = .{}, .aspect = c.WGPUTextureAspect_All };
             const dst: c.WGPUTexelCopyBufferInfo = .{

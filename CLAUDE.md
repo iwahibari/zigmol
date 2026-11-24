@@ -6,7 +6,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - ビルド: zig build
 - 実行: zig build run -- tests/fixtures/1crn.pdb
 - テスト: zig build test
-- ベンチ: zig build bench
+- ベンチ: zig build bench -Doptimize=ReleaseFast（1crn/4hhb/1aon/3j3q を RCSB から取得して計測。結果は docs/bench.md に記録）
+- 単体テスト用フィクスチャは tests/fixtures/fixtures.zig 経由で @import("fixtures")（@embedFile はモジュール外を参照できない）
+- 画面確認: zigmol <file> --frames 10 --screenshot out.ppm（GPU 読み戻し）。ピッキング確認: --pick x,y、ID バッファのダンプは環境変数 ZIGMOL_DEBUG_PICK=out.pgm
 - GPU層スパイク（M0）: zig build spike → zig-out/bin/spike-wgpu, spike-sokol
 - Windows向けクロスビルド確認: zig build check -Dtarget=x86_64-windows-gnu
 - Zigのバージョンは build.zig.zon の minimum_zig_version に固定。勝手に上げない。

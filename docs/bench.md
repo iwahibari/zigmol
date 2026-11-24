@@ -1,0 +1,45 @@
+# ベンチマーク（M1 時点）
+
+`zig build bench -Doptimize=ReleaseFast` の結果。各構造を `zigmol <id> --bench --no-libdecor` で開き、
+300 フレーム回転させて計測した（vsync なし）。数値は docs/SPEC.md §10 の目標と比較するための実測値。
+
+- 測定機: Ubuntu 26.04, GNOME (Wayland), Intel Iris Xe (Alder Lake-P, 内蔵GPU), 16 コア, Mesa 26.0
+- ウィンドウ 1280x800、3D ビュー約 740x740 px
+- 起動 = プロセス開始から最初のフレームまで（ファイル読み込みを含む）
+- open→frame = ファイル読み込み開始から最初のフレームまで（読み込み＋パース＋結合推定＋GPU 転送）
+
+## 読み込み
+
+| 構造 | 原子数 | ファイル | 読み込み | パース | 結合推定 | GPU転送 | open→frame | RSS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1CRN（クランビン） | 327 | 70 KB cif | 0 ms | 0.5 ms | 0.1 ms | 0.4 ms | 22 ms | 93 MB |
+| 4HHB（ヘモグロビン） | 4,779 | 770 KB cif | 0.3 ms | 6.6 ms | 1.3 ms | 0.4 ms | 30 ms | 93 MB |
+| 1AON（GroEL-GroES） | 58,870 | 6.3 MB cif | 2.5 ms | 48 ms | 17 ms | 0.9 ms | 90 ms | 98 MB |
+| 3J3Q（HIV-1 カプシド） | 2,440,800 | 242 MB cif | 80 ms | 1,834 ms | 785 ms | 39 ms | 2,787 ms | 249 MB |
+
+- mmCIF パーサは約 130 MB/s（1.3M 原子/s）。目標「10 万原子を 0.5 秒未満で表示」は 1AON（5.9 万原子、90 ms）
+  からの外挿で約 150 ms と、余裕を持って満たす。
+- 3J3Q は 244 万原子で 2.8 秒。パースと結合推定は単一スレッドなので、M7 までに並列化の余地がある。
+- RSS は Vulkan ローダが全 ICD を読む分（約 45 MB、docs/spike-gpu.md）を含む。3J3Q（244 万原子）で 249 MB。
+  目標「10 万原子で 200 MB 未満」は 1AON の 98 MB から満たす。
+
+## 描画（回転中の平均フレーム時間、内蔵GPU）
+
+| 構造 | 原子数 | sticks | spheres | lines |
+| --- | --- | --- | --- | --- |
+| 1CRN | 327 | 0.28 ms (3,570 fps) | — | — |
+| 4HHB | 4,779 | 0.58 ms (1,725 fps) | — | — |
+| 1AON | 58,870 | 2.6 ms (375 fps) | 3.0 ms (329 fps) | — |
+| 3J3Q | 2,440,800 | 91 ms (11 fps) | 63 ms (16 fps) | 29 ms (34 fps) |
+
+- 目標「10 万原子を内蔵GPUで 60 fps」: 1AON（5.9 万原子）で 329〜375 fps なので 10 万原子でも余裕がある。
+- 目標「100 万原子を単体GPUで 60 fps」: 単体GPUは未測定。内蔵GPUでは 244 万原子の spheres が 16 fps
+  （100 万原子換算で約 40 fps 相当）。M3 の描画最適化（視錐台カリング、LOD、インポスターの画面占有削減）で詰める。
+- アイドル時（操作なし）は再描画しないため GPU/CPU 使用率はほぼゼロ（M0 で計測済み）。
+
+## 再現
+
+```sh
+zig build bench -Doptimize=ReleaseFast                     # 4 構造を順に計測
+zig-out/bin/zigmol 1aon --bench --no-libdecor --repr spheres  # 個別
+```

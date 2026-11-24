@@ -28,16 +28,21 @@ Vulkan ドライバ（`libvulkan.so.1`）と、X11 または Wayland のクラ�
 ## 実行
 
 ```sh
-zigmol [file] [--platform any|x11|wayland|win32] [--frames N] [--no-vsync]
-       [--size WxH] [--screenshot out.ppm]
+zigmol [file|PDB-ID] [--repr spheres|sticks|ballstick|lines] [--platform any|x11|wayland|win32]
+       [--frames N] [--no-vsync] [--no-libdecor] [--size WxH] [--screenshot out.ppm] [--bench]
 ```
 
-`--frames` と `--screenshot` はテスト・CI 用（N フレーム描画して最後の画面を PPM に書き出す）。
+- PDB ID（例 `zigmol 4hhb`）は RCSB から取得して `~/.cache/zigmol/pdb/` に保存する。
+- マウス: 左ドラッグ＝回転、中ドラッグ（または Shift+左）＝平行移動、ホイール／右ドラッグ＝ズーム、
+  クリック＝選択、Ctrl+クリック＝選択に追加、ダブルクリック＝その原子を中心に。
+- `--frames` と `--screenshot` はテスト・CI 用（N フレーム描画して最後の画面を PPM に書き出す）。
+- `--bench` は 300 フレーム回転させて読み込み・描画の計測値を JSON で出力する。
+  `zig build bench -Doptimize=ReleaseFast` で 1CRN / 4HHB / 1AON / 3J3Q を順に計測する（docs/bench.md）。
 
 ## 進捗
 
 - [x] M0 基盤: ウィンドウ（GLFW 3.4）、wgpu-native（Vulkan / D3D12）、Dear ImGui、モックどおりの画面枠、CI、GPU層スパイク
-- [ ] M1 ビューア核
+- [x] M1 ビューア核: PDB / mmCIF 読み込み、結合推定、インポスター球・棒・GPU ライン、カメラ、ピッキング、ベンチ
 - [ ] M2 コマンドと選択
 - [ ] M3 美しい描画
 - [ ] M4 チャットとMCP

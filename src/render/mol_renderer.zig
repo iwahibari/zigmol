@@ -1,0 +1,489 @@
+//! Molecule renderer: impostor spheres/cylinders and screen-space lines drawn
+//! from storage buffers (positions, colors, radii, instance index lists).
+//! Also renders atom ids into an R32Uint target for picking.
+const std = @import("std");
+const c = @import("c");
+const gpu_mod = @import("gpu.zig");
+const Gpu = gpu_mod.Gpu;
+const math = @import("math.zig");
+const Camera = @import("camera.zig").Camera;
+const structure = @import("../core/structure.zig");
+const Structure = structure.Structure;
+const elements = @import("../core/elements.zig");
+const log = @import("../log.zig");
+
+const shader_src = @embedFile("shaders/mol.wgsl");
+
+pub const Rect = struct { x: u32, y: u32, w: u32, h: u32 };
+
+pub const Style = struct {
+    stick_radius: f32 = 0.2,
+    ball_scale: f32 = 0.3, // ball radius = ball_scale * vdW
+    line_width_px: f32 = 1.5,
+    ambient: f32 = 0.35,
+};
+
+/// std140 layout of the WGSL `Uniforms` struct.
+const Uniforms = extern struct {
+    view: [16]f32,
+    proj: [16]f32,
+    viewport: [4]f32,
+    light_dir: [4]f32,
+    params: [4]f32,
+    camera: [4]f32,
+};
+
+const bind_count = 6;
+
+/// GPU resources for one structure.
+pub const Model = struct {
+    atom_count: u32 = 0,
+    positions: c.WGPUBuffer = null,
+    colors: c.WGPUBuffer = null,
+    radii: c.WGPUBuffer = null,
+    sphere_atoms: c.WGPUBuffer = null,
+    bond_atoms: c.WGPUBuffer = null,
+    line_atoms: c.WGPUBuffer = null,
+    bind_group: c.WGPUBindGroup = null,
+    sphere_count: u32 = 0,
+    bond_count: u32 = 0,
+    line_count: u32 = 0,
+
+    fn release(m: *Model) void {
+        inline for (.{ "positions", "colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms" }) |f| {
+            if (@field(m, f) != null) c.wgpuBufferRelease(@field(m, f));
+        }
+        if (m.bind_group != null) c.wgpuBindGroupRelease(m.bind_group);
+        m.* = .{};
+    }
+};
+
+pub const MolRenderer = struct {
+    gpa: std.mem.Allocator,
+    gpu: *Gpu,
+    shader: c.WGPUShaderModule,
+    uniform_layout: c.WGPUBindGroupLayout,
+    model_layout: c.WGPUBindGroupLayout,
+    pipeline_layout: c.WGPUPipelineLayout,
+    uniform_buf: c.WGPUBuffer,
+    uniform_group: c.WGPUBindGroup,
+    pipe_sphere: c.WGPURenderPipeline,
+    pipe_cyl: c.WGPURenderPipeline,
+    pipe_line: c.WGPURenderPipeline,
+    pick_sphere: c.WGPURenderPipeline,
+    pick_cyl: c.WGPURenderPipeline,
+    pick_line: c.WGPURenderPipeline,
+    pick_tex: c.WGPUTexture = null,
+    pick_view: c.WGPUTextureView = null,
+    pick_w: u32 = 0,
+    pick_h: u32 = 0,
+    pick_buf: c.WGPUBuffer = null,
+    style: Style = .{},
+    models: std.ArrayList(Model) = .empty,
+
+    pub fn init(gpa: std.mem.Allocator, gpu: *Gpu) !MolRenderer {
+        const dev = gpu.device;
+        var wgsl: c.WGPUShaderSourceWGSL = .{
+            .chain = .{ .sType = c.WGPUSType_ShaderSourceWGSL },
+            .code = gpu_mod.str(shader_src),
+        };
+        const shader = c.wgpuDeviceCreateShaderModule(dev, &.{ .nextInChain = &wgsl.chain, .label = gpu_mod.str("mol") }) orelse return error.Shader;
+        errdefer c.wgpuShaderModuleRelease(shader);
+
+        // bind group layouts
+        const uniform_entries = [_]c.WGPUBindGroupLayoutEntry{.{
+            .binding = 0,
+            .visibility = c.WGPUShaderStage_Vertex | c.WGPUShaderStage_Fragment,
+            .buffer = .{ .type = c.WGPUBufferBindingType_Uniform, .minBindingSize = @sizeOf(Uniforms) },
+        }};
+        const uniform_layout = c.wgpuDeviceCreateBindGroupLayout(dev, &.{ .label = gpu_mod.str("uniforms"), .entryCount = 1, .entries = &uniform_entries }) orelse return error.Layout;
+        errdefer c.wgpuBindGroupLayoutRelease(uniform_layout);
+        var model_entries: [bind_count]c.WGPUBindGroupLayoutEntry = undefined;
+        for (&model_entries, 0..) |*e, i| e.* = .{
+            .binding = @intCast(i),
+            .visibility = c.WGPUShaderStage_Vertex | c.WGPUShaderStage_Fragment,
+            .buffer = .{ .type = c.WGPUBufferBindingType_ReadOnlyStorage },
+        };
+        const model_layout = c.wgpuDeviceCreateBindGroupLayout(dev, &.{ .label = gpu_mod.str("model"), .entryCount = bind_count, .entries = &model_entries }) orelse return error.Layout;
+        errdefer c.wgpuBindGroupLayoutRelease(model_layout);
+        const layouts = [_]c.WGPUBindGroupLayout{ uniform_layout, model_layout };
+        const pipeline_layout = c.wgpuDeviceCreatePipelineLayout(dev, &.{ .label = gpu_mod.str("mol"), .bindGroupLayoutCount = 2, .bindGroupLayouts = &layouts }) orelse return error.Layout;
+        errdefer c.wgpuPipelineLayoutRelease(pipeline_layout);
+
+        const uniform_buf = c.wgpuDeviceCreateBuffer(dev, &.{ .label = gpu_mod.str("uniforms"), .usage = c.WGPUBufferUsage_Uniform | c.WGPUBufferUsage_CopyDst, .size = @sizeOf(Uniforms) }) orelse return error.Buffer;
+        errdefer c.wgpuBufferRelease(uniform_buf);
+        const ug_entries = [_]c.WGPUBindGroupEntry{.{ .binding = 0, .buffer = uniform_buf, .offset = 0, .size = @sizeOf(Uniforms) }};
+        const uniform_group = c.wgpuDeviceCreateBindGroup(dev, &.{ .label = gpu_mod.str("uniforms"), .layout = uniform_layout, .entryCount = 1, .entries = &ug_entries }) orelse return error.Layout;
+        errdefer c.wgpuBindGroupRelease(uniform_group);
+
+        var self: MolRenderer = .{
+            .gpa = gpa,
+            .gpu = gpu,
+            .shader = shader,
+            .uniform_layout = uniform_layout,
+            .model_layout = model_layout,
+            .pipeline_layout = pipeline_layout,
+            .uniform_buf = uniform_buf,
+            .uniform_group = uniform_group,
+            .pipe_sphere = null,
+            .pipe_cyl = null,
+            .pipe_line = null,
+            .pick_sphere = null,
+            .pick_cyl = null,
+            .pick_line = null,
+        };
+        self.pipe_sphere = try self.makePipeline("vs_sphere", "fs_sphere", c.WGPUPrimitiveTopology_TriangleStrip, false);
+        self.pipe_cyl = try self.makePipeline("vs_cylinder", "fs_cylinder", c.WGPUPrimitiveTopology_TriangleList, false);
+        self.pipe_line = try self.makePipeline("vs_line", "fs_line", c.WGPUPrimitiveTopology_TriangleList, false);
+        self.pick_sphere = try self.makePipeline("vs_sphere", "fs_sphere_pick", c.WGPUPrimitiveTopology_TriangleStrip, true);
+        self.pick_cyl = try self.makePipeline("vs_cylinder", "fs_cylinder_pick", c.WGPUPrimitiveTopology_TriangleList, true);
+        self.pick_line = try self.makePipeline("vs_line", "fs_line_pick", c.WGPUPrimitiveTopology_TriangleList, true);
+        return self;
+    }
+
+    pub fn deinit(self: *MolRenderer) void {
+        for (self.models.items) |*m| m.release();
+        self.models.deinit(self.gpa);
+        self.releasePickTargets();
+        inline for (.{ "pipe_sphere", "pipe_cyl", "pipe_line", "pick_sphere", "pick_cyl", "pick_line" }) |f| c.wgpuRenderPipelineRelease(@field(self, f));
+        c.wgpuBindGroupRelease(self.uniform_group);
+        c.wgpuBufferRelease(self.uniform_buf);
+        c.wgpuPipelineLayoutRelease(self.pipeline_layout);
+        c.wgpuBindGroupLayoutRelease(self.model_layout);
+        c.wgpuBindGroupLayoutRelease(self.uniform_layout);
+        c.wgpuShaderModuleRelease(self.shader);
+        self.* = undefined;
+    }
+
+    fn makePipeline(self: *MolRenderer, vs: [:0]const u8, fs: [:0]const u8, topology: c.WGPUPrimitiveTopology, for_pick: bool) !c.WGPURenderPipeline {
+        const blend: c.WGPUBlendState = .{
+            .color = .{ .operation = c.WGPUBlendOperation_Add, .srcFactor = c.WGPUBlendFactor_One, .dstFactor = c.WGPUBlendFactor_Zero },
+            .alpha = .{ .operation = c.WGPUBlendOperation_Add, .srcFactor = c.WGPUBlendFactor_One, .dstFactor = c.WGPUBlendFactor_Zero },
+        };
+        const target: c.WGPUColorTargetState = .{
+            .format = if (for_pick) c.WGPUTextureFormat_R32Uint else self.gpu.format,
+            .blend = if (for_pick) null else &blend,
+            .writeMask = c.WGPUColorWriteMask_All,
+        };
+        const fragment: c.WGPUFragmentState = .{
+            .module = self.shader,
+            .entryPoint = gpu_mod.str(fs),
+            .targetCount = 1,
+            .targets = &target,
+        };
+        const stencil: c.WGPUStencilFaceState = .{ .compare = c.WGPUCompareFunction_Always, .failOp = c.WGPUStencilOperation_Keep, .depthFailOp = c.WGPUStencilOperation_Keep, .passOp = c.WGPUStencilOperation_Keep };
+        const depth: c.WGPUDepthStencilState = .{
+            .format = Gpu.depth_format,
+            .depthWriteEnabled = c.WGPUOptionalBool_True,
+            .depthCompare = c.WGPUCompareFunction_Less,
+            .stencilFront = stencil,
+            .stencilBack = stencil,
+            .stencilReadMask = 0,
+            .stencilWriteMask = 0,
+        };
+        const desc: c.WGPURenderPipelineDescriptor = .{
+            .label = gpu_mod.str(vs),
+            .layout = self.pipeline_layout,
+            .vertex = .{ .module = self.shader, .entryPoint = gpu_mod.str(vs) },
+            .primitive = .{ .topology = topology, .stripIndexFormat = c.WGPUIndexFormat_Undefined, .frontFace = c.WGPUFrontFace_CCW, .cullMode = c.WGPUCullMode_None },
+            .depthStencil = &depth,
+            .multisample = .{ .count = 1, .mask = 0xFFFF_FFFF, .alphaToCoverageEnabled = 0 },
+            .fragment = &fragment,
+        };
+        return c.wgpuDeviceCreateRenderPipeline(self.gpu.device, &desc) orelse error.Pipeline;
+    }
+
+    // ------------------------------------------------------------ model upload
+
+    fn makeStorage(self: *MolRenderer, label: [:0]const u8, bytes: []const u8) !c.WGPUBuffer {
+        const size: u64 = @max(bytes.len, 4);
+        const buf = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{
+            .label = gpu_mod.str(label),
+            .usage = c.WGPUBufferUsage_Storage | c.WGPUBufferUsage_CopyDst,
+            .size = (size + 3) / 4 * 4,
+        }) orelse return error.Buffer;
+        if (bytes.len > 0) c.wgpuQueueWriteBuffer(self.gpu.queue, buf, 0, bytes.ptr, bytes.len);
+        return buf;
+    }
+
+    /// (Re)build all GPU data for structure `index` (positions, colors, radii, instance lists).
+    pub fn uploadModel(self: *MolRenderer, index: usize, s: *const Structure) !void {
+        while (self.models.items.len <= index) try self.models.append(self.gpa, .{});
+        const m = &self.models.items[index];
+        m.release();
+        const n = s.atomCount();
+        m.atom_count = @intCast(n);
+
+        // instance lists and radii from the per-atom representation mask
+        var sphere_atoms: std.ArrayList(u32) = .empty;
+        defer sphere_atoms.deinit(self.gpa);
+        var bond_atoms: std.ArrayList(u32) = .empty;
+        defer bond_atoms.deinit(self.gpa);
+        var line_atoms: std.ArrayList(u32) = .empty;
+        defer line_atoms.deinit(self.gpa);
+        const radii = try self.gpa.alloc(f32, n);
+        defer self.gpa.free(radii);
+        const bonded = try self.gpa.alloc(bool, n);
+        defer self.gpa.free(bonded);
+        @memset(bonded, false);
+
+        for (s.bonds) |b| {
+            const ra = s.atom_repr[b.a];
+            const rb = s.atom_repr[b.b];
+            if ((ra.sticks or ra.ballstick) and (rb.sticks or rb.ballstick)) {
+                try bond_atoms.appendSlice(self.gpa, &.{ b.a, b.b });
+                bonded[b.a] = true;
+                bonded[b.b] = true;
+            }
+            if (ra.lines and rb.lines) try line_atoms.appendSlice(self.gpa, &.{ b.a, b.b });
+        }
+        for (0..n) |i| {
+            const r = s.atom_repr[i];
+            const vdw = elements.vdwRadius(s.atom_element[i]);
+            var radius: f32 = 0;
+            if (r.spheres) {
+                radius = vdw;
+            } else if (r.ballstick) {
+                radius = vdw * self.style.ball_scale;
+            } else if (r.sticks) {
+                radius = if (bonded[i]) self.style.stick_radius else self.style.stick_radius * 1.5;
+            } else if (r.lines and !bonded[i] and s.atom_element[i] != 1) {
+                // isolated atoms in line mode: tiny ball so ions/water are visible
+                radius = 0.15;
+            }
+            radii[i] = radius;
+            if (radius > 0) try sphere_atoms.append(self.gpa, @intCast(i));
+        }
+
+        m.positions = try self.makeStorage("positions", std.mem.sliceAsBytes(s.coords()));
+        m.colors = try self.makeStorage("colors", std.mem.sliceAsBytes(s.atom_color));
+        m.radii = try self.makeStorage("radii", std.mem.sliceAsBytes(radii));
+        m.sphere_atoms = try self.makeStorage("sphere_atoms", std.mem.sliceAsBytes(sphere_atoms.items));
+        m.bond_atoms = try self.makeStorage("bond_atoms", std.mem.sliceAsBytes(bond_atoms.items));
+        m.line_atoms = try self.makeStorage("line_atoms", std.mem.sliceAsBytes(line_atoms.items));
+        m.sphere_count = @intCast(sphere_atoms.items.len);
+        m.bond_count = @intCast(bond_atoms.items.len / 2);
+        m.line_count = @intCast(line_atoms.items.len / 2);
+
+        const entries = [bind_count]c.WGPUBindGroupEntry{
+            .{ .binding = 0, .buffer = m.positions, .offset = 0, .size = c.wgpuBufferGetSize(m.positions) },
+            .{ .binding = 1, .buffer = m.colors, .offset = 0, .size = c.wgpuBufferGetSize(m.colors) },
+            .{ .binding = 2, .buffer = m.radii, .offset = 0, .size = c.wgpuBufferGetSize(m.radii) },
+            .{ .binding = 3, .buffer = m.sphere_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.sphere_atoms) },
+            .{ .binding = 4, .buffer = m.bond_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.bond_atoms) },
+            .{ .binding = 5, .buffer = m.line_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.line_atoms) },
+        };
+        m.bind_group = c.wgpuDeviceCreateBindGroup(self.gpu.device, &.{ .label = gpu_mod.str("model"), .layout = self.model_layout, .entryCount = bind_count, .entries = &entries }) orelse return error.Layout;
+    }
+
+    /// Re-upload only the colors (selection highlight, color commands).
+    pub fn updateColors(self: *MolRenderer, index: usize, colors: []const [4]u8) void {
+        if (index >= self.models.items.len) return;
+        const m = &self.models.items[index];
+        if (m.colors == null or colors.len != m.atom_count) return;
+        c.wgpuQueueWriteBuffer(self.gpu.queue, m.colors, 0, colors.ptr, colors.len * 4);
+    }
+
+    /// Re-upload only the coordinates (frame change).
+    pub fn updatePositions(self: *MolRenderer, index: usize, coords: []const f32) void {
+        if (index >= self.models.items.len) return;
+        const m = &self.models.items[index];
+        if (m.positions == null or coords.len != m.atom_count * 3) return;
+        c.wgpuQueueWriteBuffer(self.gpu.queue, m.positions, 0, coords.ptr, coords.len * 4);
+    }
+
+    pub fn removeModel(self: *MolRenderer, index: usize) void {
+        if (index >= self.models.items.len) return;
+        self.models.items[index].release();
+        _ = self.models.orderedRemove(index);
+    }
+
+    // ------------------------------------------------------------ drawing
+
+    fn writeUniforms(self: *MolRenderer, camera: *const Camera, rect: Rect) void {
+        const aspect = @as(f32, @floatFromInt(@max(rect.w, 1))) / @as(f32, @floatFromInt(@max(rect.h, 1)));
+        const u: Uniforms = .{
+            .view = camera.viewMatrix(),
+            .proj = camera.projMatrix(aspect),
+            .viewport = .{ @floatFromInt(rect.x), @floatFromInt(rect.y), @floatFromInt(rect.w), @floatFromInt(rect.h) },
+            .light_dir = .{ 0.35, 0.45, 0.82, self.style.ambient },
+            .params = .{ self.style.stick_radius, self.style.line_width_px, 0, 0 },
+            .camera = .{ camera.near(), camera.far(), if (camera.ortho) 1 else 0, 0 },
+        };
+        c.wgpuQueueWriteBuffer(self.gpu.queue, self.uniform_buf, 0, &u, @sizeOf(Uniforms));
+    }
+
+    fn drawModels(self: *MolRenderer, pass: c.WGPURenderPassEncoder, rect: Rect, for_pick: bool) void {
+        c.wgpuRenderPassEncoderSetViewport(pass, @floatFromInt(rect.x), @floatFromInt(rect.y), @floatFromInt(rect.w), @floatFromInt(rect.h), 0, 1);
+        c.wgpuRenderPassEncoderSetScissorRect(pass, rect.x, rect.y, rect.w, rect.h);
+        c.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.uniform_group, 0, null);
+        for (self.models.items) |*m| {
+            if (m.bind_group == null) continue;
+            c.wgpuRenderPassEncoderSetBindGroup(pass, 1, m.bind_group, 0, null);
+            if (m.sphere_count > 0) {
+                c.wgpuRenderPassEncoderSetPipeline(pass, if (for_pick) self.pick_sphere else self.pipe_sphere);
+                c.wgpuRenderPassEncoderDraw(pass, 4, m.sphere_count, 0, 0);
+            }
+            if (m.bond_count > 0) {
+                c.wgpuRenderPassEncoderSetPipeline(pass, if (for_pick) self.pick_cyl else self.pipe_cyl);
+                c.wgpuRenderPassEncoderDraw(pass, 36, m.bond_count, 0, 0);
+            }
+            if (m.line_count > 0) {
+                c.wgpuRenderPassEncoderSetPipeline(pass, if (for_pick) self.pick_line else self.pipe_line);
+                c.wgpuRenderPassEncoderDraw(pass, 6, m.line_count * 2, 0, 0);
+            }
+        }
+    }
+
+    /// Record the scene into `pass` (a pass with the main depth attachment), viewport `rect` in pixels.
+    pub fn draw(self: *MolRenderer, pass: c.WGPURenderPassEncoder, camera: *const Camera, rect: Rect) void {
+        if (rect.w == 0 or rect.h == 0) return;
+        self.writeUniforms(camera, rect);
+        self.drawModels(pass, rect, false);
+    }
+
+    // ------------------------------------------------------------ picking
+
+    fn releasePickTargets(self: *MolRenderer) void {
+        if (self.pick_view != null) c.wgpuTextureViewRelease(self.pick_view);
+        if (self.pick_tex != null) c.wgpuTextureRelease(self.pick_tex);
+        if (self.pick_buf != null) c.wgpuBufferRelease(self.pick_buf);
+        self.pick_view = null;
+        self.pick_tex = null;
+        self.pick_buf = null;
+    }
+
+    fn ensurePickTargets(self: *MolRenderer) !void {
+        const w = self.gpu.width;
+        const h = self.gpu.height;
+        if (self.pick_tex != null and self.pick_w == w and self.pick_h == h) return;
+        self.releasePickTargets();
+        self.pick_tex = c.wgpuDeviceCreateTexture(self.gpu.device, &.{
+            .label = gpu_mod.str("pick"),
+            .usage = c.WGPUTextureUsage_RenderAttachment | c.WGPUTextureUsage_CopySrc,
+            .dimension = c.WGPUTextureDimension_2D,
+            .size = .{ .width = w, .height = h, .depthOrArrayLayers = 1 },
+            .format = c.WGPUTextureFormat_R32Uint,
+            .mipLevelCount = 1,
+            .sampleCount = 1,
+        }) orelse return error.Texture;
+        self.pick_view = c.wgpuTextureCreateView(self.pick_tex, null);
+        self.pick_buf = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{
+            .label = gpu_mod.str("pick readback"),
+            .usage = c.WGPUBufferUsage_MapRead | c.WGPUBufferUsage_CopyDst,
+            .size = 256,
+        }) orelse return error.Buffer;
+        self.pick_w = w;
+        self.pick_h = h;
+    }
+
+    /// Debug aid: read back the whole id buffer after the next pick and write it as a PGM.
+    pub var debug_dump_path: ?[]const u8 = null;
+
+    /// Render atom ids and read back the atom under pixel (px, py) (framebuffer
+    /// coordinates). Returns the atom index or null. Synchronous (used on click).
+    pub fn pick(self: *MolRenderer, camera: *const Camera, rect: Rect, px: u32, py: u32) !?u32 {
+        if (px >= self.gpu.width or py >= self.gpu.height) return null;
+        try self.ensurePickTargets();
+        self.writeUniforms(camera, rect);
+        const encoder = c.wgpuDeviceCreateCommandEncoder(self.gpu.device, &.{ .label = gpu_mod.str("pick") });
+        const color: c.WGPURenderPassColorAttachment = .{
+            .view = self.pick_view,
+            .depthSlice = c.WGPU_DEPTH_SLICE_UNDEFINED,
+            .loadOp = c.WGPULoadOp_Clear,
+            .storeOp = c.WGPUStoreOp_Store,
+            .clearValue = .{ .r = 0, .g = 0, .b = 0, .a = 0 },
+        };
+        const depth: c.WGPURenderPassDepthStencilAttachment = .{
+            .view = self.gpu.depth_view,
+            .depthLoadOp = c.WGPULoadOp_Clear,
+            .depthStoreOp = c.WGPUStoreOp_Discard,
+            .depthClearValue = 1.0,
+            .stencilLoadOp = c.WGPULoadOp_Undefined,
+            .stencilStoreOp = c.WGPUStoreOp_Undefined,
+        };
+        const pass = c.wgpuCommandEncoderBeginRenderPass(encoder, &.{ .label = gpu_mod.str("pick"), .colorAttachmentCount = 1, .colorAttachments = &color, .depthStencilAttachment = &depth });
+        self.drawModels(pass, rect, true);
+        c.wgpuRenderPassEncoderEnd(pass);
+        c.wgpuRenderPassEncoderRelease(pass);
+        const src: c.WGPUTexelCopyTextureInfo = .{ .texture = self.pick_tex, .mipLevel = 0, .origin = .{ .x = px, .y = py, .z = 0 }, .aspect = c.WGPUTextureAspect_All };
+        const dst: c.WGPUTexelCopyBufferInfo = .{ .layout = .{ .offset = 0, .bytesPerRow = 256, .rowsPerImage = 1 }, .buffer = self.pick_buf };
+        c.wgpuCommandEncoderCopyTextureToBuffer(encoder, &src, &dst, &.{ .width = 1, .height = 1, .depthOrArrayLayers = 1 });
+        var dump_buf: c.WGPUBuffer = null;
+        const dump_bpr: u32 = (self.pick_w * 4 + 255) / 256 * 256;
+        if (debug_dump_path != null) {
+            dump_buf = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("pick dump"), .usage = c.WGPUBufferUsage_MapRead | c.WGPUBufferUsage_CopyDst, .size = @as(u64, dump_bpr) * self.pick_h });
+            const src_all: c.WGPUTexelCopyTextureInfo = .{ .texture = self.pick_tex, .mipLevel = 0, .origin = .{}, .aspect = c.WGPUTextureAspect_All };
+            const dst_all: c.WGPUTexelCopyBufferInfo = .{ .layout = .{ .offset = 0, .bytesPerRow = dump_bpr, .rowsPerImage = self.pick_h }, .buffer = dump_buf };
+            c.wgpuCommandEncoderCopyTextureToBuffer(encoder, &src_all, &dst_all, &.{ .width = self.pick_w, .height = self.pick_h, .depthOrArrayLayers = 1 });
+        }
+        defer if (dump_buf != null) c.wgpuBufferRelease(dump_buf);
+        const cmd = c.wgpuCommandEncoderFinish(encoder, null);
+        c.wgpuCommandEncoderRelease(encoder);
+        c.wgpuQueueSubmit(self.gpu.queue, 1, &cmd);
+        c.wgpuCommandBufferRelease(cmd);
+
+        var mapped: struct { done: bool = false, ok: bool = false } = .{};
+        _ = c.wgpuBufferMapAsync(self.pick_buf, c.WGPUMapMode_Read, 0, 256, .{
+            .mode = c.WGPUCallbackMode_AllowProcessEvents,
+            .callback = struct {
+                fn cb(status: c.WGPUMapAsyncStatus, _: c.WGPUStringView, ud1: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+                    const mm: *@TypeOf(mapped) = @ptrCast(@alignCast(ud1));
+                    mm.ok = status == c.WGPUMapAsyncStatus_Success;
+                    mm.done = true;
+                }
+            }.cb,
+            .userdata1 = &mapped,
+        });
+        var spins: u32 = 0;
+        while (!mapped.done and spins < 1000) : (spins += 1) _ = c.wgpuDevicePoll(self.gpu.device, 1, null);
+        if (!mapped.ok) return error.MapFailed;
+        defer c.wgpuBufferUnmap(self.pick_buf);
+        const ptr: *const u32 = @ptrCast(@alignCast(c.wgpuBufferGetConstMappedRange(self.pick_buf, 0, 256) orelse return error.MapFailed));
+        const id = ptr.*;
+        if (dump_buf != null) self.dumpPick(dump_buf, dump_bpr) catch |e| log.err("pick dump failed: {s}", .{@errorName(e)});
+        if (id == 0) return null;
+        return id - 1;
+    }
+
+    fn dumpPick(self: *MolRenderer, buf: c.WGPUBuffer, bpr: u32) !void {
+        const size: usize = @as(usize, bpr) * self.pick_h;
+        var mapped: struct { done: bool = false, ok: bool = false } = .{};
+        _ = c.wgpuBufferMapAsync(buf, c.WGPUMapMode_Read, 0, size, .{
+            .mode = c.WGPUCallbackMode_AllowProcessEvents,
+            .callback = struct {
+                fn cb(status: c.WGPUMapAsyncStatus, _: c.WGPUStringView, ud1: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+                    const mm: *@TypeOf(mapped) = @ptrCast(@alignCast(ud1));
+                    mm.ok = status == c.WGPUMapAsyncStatus_Success;
+                    mm.done = true;
+                }
+            }.cb,
+            .userdata1 = &mapped,
+        });
+        var spins: u32 = 0;
+        while (!mapped.done and spins < 1000) : (spins += 1) _ = c.wgpuDevicePoll(self.gpu.device, 1, null);
+        if (!mapped.ok) return error.MapFailed;
+        defer c.wgpuBufferUnmap(buf);
+        const ptr: [*]const u8 = @ptrCast(c.wgpuBufferGetConstMappedRange(buf, 0, size) orelse return error.MapFailed);
+        const pgm = try self.gpa.alloc(u8, @as(usize, self.pick_w) * self.pick_h);
+        defer self.gpa.free(pgm);
+        var nonzero: usize = 0;
+        for (0..self.pick_h) |y| {
+            const row: [*]const u32 = @ptrCast(@alignCast(ptr + y * bpr));
+            for (0..self.pick_w) |x| {
+                const v = row[x];
+                if (v != 0) nonzero += 1;
+                pgm[y * self.pick_w + x] = if (v == 0) 0 else @intCast(64 + (v % 191));
+            }
+        }
+        log.info("pick dump: {d} nonzero of {d} px", .{ nonzero, pgm.len });
+        const io = std.Options.debug_io;
+        var file = try std.Io.Dir.cwd().createFile(io, debug_dump_path.?, .{});
+        defer file.close(io);
+        var wbuf: [4096]u8 = undefined;
+        var writer = file.writer(io, &wbuf);
+        try writer.interface.print("P5\n{d} {d}\n255\n", .{ self.pick_w, self.pick_h });
+        try writer.interface.writeAll(pgm);
+        try writer.interface.flush();
+    }
+};

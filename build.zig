@@ -58,6 +58,7 @@ pub fn build(b: *std.Build) void {
 
     // ---- main executable
     const assets_mod = b.createModule(.{ .root_source_file = b.path("assets/assets.zig"), .target = target, .optimize = optimize });
+    const fixtures_mod = b.createModule(.{ .root_source_file = b.path("tests/fixtures/fixtures.zig"), .target = target, .optimize = optimize });
     const exe_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
@@ -68,6 +69,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "c", .module = c_mod },
             .{ .name = "build_options", .module = opts.createModule() },
             .{ .name = "assets", .module = assets_mod },
+            .{ .name = "fixtures", .module = fixtures_mod },
         },
     });
     exe_mod.addIncludePath(cimgui_dep.path(""));
@@ -98,18 +100,15 @@ pub fn build(b: *std.Build) void {
     // ---- GPU layer spike (M0): wgpu-native vs sokol_gfx minimal windows
     buildSpikes(b, target, optimize, glfw, glfw_dep, wgpu, c_mod, check_step);
 
-    // ---- bench (placeholder until M1; keeps the documented command valid)
-    const bench_step = b.step("bench", "Run benchmarks");
-    const bench_mod = b.createModule(.{
-        .root_source_file = b.path("bench/main.zig"),
-        .target = target,
-        .optimize = .fast,
-    });
-    const bench_exe = b.addExecutable(.{ .name = "zigmol-bench", .root_module = bench_mod });
-    const bench_run = b.addRunArtifact(bench_exe);
-    bench_run.addPassthruArgs();
-    bench_step.dependOn(&bench_run.step);
-    check_step.dependOn(&bench_exe.step);
+    // ---- bench: open the four reference structures (SPEC §10) in --bench mode.
+    // Use `zig build bench -Doptimize=ReleaseFast`; entries are fetched from RCSB into the cache on first use.
+    const bench_step = b.step("bench", "Run load/render benchmarks (1crn, 4hhb, 1aon, 3j3q)");
+    for ([_][]const u8{ "1crn", "4hhb", "1aon", "3j3q" }) |id| {
+        const run = b.addRunArtifact(exe);
+        run.addArgs(&.{ id, "--bench", "--no-libdecor" });
+        run.stdio = .inherit;
+        bench_step.dependOn(&run.step);
+    }
 }
 
 /// Include directory with X11/Wayland/xkbcommon/GL headers so the Linux build

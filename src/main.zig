@@ -6,6 +6,8 @@ const build_options = @import("build_options");
 const App = @import("app.zig").App;
 const AppOptions = @import("app.zig").Options;
 const Platform = @import("platform/window.zig").Platform;
+const Repr = @import("core/structure.zig").Repr;
+const fetch = @import("io/fetch.zig");
 
 pub const std_options: std.Options = .{
     .log_level = .info,
@@ -19,6 +21,8 @@ const usage =
     \\  --size <W>x<H>                      initial window size (default 1280x800)
     \\  --screenshot <file.ppm>             save the last frame (with --frames) as PPM
     \\  --no-libdecor                       Wayland: no libdecor decorations (saves GTK load)
+    \\  --repr <spheres|sticks|ballstick|lines>  initial representation
+    \\  --bench                             open, rotate 300 frames without vsync, print JSON
     \\  --version / --help
     \\
 ;
@@ -41,7 +45,11 @@ pub fn main(init: std.process.Init) !void {
         },
     };
 
-    const app = try App.init(init.gpa, init.io, opts);
+    var opts_with_env = opts;
+    var cache_buf: [std.fs.max_path_bytes]u8 = undefined;
+    opts_with_env.cache_dir = fetch.cacheDir(&cache_buf, init.environ_map) catch ".";
+    if (init.environ_map.get("ZIGMOL_DEBUG_PICK")) |path| @import("render/mol_renderer.zig").MolRenderer.debug_dump_path = path;
+    const app = try App.init(init.gpa, init.io, opts_with_env);
     defer app.deinit();
     try app.run();
 }
@@ -59,6 +67,21 @@ pub fn parseArgs(args: []const [:0]const u8) ParseError!AppOptions {
             opts.vsync = false;
         } else if (std.mem.eql(u8, a, "--no-libdecor")) {
             opts.libdecor = false;
+        } else if (std.mem.eql(u8, a, "--pick")) {
+            i += 1;
+            if (i >= args.len) return error.MissingValue;
+            const comma = std.mem.indexOfScalar(u8, args[i], ',') orelse return error.InvalidArgument;
+            opts.pick_test = .{
+                std.fmt.parseFloat(f32, args[i][0..comma]) catch return error.InvalidArgument,
+                std.fmt.parseFloat(f32, args[i][comma + 1 ..]) catch return error.InvalidArgument,
+            };
+        } else if (std.mem.eql(u8, a, "--bench")) {
+            opts.bench = true;
+        } else if (std.mem.eql(u8, a, "--repr")) {
+            i += 1;
+            if (i >= args.len) return error.MissingValue;
+            const r = args[i];
+            opts.repr = if (std.mem.eql(u8, r, "spheres")) Repr{ .spheres = true } else if (std.mem.eql(u8, r, "sticks")) Repr{ .sticks = true } else if (std.mem.eql(u8, r, "ballstick")) Repr{ .ballstick = true } else if (std.mem.eql(u8, r, "lines")) Repr{ .lines = true } else return error.InvalidArgument;
         } else if (std.mem.eql(u8, a, "--platform")) {
             i += 1;
             if (i >= args.len) return error.MissingValue;
@@ -105,4 +128,13 @@ test {
     _ = @import("ui/theme.zig");
     _ = @import("ui/widgets.zig");
     _ = @import("render/gpu.zig");
+    _ = @import("core/elements.zig");
+    _ = @import("core/structure.zig");
+    _ = @import("core/bonds.zig");
+    _ = @import("io/pdb.zig");
+    _ = @import("io/mmcif.zig");
+    _ = @import("io/loader.zig");
+    _ = @import("core/scene.zig");
+    _ = @import("render/math.zig");
+    _ = @import("render/camera.zig");
 }

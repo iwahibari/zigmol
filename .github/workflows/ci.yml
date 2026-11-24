@@ -49,8 +49,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y xvfb mesa-vulkan-drivers libvulkan1 libgl1
       - name: build
         run: zig build -Doptimize=ReleaseSafe && zig build spike -Doptimize=ReleaseSafe
-      - name: run zigmol for 10 frames
+      - name: run zigmol for 10 frames (empty scene)
         run: xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol --platform x11 --frames 10
+      - name: open 1CRN, render, pick an atom
+        run: xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 10 --pick 350,264 --screenshot crn.ppm
+      - name: open 5F2B (mmCIF)
+        run: xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/5f2b.cif --platform x11 --frames 10 --repr spheres
       - name: run GPU spikes
         run: |
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/spike-wgpu --frames 60 || true
