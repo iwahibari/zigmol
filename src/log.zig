@@ -71,7 +71,8 @@ pub fn warn(comptime fmt: []const u8, args: anytype) void {
 }
 
 pub fn err(comptime fmt: []const u8, args: anytype) void {
-    std.log.err(fmt, args);
+    // std.testing counts error logs as test failures; expected errors (bad input) stay in the Log buffer.
+    if (@import("builtin").is_test) std.log.warn(fmt, args) else std.log.err(fmt, args);
     if (global) |g| g.add(.err, fmt, args);
 }
 

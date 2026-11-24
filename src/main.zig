@@ -140,4 +140,5 @@ test {
     _ = @import("cmd/spec.zig");
     _ = @import("cmd/color.zig");
     _ = @import("core/schemes.zig");
+    _ = @import("platform/settings.zig");
 }
