@@ -1,0 +1,196 @@
+//! GLFW window wrapper. The only module that talks to GLFW directly besides the
+//! Dear ImGui platform backend.
+const std = @import("std");
+const builtin = @import("builtin");
+const c = @import("c");
+const log = @import("../log.zig");
+
+pub const Platform = enum { any, x11, wayland, win32 };
+
+/// Native handles needed to create a WebGPU surface.
+pub const Native = union(enum) {
+    x11: struct { display: *anyopaque, window: u64 },
+    wayland: struct { display: *anyopaque, surface: *anyopaque },
+    win32: struct { hinstance: ?*anyopaque, hwnd: *anyopaque },
+};
+
+// glfw3native.h is not translated (it pulls in windows.h / Xlib.h); declare the
+// handful of accessors we need by hand. Only the ones for the current OS are referenced.
+extern fn glfwGetX11Display() ?*anyopaque;
+extern fn glfwGetX11Window(window: ?*c.GLFWwindow) c_ulong;
+extern fn glfwGetWaylandDisplay() ?*anyopaque;
+extern fn glfwGetWaylandWindow(window: ?*c.GLFWwindow) ?*anyopaque;
+extern fn glfwGetWin32Window(window: ?*c.GLFWwindow) ?*anyopaque;
+
+pub const Error = error{ GlfwInit, WindowCreate, NativeHandle };
+
+pub const Options = struct {
+    width: u32 = 1280,
+    height: u32 = 800,
+    title: [:0]const u8 = "zigmol",
+    platform: Platform = .any,
+    /// Wayland: let GLFW load libdecor for window decorations. libdecor pulls in
+    /// GTK (~20 MB RSS, ~100 ms); the mock draws its own title bar, so this can be off.
+    libdecor: bool = true,
+};
+
+pub const Window = struct {
+    handle: *c.GLFWwindow,
+    /// Set by callbacks when the window needs to be redrawn (resize, expose).
+    dirty: bool = true,
+
+    pub fn init(opts: Options) Error!Window {
+        _ = c.glfwSetErrorCallback(onError);
+        switch (opts.platform) {
+            .any => {},
+            .x11 => c.glfwInitHint(c.GLFW_PLATFORM, c.GLFW_PLATFORM_X11),
+            .wayland => c.glfwInitHint(c.GLFW_PLATFORM, c.GLFW_PLATFORM_WAYLAND),
+            .win32 => c.glfwInitHint(c.GLFW_PLATFORM, c.GLFW_PLATFORM_WIN32),
+        }
+        if (!opts.libdecor) c.glfwInitHint(c.GLFW_WAYLAND_LIBDECOR, c.GLFW_WAYLAND_DISABLE_LIBDECOR);
+        if (c.glfwInit() != c.GLFW_TRUE) return error.GlfwInit;
+        errdefer c.glfwTerminate();
+
+        c.glfwWindowHint(c.GLFW_CLIENT_API, c.GLFW_NO_API);
+        c.glfwWindowHint(c.GLFW_SCALE_TO_MONITOR, c.GLFW_TRUE);
+        const handle = c.glfwCreateWindow(
+            @intCast(opts.width),
+            @intCast(opts.height),
+            opts.title.ptr,
+            null,
+            null,
+        ) orelse return error.WindowCreate;
+        log.info("window: GLFW {s}, platform {s}", .{ c.glfwGetVersionString(), platformName() });
+        return .{ .handle = handle };
+    }
+
+    pub fn deinit(self: *Window) void {
+        c.glfwDestroyWindow(self.handle);
+        c.glfwTerminate();
+        self.* = undefined;
+    }
+
+    /// Install callbacks that mark the window dirty on any input, resize or
+    /// expose. Must be called BEFORE the ImGui GLFW backend is initialized: the
+    /// backend replaces the input callbacks and chains to the previous ones.
+    pub fn installCallbacks(self: *Window) void {
+        c.glfwSetWindowUserPointer(self.handle, self);
+        _ = c.glfwSetWindowRefreshCallback(self.handle, onRefresh);
+        _ = c.glfwSetFramebufferSizeCallback(self.handle, onFramebufferSize);
+        _ = c.glfwSetCursorPosCallback(self.handle, onCursorPos);
+        _ = c.glfwSetCursorEnterCallback(self.handle, onCursorEnter);
+        _ = c.glfwSetMouseButtonCallback(self.handle, onMouseButton);
+        _ = c.glfwSetScrollCallback(self.handle, onScroll);
+        _ = c.glfwSetKeyCallback(self.handle, onKey);
+        _ = c.glfwSetCharCallback(self.handle, onChar);
+        _ = c.glfwSetWindowFocusCallback(self.handle, onFocus);
+    }
+
+    pub fn shouldClose(self: *const Window) bool {
+        return c.glfwWindowShouldClose(self.handle) == c.GLFW_TRUE;
+    }
+
+    pub fn framebufferSize(self: *const Window) [2]u32 {
+        var w: c_int = 0;
+        var h: c_int = 0;
+        c.glfwGetFramebufferSize(self.handle, &w, &h);
+        return .{ @intCast(@max(w, 0)), @intCast(@max(h, 0)) };
+    }
+
+    pub fn contentScale(self: *const Window) f32 {
+        var sx: f32 = 1;
+        var sy: f32 = 1;
+        c.glfwGetWindowContentScale(self.handle, &sx, &sy);
+        return if (sx > 0) sx else 1;
+    }
+
+    pub fn pollEvents() void {
+        c.glfwPollEvents();
+    }
+
+    /// Block until an event arrives or `timeout_s` elapses.
+    pub fn waitEvents(timeout_s: f64) void {
+        c.glfwWaitEventsTimeout(timeout_s);
+    }
+
+    pub fn time() f64 {
+        return c.glfwGetTime();
+    }
+
+    pub fn platformName() []const u8 {
+        return switch (c.glfwGetPlatform()) {
+            c.GLFW_PLATFORM_X11 => "x11",
+            c.GLFW_PLATFORM_WAYLAND => "wayland",
+            c.GLFW_PLATFORM_WIN32 => "win32",
+            c.GLFW_PLATFORM_COCOA => "cocoa",
+            c.GLFW_PLATFORM_NULL => "null",
+            else => "unknown",
+        };
+    }
+
+    pub fn native(self: *const Window) Error!Native {
+        switch (builtin.os.tag) {
+            .linux => switch (c.glfwGetPlatform()) {
+                c.GLFW_PLATFORM_X11 => return .{ .x11 = .{
+                    .display = glfwGetX11Display() orelse return error.NativeHandle,
+                    .window = @intCast(glfwGetX11Window(self.handle)),
+                } },
+                c.GLFW_PLATFORM_WAYLAND => return .{ .wayland = .{
+                    .display = glfwGetWaylandDisplay() orelse return error.NativeHandle,
+                    .surface = glfwGetWaylandWindow(self.handle) orelse return error.NativeHandle,
+                } },
+                else => return error.NativeHandle,
+            },
+            .windows => return .{ .win32 = .{
+                .hinstance = null,
+                .hwnd = glfwGetWin32Window(self.handle) orelse return error.NativeHandle,
+            } },
+            else => @compileError("unsupported OS"),
+        }
+    }
+};
+
+fn onError(code: c_int, description: [*c]const u8) callconv(.c) void {
+    log.err("glfw error 0x{x}: {s}", .{ code, description });
+}
+
+fn onRefresh(window: ?*c.GLFWwindow) callconv(.c) void {
+    if (userWindow(window)) |w| w.dirty = true;
+}
+
+fn onFramebufferSize(window: ?*c.GLFWwindow, _: c_int, _: c_int) callconv(.c) void {
+    if (userWindow(window)) |w| w.dirty = true;
+}
+
+fn onCursorPos(window: ?*c.GLFWwindow, _: f64, _: f64) callconv(.c) void {
+    if (userWindow(window)) |w| w.dirty = true;
+}
+
+fn onCursorEnter(window: ?*c.GLFWwindow, _: c_int) callconv(.c) void {
+    if (userWindow(window)) |w| w.dirty = true;
+}
+
+fn onMouseButton(window: ?*c.GLFWwindow, _: c_int, _: c_int, _: c_int) callconv(.c) void {
+    if (userWindow(window)) |w| w.dirty = true;
+}
+
+fn onScroll(window: ?*c.GLFWwindow, _: f64, _: f64) callconv(.c) void {
+    if (userWindow(window)) |w| w.dirty = true;
+}
+
+fn onKey(window: ?*c.GLFWwindow, _: c_int, _: c_int, _: c_int, _: c_int) callconv(.c) void {
+    if (userWindow(window)) |w| w.dirty = true;
+}
+
+fn onChar(window: ?*c.GLFWwindow, _: c_uint) callconv(.c) void {
+    if (userWindow(window)) |w| w.dirty = true;
+}
+
+fn onFocus(window: ?*c.GLFWwindow, _: c_int) callconv(.c) void {
+    if (userWindow(window)) |w| w.dirty = true;
+}
+
+fn userWindow(window: ?*c.GLFWwindow) ?*Window {
+    const p = c.glfwGetWindowUserPointer(window) orelse return null;
+    return @ptrCast(@alignCast(p));
+}

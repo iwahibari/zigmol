@@ -1,0 +1,40 @@
+# zigmol
+
+Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.md、UIは docs/mock/ を正とする。
+
+## コマンド
+- ビルド: zig build
+- 実行: zig build run -- tests/fixtures/1crn.pdb
+- テスト: zig build test
+- ベンチ: zig build bench
+- GPU層スパイク（M0）: zig build spike → zig-out/bin/spike-wgpu, spike-sokol
+- Windows向けクロスビルド確認: zig build check -Dtarget=x86_64-windows-gnu
+- Zigのバージョンは build.zig.zon の minimum_zig_version に固定。勝手に上げない。
+  （開発機では ~/.local/opt/zig-x86_64-linux-0.17.1 を ~/.local/bin/zig にリンクしている）
+
+## 依存ライブラリ（build.zig.zon でハッシュ固定）
+- glfw 3.4、imgui 1.93.0-docking + cimgui（C API）、wgpu-native v29.0.1.1（プリビルト、OS別に lazy 取得）、sokol（スパイク専用、lazy）
+- Linux の X11/Wayland/GL ヘッダは vendor/linux-sdk/include に同梱（-dev パッケージ不要）。
+  Wayland プロトコル生成物は vendor/glfw-wayland に同梱。
+- C API は src/platform/c.h を translate-c した `@import("c")` モジュール経由で使う。@cImport は使わない（Zig 0.17 では廃止）。
+
+## 設計ルール
+- 状態変更は必ずコマンド層(src/cmd)を通す。UI・チャット・プラグインからシーン状態を直接書き換えない。
+- 新しいコマンドはレジストリに登録し、引数スキーマ・説明・undoを必ず付ける。
+- 原子データはSoA。原子ごとの構造体やポインタの木を作らない。
+- アロケータは引数で渡す。フレームごとのヒープ確保は禁止。構造ごとにアリーナを使う。
+- シーン状態を書くのはメインスレッドのみ。他スレッドはキューでコマンドを渡す。
+- GPU呼び出しは src/render の中だけ。他モジュールからwgpuを直接呼ばない。
+- 依存ライブラリを追加する前に必ず確認を取る。
+
+## テスト
+- パーサ(PDB/mmCIF/指定子/コマンド)は tests/fixtures を使った単体テストを必ず書く。
+- 描画の変更はゴールデン画像テストで確認する。
+- 性能に関わる変更は zig build bench の前後の数値を報告する。
+
+## 進め方
+- docs/SPEC.md のマイルストーンを1つずつ。完了条件を満たすまで次に進まない。
+- 仕様にない判断が必要なときは、実装せずに質問する。
+- コマンドを追加・変更したら docs/commands.md を更新する。
+- 設定項目を追加するときは設定スキーマに足す。setting画面を手で書き足さない。
+- コミットは小さく、ビルドとテストが通る単位で。

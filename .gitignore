@@ -1,0 +1,6 @@
+.zig-cache/
+zig-out/
+# user-provided inputs (kept outside the repo; copies live in docs/, assets/, tests/)
+data/
+*.swp
+zig-pkg/

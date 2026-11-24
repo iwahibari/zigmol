@@ -1,0 +1,41 @@
+.{
+    .name = .zigmol,
+    .version = "0.0.1",
+    .fingerprint = 0xcfc657ea1e424f66,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .glfw = .{
+            .url = "https://github.com/glfw/glfw/releases/download/3.4/glfw-3.4.zip",
+            .hash = "N-V-__8AAGILeQBiX6fOeXM8aImETLAuofbkuBtGo_q6zsGB",
+        },
+        .imgui = .{
+            .url = "https://github.com/ocornut/imgui/archive/6d32174508fb8c518e7a832cc1d571fadd5cba76.tar.gz",
+            .hash = "N-V-__8AAGNjfgBD2GOqdPUGkR89I-Ygw93OyAENnPPahX_t",
+        },
+        .cimgui = .{
+            .url = "https://github.com/cimgui/cimgui/archive/c4461a7eadbd17b6a6a8124a8abbf499aba6318d.tar.gz",
+            .hash = "N-V-__8AAA14OwAnjBemy4fwO1a3Zbixy5gSLW2fyME4iPJn",
+        },
+        .wgpu_native_linux_x86_64 = .{
+            .url = "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip",
+            .hash = "N-V-__8AAAVLrgM9jWFLs7n4rHyodpjIYxtBBE1No8nK0pRz",
+        },
+        .wgpu_native_windows_x86_64 = .{
+            .url = "https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-windows-x86_64-gnu-release.zip",
+            .hash = "N-V-__8AAIV6GgPzrhI9UgYVJuTvVgZIm4n3bPc6dMAOpPYl",
+        },
+        .sokol = .{
+            .url = "https://github.com/floooh/sokol/archive/09558a10085705e664eed01bdaf0a6cdadd960dd.tar.gz",
+            .hash = "N-V-__8AAHYrhgCnp8pmsF7sTCnqAu9kGvxMb4ROiZZqR7IC",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "vendor",
+        "assets",
+        "LICENSE",
+        "README.md",
+    },
+}

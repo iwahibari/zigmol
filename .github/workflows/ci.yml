@@ -1,0 +1,67 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+env:
+  ZIG_VERSION: 0.17.1
+
+jobs:
+  build:
+    name: build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: zig build check
+        run: zig build check
+      - name: zig build test
+        run: zig build test
+      - name: zig build (release)
+        run: zig build -Doptimize=ReleaseSafe
+      - name: report binary size
+        shell: bash
+        run: ls -l zig-out/bin/
+      - name: upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: zigmol-${{ matrix.os }}
+          path: zig-out/bin/
+
+  smoke-linux:
+    name: smoke (xvfb + lavapipe)
+    runs-on: ubuntu-latest
+    needs: build
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: install software Vulkan + X server
+        run: sudo apt-get update && sudo apt-get install -y xvfb mesa-vulkan-drivers libvulkan1 libgl1
+      - name: build
+        run: zig build -Doptimize=ReleaseSafe && zig build spike -Doptimize=ReleaseSafe
+      - name: run zigmol for 10 frames
+        run: xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol --platform x11 --frames 10
+      - name: run GPU spikes
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/spike-wgpu --frames 60 || true
+          xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/spike-sokol --frames 60 || true
+
+  cross-windows:
+    name: cross-compile windows from linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - run: zig build check -Dtarget=x86_64-windows-gnu

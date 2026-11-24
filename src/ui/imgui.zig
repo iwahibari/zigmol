@@ -1,0 +1,99 @@
+//! Dear ImGui lifetime: context, fonts, theme, and the GLFW + WebGPU backends.
+const std = @import("std");
+const c = @import("c");
+const theme = @import("theme.zig");
+const io_shim = @import("io_shim.zig");
+const log = @import("../log.zig");
+const Window = @import("../platform/window.zig").Window;
+const Gpu = @import("../render/gpu.zig").Gpu;
+
+// Backend entry points are compiled with IMGUI_IMPL_API=extern "C" (build.zig),
+// so they are plain C symbols. ImGui_ImplWGPU_InitInfo is a standard-layout C++
+// struct; mirrored here field for field.
+extern fn ImGui_ImplGlfw_InitForOther(window: ?*c.GLFWwindow, install_callbacks: bool) bool;
+extern fn ImGui_ImplGlfw_NewFrame() void;
+extern fn ImGui_ImplGlfw_Shutdown() void;
+
+pub const WgpuInitInfo = extern struct {
+    device: c.WGPUDevice,
+    num_frames_in_flight: c_int = 3,
+    render_target_format: c.WGPUTextureFormat,
+    depth_stencil_format: c.WGPUTextureFormat = c.WGPUTextureFormat_Undefined,
+    multisample: c.WGPUMultisampleState = .{ .nextInChain = null, .count = 1, .mask = 0xFFFF_FFFF, .alphaToCoverageEnabled = 0 },
+};
+extern fn ImGui_ImplWGPU_Init(info: *WgpuInitInfo) bool;
+extern fn ImGui_ImplWGPU_NewFrame() void;
+extern fn ImGui_ImplWGPU_RenderDrawData(draw_data: [*c]c.ImDrawData, pass: c.WGPURenderPassEncoder) void;
+extern fn ImGui_ImplWGPU_Shutdown() void;
+
+const assets = @import("assets");
+const inter_ttf = assets.font_inter;
+const mono_ttf = assets.font_jetbrains_mono;
+
+pub const Error = error{ ImGuiContext, GlfwBackend, WgpuBackend };
+
+pub const Ui = struct {
+    ctx: *c.ImGuiContext,
+    font_ui: [*c]c.ImFont,
+    font_mono: [*c]c.ImFont,
+    scale: f32,
+
+    pub fn init(window: *const Window, gpu: *const Gpu, scale: f32) Error!Ui {
+        const ctx = c.igCreateContext(null) orelse return error.ImGuiContext;
+        errdefer c.igDestroyContext(ctx);
+
+        io_shim.zm_io_configure();
+
+        // Fonts: Inter for UI text, JetBrains Mono for sequence/command/log.
+        // Data is embedded in the binary; the atlas must not try to free it.
+        const cfg = c.ImFontConfig_ImFontConfig();
+        cfg.*.FontDataOwnedByAtlas = false;
+        const fonts = io_shim.zm_io_fonts();
+        const font_ui = c.ImFontAtlas_AddFontFromMemoryTTF(fonts, @ptrCast(@constCast(inter_ttf.ptr)), @intCast(inter_ttf.len), 0, cfg, null);
+        const font_mono = c.ImFontAtlas_AddFontFromMemoryTTF(fonts, @ptrCast(@constCast(mono_ttf.ptr)), @intCast(mono_ttf.len), 0, cfg, null);
+        if (font_ui == null or font_mono == null) return error.ImGuiContext;
+        io_shim.zm_io_set_font_default(font_ui);
+
+        const style = c.igGetStyle();
+        theme.apply(style);
+        style.*.FontSizeBase = theme.font_ui;
+        style.*.FontScaleDpi = scale;
+
+        if (!ImGui_ImplGlfw_InitForOther(window.handle, true)) return error.GlfwBackend;
+        errdefer ImGui_ImplGlfw_Shutdown();
+
+        var info: WgpuInitInfo = .{ .device = gpu.device, .render_target_format = gpu.format };
+        if (!ImGui_ImplWGPU_Init(&info)) return error.WgpuBackend;
+
+        return .{ .ctx = ctx, .font_ui = font_ui, .font_mono = font_mono, .scale = scale };
+    }
+
+    pub fn deinit(self: *Ui) void {
+        ImGui_ImplWGPU_Shutdown();
+        ImGui_ImplGlfw_Shutdown();
+        c.igDestroyContext(self.ctx);
+        self.* = undefined;
+    }
+
+    pub fn setScale(self: *Ui, scale: f32) void {
+        if (scale == self.scale) return;
+        self.scale = scale;
+        c.igGetStyle().*.FontScaleDpi = scale;
+    }
+
+    pub fn newFrame(_: *Ui) void {
+        ImGui_ImplWGPU_NewFrame();
+        ImGui_ImplGlfw_NewFrame();
+        c.igNewFrame();
+    }
+
+    pub fn render(_: *Ui, pass: c.WGPURenderPassEncoder) void {
+        c.igRender();
+        ImGui_ImplWGPU_RenderDrawData(c.igGetDrawData(), pass);
+    }
+
+    /// True when ImGui wants the mouse (hovering a panel); the 3D view ignores it then.
+    pub fn wantsMouse(_: *const Ui) bool {
+        return io_shim.zm_io_want_capture_mouse();
+    }
+};
