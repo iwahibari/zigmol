@@ -265,4 +265,5 @@ test {
     _ = @import("plugin/manager.zig");
     _ = @import("render/overlay.zig");
     _ = @import("core/analysis.zig");
+    _ = @import("render/surface.zig");
 }

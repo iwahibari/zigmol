@@ -63,18 +63,33 @@ pub const Model = struct {
     info: c.WGPUBuffer = null,
     mesh_vb: c.WGPUBuffer = null,
     mesh_ib: c.WGPUBuffer = null,
+    /// Molecular surface mesh (built on a worker, set by `setSurface`); survives re-uploads.
+    surf_vb: c.WGPUBuffer = null,
+    surf_ib: c.WGPUBuffer = null,
     bind_group: c.WGPUBindGroup = null,
     sphere_count: u32 = 0,
     bond_count: u32 = 0,
     line_count: u32 = 0,
     mesh_index_count: u32 = 0,
+    surf_index_count: u32 = 0,
 
     fn release(m: *Model) void {
         inline for (.{ "positions", "colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms", "info", "mesh_vb", "mesh_ib" }) |f| {
             if (@field(m, f) != null) c.wgpuBufferRelease(@field(m, f));
         }
         if (m.bind_group != null) c.wgpuBindGroupRelease(m.bind_group);
-        m.* = .{};
+        const keep_vb = m.surf_vb;
+        const keep_ib = m.surf_ib;
+        const keep_n = m.surf_index_count;
+        m.* = .{ .surf_vb = keep_vb, .surf_ib = keep_ib, .surf_index_count = keep_n };
+    }
+
+    fn releaseSurface(m: *Model) void {
+        if (m.surf_vb != null) c.wgpuBufferRelease(m.surf_vb);
+        if (m.surf_ib != null) c.wgpuBufferRelease(m.surf_ib);
+        m.surf_vb = null;
+        m.surf_ib = null;
+        m.surf_index_count = 0;
     }
 };
 
@@ -349,6 +364,25 @@ pub const MolRenderer = struct {
         m.bind_group = c.wgpuDeviceCreateBindGroup(self.gpu.device, &.{ .label = gpu_mod.str("model"), .layout = self.model_layout, .entryCount = bind_count, .entries = &entries }) orelse return error.Layout;
     }
 
+    /// Replace the surface mesh of model `index` (empty = none). Same vertex layout as the cartoon.
+    pub fn setSurface(self: *MolRenderer, index: usize, vertices: []const cartoon.Vertex, indices: []const u32) !void {
+        while (self.models.items.len <= index) try self.models.append(self.gpa, .{});
+        const m = &self.models.items[index];
+        m.releaseSurface();
+        if (indices.len == 0) return;
+        const vbytes = std.mem.sliceAsBytes(vertices);
+        m.surf_vb = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("surface vb"), .usage = c.WGPUBufferUsage_Vertex | c.WGPUBufferUsage_CopyDst, .size = vbytes.len }) orelse return error.Buffer;
+        c.wgpuQueueWriteBuffer(self.gpu.queue, m.surf_vb, 0, vbytes.ptr, vbytes.len);
+        const ibytes = std.mem.sliceAsBytes(indices);
+        m.surf_ib = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("surface ib"), .usage = c.WGPUBufferUsage_Index | c.WGPUBufferUsage_CopyDst, .size = ibytes.len }) orelse return error.Buffer;
+        c.wgpuQueueWriteBuffer(self.gpu.queue, m.surf_ib, 0, ibytes.ptr, ibytes.len);
+        m.surf_index_count = @intCast(indices.len);
+    }
+
+    pub fn hasSurface(self: *const MolRenderer, index: usize) bool {
+        return index < self.models.items.len and self.models.items[index].surf_index_count > 0;
+    }
+
     /// Re-upload only the colors (selection highlight, color commands).
     pub fn updateColors(self: *MolRenderer, index: usize, colors: []const [4]u8) void {
         if (index >= self.models.items.len) return;
@@ -367,6 +401,7 @@ pub const MolRenderer = struct {
 
     pub fn removeModel(self: *MolRenderer, index: usize) void {
         if (index >= self.models.items.len) return;
+        self.models.items[index].releaseSurface();
         self.models.items[index].release();
         _ = self.models.orderedRemove(index);
     }
@@ -410,6 +445,12 @@ pub const MolRenderer = struct {
                 c.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, m.mesh_vb, 0, c.wgpuBufferGetSize(m.mesh_vb));
                 c.wgpuRenderPassEncoderSetIndexBuffer(pass, m.mesh_ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(m.mesh_ib));
                 c.wgpuRenderPassEncoderDrawIndexed(pass, m.mesh_index_count, 1, 0, 0, 0);
+            }
+            if (m.surf_index_count > 0) {
+                c.wgpuRenderPassEncoderSetPipeline(pass, if (for_pick) self.pick_mesh else self.pipe_mesh);
+                c.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, m.surf_vb, 0, c.wgpuBufferGetSize(m.surf_vb));
+                c.wgpuRenderPassEncoderSetIndexBuffer(pass, m.surf_ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(m.surf_ib));
+                c.wgpuRenderPassEncoderDrawIndexed(pass, m.surf_index_count, 1, 0, 0, 0);
             }
         }
     }

@@ -30,6 +30,9 @@ const Bridge = @import("agent/bridge.zig").Bridge;
 const PluginManager = @import("plugin/manager.zig").Manager;
 const overlay_mod = @import("render/overlay.zig");
 const labels_mod = @import("render/labels.zig");
+const surface_mod = @import("render/surface.zig");
+const SurfaceJobs = @import("render/surface_jobs.zig").Jobs;
+const elements = @import("core/elements.zig");
 const tools = @import("agent/tools.zig");
 const Chat = @import("agent/chat.zig").Chat;
 const ipc = @import("platform/ipc.zig");
@@ -78,6 +81,8 @@ pub const Options = struct {
     render: ?[]const u8 = null,
 };
 
+const SurfaceState = struct { hash: u64, gen: u32, pending: bool };
+
 pub const App = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -95,6 +100,9 @@ pub const App = struct {
     bridge: Bridge,
     chat: Chat,
     plugins: PluginManager,
+    surface_jobs: SurfaceJobs,
+    /// Per structure (keyed by pointer): hash of the surfaced atoms + coords and the build generation.
+    surface_state: std.AutoHashMapUnmanaged(usize, SurfaceState) = .empty,
     ipc_server: ?*ipc.Server = null,
     /// Empty environment used when the caller passed none.
     empty_env: std.process.Environ.Map,
@@ -141,6 +149,7 @@ pub const App = struct {
             .bridge = undefined,
             .chat = undefined,
             .plugins = undefined,
+            .surface_jobs = SurfaceJobs.init(gpa, io),
             .empty_env = std.process.Environ.Map.init(gpa),
         };
         log.global = &self.log;
@@ -232,6 +241,8 @@ pub const App = struct {
         }
         self.chat.deinit();
         self.plugins.deinit();
+        self.surface_jobs.deinit();
+        self.surface_state.deinit(self.gpa);
         self.bridge.deinit();
         self.empty_env.deinit();
         if (!self.headless) self.ui.deinit();
@@ -333,6 +344,7 @@ pub const App = struct {
     /// tiled so any size works within the GPU's texture limits.
     pub fn renderImage(self: *App, w: u32, h: u32, transparent: bool, ss: u32) !gpu_mod.Image {
         try self.syncRenderer();
+        self.waitSurfaces();
         const rw = w * ss;
         const rh = h * ss;
         const tile: u32 = 4096;
@@ -432,7 +444,7 @@ pub const App = struct {
                 if (self.settings.poll()) self.applySettings(false);
             }
             self.chat.poll();
-            if (!self.plugins.idle()) self.pending_frames = @max(self.pending_frames, 1);
+            if (!self.plugins.idle() or self.surface_jobs.pending()) self.pending_frames = @max(self.pending_frames, 1);
             if (self.bridge.pending()) {
                 _ = self.bridge.drain(self.toolHost());
                 self.pending_frames = @max(self.pending_frames, 2);
@@ -482,7 +494,9 @@ pub const App = struct {
             d.colors = true;
             d.coords = false;
             d.labels = true;
+            try self.requestSurfaces();
         }
+        self.collectSurfaces();
         if (d.colors) {
             for (self.scene.models.items, 0..) |_, i| {
                 const cols = try self.scene.displayColors(self.gpa, i);
@@ -517,6 +531,87 @@ pub const App = struct {
             d.measures = false;
             try self.syncMeasures();
         }
+    }
+
+    /// Start background surface builds for models whose surfaced atoms or coordinates changed.
+    fn requestSurfaces(self: *App) !void {
+        // forget structures that are gone
+        var it = self.surface_state.keyIterator();
+        var stale: std.ArrayList(usize) = .empty;
+        defer stale.deinit(self.gpa);
+        while (it.next()) |key| {
+            var alive = false;
+            for (self.scene.models.items) |m| if (@intFromPtr(m) == key.*) {
+                alive = true;
+            };
+            if (!alive) try stale.append(self.gpa, key.*);
+        }
+        for (stale.items) |k| _ = self.surface_state.remove(k);
+
+        for (self.scene.models.items, 0..) |m, mi| {
+            var hasher = std.hash.Wyhash.init(0);
+            var count: usize = 0;
+            for (m.atom_repr, 0..) |r, i| if (r.surface) {
+                hasher.update(std.mem.asBytes(&@as(u32, @intCast(i))));
+                count += 1;
+            };
+            const key = @intFromPtr(m);
+            if (count == 0) {
+                if (self.surface_state.fetchRemove(key)) |_| try self.renderer.setSurface(mi, &.{}, &.{});
+                continue;
+            }
+            hasher.update(std.mem.sliceAsBytes(m.coords()));
+            const hash = hasher.final();
+            const gop = try self.surface_state.getOrPut(self.gpa, key);
+            if (gop.found_existing and gop.value_ptr.hash == hash) continue;
+            const gen: u32 = if (gop.found_existing) gop.value_ptr.gen +% 1 else 1;
+            gop.value_ptr.* = .{ .hash = hash, .gen = gen, .pending = true };
+            const pos = try self.gpa.alloc([3]f32, count);
+            defer self.gpa.free(pos);
+            const radius = try self.gpa.alloc(f32, count);
+            defer self.gpa.free(radius);
+            const atoms = try self.gpa.alloc(u32, count);
+            defer self.gpa.free(atoms);
+            var k: usize = 0;
+            for (m.atom_repr, 0..) |r, i| if (r.surface) {
+                pos[k] = m.atomPos(i);
+                radius[k] = elements.vdwRadius(m.atom_element[i]);
+                atoms[k] = @intCast(i);
+                k += 1;
+            };
+            const params = surface_mod.Params.forAtomCount(count);
+            try self.surface_jobs.submit(key, gen, pos, radius, atoms, params);
+            log.info("surface: building for #{d} ({d} atoms, grid {d:.2} Å)", .{ mi + 1, count, params.spacing });
+        }
+    }
+
+    /// Upload finished surface builds that are still current.
+    fn collectSurfaces(self: *App) void {
+        while (self.surface_jobs.poll()) |done| {
+            var mesh = done.mesh;
+            defer mesh.deinit(self.gpa);
+            const st = self.surface_state.getPtr(done.key) orelse continue;
+            if (st.gen != done.gen) continue;
+            st.pending = false;
+            for (self.scene.models.items, 0..) |m, mi| if (@intFromPtr(m) == done.key) {
+                if (done.failed) {
+                    log.err("surface: build failed for #{d}", .{mi + 1});
+                    break;
+                }
+                self.renderer.setSurface(mi, mesh.vertices.items, mesh.indices.items) catch |e| log.err("surface: upload failed: {s}", .{@errorName(e)});
+                log.info("surface: #{d} {d} vertices, {d} triangles in {d:.0} ms", .{ mi + 1, mesh.vertices.items.len, mesh.indices.items.len / 3, done.ms });
+                self.pending_frames = @max(self.pending_frames, 2);
+                break;
+            };
+        }
+    }
+
+    /// Block until no surface build is pending (image export, headless runs).
+    fn waitSurfaces(self: *App) void {
+        while (self.surface_jobs.pending()) {
+            std.Io.Timeout.sleep(.{ .duration = .{ .raw = .fromMilliseconds(2), .clock = .awake } }, self.io) catch {};
+        }
+        self.collectSurfaces();
     }
 
     /// Dashes and value labels for the scene's measurements.

@@ -56,7 +56,7 @@ pub const all = [_]Command{
         .usage = "show [spec] [sticks|spheres|ballstick|lines|cartoon|surface]",
         .args = &.{
             .{ .name = "spec", .kind = .spec, .optional = true, .desc = "target (selection or everything when omitted)" },
-            .{ .name = "repr", .kind = .repr, .optional = true, .choices = &registry.repr_names, .desc = "representation (default sticks; cartoon arrives in M3, surface in M6)" },
+            .{ .name = "repr", .kind = .repr, .optional = true, .choices = &registry.repr_names, .desc = "representation (default sticks)" },
         },
         .examples = &.{ "show ligand sticks", "show spheres" },
         .run = cmdShow,
@@ -148,7 +148,7 @@ pub const all = [_]Command{
     },
     .{
         .name = "preset",
-        .summary = "Apply a display preset: 1 cartoon + chain colors, 2 ligand site, 3 surface (spheres until M6) + electrostatic, 4 publication figure",
+        .summary = "Apply a display preset: 1 cartoon + chain colors, 2 ligand site, 3 surface + electrostatic, 4 publication figure",
         .usage = "preset <1-4>",
         .args = &.{.{ .name = "number", .kind = .choice, .choices = &.{ "1", "2", "3", "4" }, .desc = "preset number" }},
         .examples = &.{"preset 2"},
@@ -277,7 +277,7 @@ fn parseRepr(name: []const u8) ?Repr {
 }
 
 fn reprNote(name: []const u8) []const u8 {
-    if (std.mem.eql(u8, name, "surface")) return " (surface rendering arrives in M6)";
+    if (std.mem.eql(u8, name, "surface")) return " (surface is computed in the background)";
     return "";
 }
 
@@ -696,8 +696,8 @@ pub const presets = [_][]const []const u8{
     &.{ "hide all", "show protein|nucleic cartoon", "show ligand|ions sticks", "color bychain", "color byhetero", "set lighting full" },
     // 2: ligand binding site: thin context cartoon, ligand and residues within 5 Å as sticks
     &.{ "hide all", "show protein|nucleic cartoon", "show ligand sticks", "show (ligand :< 5) & ~solvent sticks", "color bychain", "color byhetero", "view ligand" },
-    // 3: surface + electrostatic (surface is drawn as spheres until M6)
-    &.{ "hide all", "show all & ~solvent spheres", "color electrostatic", "set lighting soft" },
+    // 3: molecular surface colored by electrostatics
+    &.{ "hide all", "show all & ~solvent surface", "color electrostatic", "set lighting soft" },
     // 4: publication figure: white background, outlines, flat shading
     &.{ "set bg white", "set outline on", "set ao on", "set lighting flat", "hide all", "show protein|nucleic cartoon", "show ligand|ions sticks", "color bychain", "color byhetero" },
 };
