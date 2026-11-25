@@ -471,21 +471,28 @@ pub const Chat = struct {
 
     // ---- claude-code route
 
+    /// Text from Claude Code: appended to the current assistant entry, or starts one.
+    fn ccOnText(ctx: ?*anyopaque, delta: []const u8) void {
+        const self: *Chat = @ptrCast(@alignCast(ctx));
+        self.mutex.lockUncancelable(self.io);
+        const last_is_assistant = self.entries.items.len > 0 and self.entries.items[self.entries.items.len - 1].role == .assistant;
+        self.mutex.unlock(self.io);
+        if (last_is_assistant) onText(ctx, delta) else self.addEntry(.assistant, delta);
+    }
+
     fn ccOnTool(ctx: ?*anyopaque, name: []const u8, input_json: []const u8) void {
         const self: *Chat = @ptrCast(@alignCast(ctx));
+        self.dropEmptyAssistant();
         const short = if (std.mem.startsWith(u8, name, "mcp__zigmol__")) name["mcp__zigmol__".len..] else name;
         self.showCall(.{ .id = "", .name = short, .args_json = input_json });
-        // the next text starts a fresh assistant entry
-        self.addEntry(.assistant, "");
     }
 
     fn ccOnResult(ctx: ?*anyopaque, text: []const u8, is_error: bool) void {
         const self: *Chat = @ptrCast(@alignCast(ctx));
+        self.dropEmptyAssistant();
         var buf: [600]u8 = undefined;
         const n = @min(text.len, 400);
         self.addEntry(if (is_error) .err else .status, std.fmt.bufPrint(&buf, "  {s}{s}", .{ text[0..n], if (text.len > n) "…" else "" }) catch "  …");
-        self.dropEmptyAssistant();
-        self.addEntry(.assistant, "");
     }
 
     fn runClaudeTurn(self: *Chat) !void {
@@ -518,8 +525,7 @@ pub const Chat = struct {
             } else |_| {}
         }
         self.turns += 1;
-        self.addEntry(.assistant, "");
-        const sink: claude_code.Sink = .{ .ctx = self, .on_text = onText, .on_tool_use = ccOnTool, .on_tool_result = ccOnResult, .cancelled = isCancelled };
+        const sink: claude_code.Sink = .{ .ctx = self, .on_text = ccOnText, .on_tool_use = ccOnTool, .on_tool_result = ccOnResult, .cancelled = isCancelled };
         var result = claude_code.runTurn(self.gpa, self.io, .{
             .cmd = self.claudeCommand(),
             .prompt = prompt,
