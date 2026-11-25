@@ -249,6 +249,17 @@ pub const all = [_]Command{
         .run = cmdAlign,
     },
     .{
+        .name = "chat",
+        .summary = "Chat tab account: log in (Claude subscription / GitHub Copilot / API key), log out, or show the status",
+        .usage = "chat login [key] | chat code <code> | chat logout | chat status | chat cancel",
+        .args = &.{
+            .{ .name = "what", .kind = .choice, .choices = &.{ "login", "code", "logout", "status", "cancel" }, .desc = "login starts the provider's login (an API key may follow for anthropic/openai); code pastes the browser's code into a Claude login; cancel stops a login in progress" },
+        },
+        .examples = &.{ "chat status", "chat login", "chat logout" },
+        .undoable = false,
+        .run = cmdChat,
+    },
+    .{
         .name = "plugin",
         .summary = "List, load, unload, reload, approve or deny WASM plugins",
         .usage = "plugin list | plugin rescan | plugin load <dir> | plugin unload <name> | plugin reload <name> | plugin approve <name> | plugin deny <name>",
@@ -1154,6 +1165,18 @@ fn parseModelRef(ctx: *Context, tok: @import("engine.zig").Token) ?usize {
     const n = std.fmt.parseInt(usize, t, 10) catch return null;
     if (n == 0 or n > ctx.models().len) return null;
     return n - 1;
+}
+
+fn cmdChat(ctx: *Context, args: *Args) RunError!Result {
+    const sub_tok = args.next() orelse return ctx.fail(null, "usage: chat login [key] | chat code <code> | chat logout | chat status | chat cancel", .{});
+    const arg = args.rest();
+    const known = [_][]const u8{ "login", "code", "logout", "status", "cancel" };
+    var ok = false;
+    for (known) |k| ok = ok or std.mem.eql(u8, k, sub_tok.text);
+    if (!ok) return ctx.failUnknown(sub_tok, "chat subcommand", spec.closest(sub_tok.text, &known, 2));
+    const hook = ctx.engine.chat_hook orelse return ctx.fail(null, "chat: not available in this session", .{});
+    const msg = hook.run(hook.ctx, ctx.arena, sub_tok.text, arg) catch |e| return ctx.fail(null, "chat {s}: {s}", .{ sub_tok.text, @errorName(e) });
+    return .{ .message = msg };
 }
 
 fn cmdPlugin(ctx: *Context, args: *Args) RunError!Result {

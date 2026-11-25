@@ -169,6 +169,7 @@ pub const App = struct {
         self.chat = Chat.init(gpa, io, &self.bridge, &self.settings, opts.environ orelse &self.empty_env);
         self.chat.socket_path = if (self.settings.getBool("agent.mcp_enabled")) opts.socket_path else null;
         self.chat.probeKey();
+        self.engine.chat_hook = .{ .ctx = &self.chat, .run = Chat.hookRun };
         self.plugins = PluginManager.init(gpa, io, &self.bridge, &self.engine, &self.scene, &self.settings, opts.plugin_log);
         self.engine.plugin_hook = .{ .ctx = &self.plugins, .run = PluginManager.hookRun };
         self.scene.default_repr = opts.repr;

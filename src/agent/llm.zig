@@ -5,7 +5,19 @@
 const std = @import("std");
 const tools = @import("tools.zig");
 
-pub const Provider = enum { anthropic, openai };
+pub const Provider = enum {
+    anthropic,
+    openai,
+    /// GitHub Copilot: OpenAI-compatible endpoint with Copilot's editor headers.
+    copilot,
+
+    /// Wire format used for bodies and streams.
+    pub fn wire(p: Provider) Wire {
+        return if (p == .anthropic) .anthropic else .openai;
+    }
+};
+
+pub const Wire = enum { anthropic, openai };
 
 pub const Config = struct {
     provider: Provider,
@@ -55,10 +67,12 @@ pub fn defaultUrl(cfg: Config, buf: []u8) ![]const u8 {
     const base = if (cfg.endpoint.len > 0) std.mem.trimEnd(u8, cfg.endpoint, "/") else switch (cfg.provider) {
         .anthropic => "https://api.anthropic.com",
         .openai => "https://api.openai.com",
+        .copilot => "https://api.githubcopilot.com",
     };
     return switch (cfg.provider) {
         .anthropic => std.fmt.bufPrint(buf, "{s}/v1/messages", .{base}),
         .openai => if (std.mem.endsWith(u8, base, "/v1")) std.fmt.bufPrint(buf, "{s}/chat/completions", .{base}) else std.fmt.bufPrint(buf, "{s}/v1/chat/completions", .{base}),
+        .copilot => std.fmt.bufPrint(buf, "{s}/chat/completions", .{base}),
     };
 }
 
@@ -75,7 +89,7 @@ pub fn buildRequest(gpa: std.mem.Allocator, cfg: Config, system: []const u8, his
     try js.write(cfg.model);
     try js.objectField("stream");
     try js.write(true);
-    switch (cfg.provider) {
+    switch (cfg.provider.wire()) {
         .anthropic => {
             try js.objectField("max_tokens");
             try js.write(cfg.max_tokens);
@@ -254,7 +268,7 @@ pub fn buildRequest(gpa: std.mem.Allocator, cfg: Config, system: []const u8, his
 /// Accumulates one assistant turn from SSE events of either provider.
 pub const StreamState = struct {
     arena: std.mem.Allocator,
-    provider: Provider,
+    provider: Wire,
     text: std.ArrayList(u8) = .empty,
     calls: std.ArrayList(PendingCall) = .empty,
     stop: Stop = .other,
@@ -263,7 +277,7 @@ pub const StreamState = struct {
 
     const PendingCall = struct { id: []const u8, name: []const u8, args: std.ArrayList(u8), index: i64 };
 
-    pub fn init(arena: std.mem.Allocator, provider: Provider) StreamState {
+    pub fn init(arena: std.mem.Allocator, provider: Wire) StreamState {
         return .{ .arena = arena, .provider = provider };
     }
 
@@ -415,10 +429,19 @@ pub fn complete(arena: std.mem.Allocator, io: std.Io, cfg: Config, system: []con
         .{ .name = "authorization", .value = bearer },
         .{ .name = "accept", .value = "text/event-stream" },
     };
+    const copilot = @import("copilot.zig");
+    const headers_copilot = [_]std.http.Header{
+        .{ .name = "authorization", .value = bearer },
+        .{ .name = "accept", .value = "text/event-stream" },
+    } ++ copilot.chat_headers;
     var req = client.request(.POST, uri, .{
         .keep_alive = false,
         .headers = .{ .content_type = .{ .override = "application/json" }, .accept_encoding = .{ .override = "identity" } },
-        .extra_headers = if (cfg.provider == .anthropic) &headers_anthropic else &headers_openai,
+        .extra_headers = switch (cfg.provider) {
+            .anthropic => &headers_anthropic,
+            .openai => &headers_openai,
+            .copilot => &headers_copilot,
+        },
     }) catch |e| {
         err_out.* = std.fmt.allocPrint(arena, "connection failed: {s}", .{@errorName(e)}) catch "connection failed";
         return error.Http;
@@ -442,7 +465,7 @@ pub fn complete(arena: std.mem.Allocator, io: std.Io, cfg: Config, system: []con
         err_out.* = std.fmt.allocPrint(arena, "HTTP {d}: {s}", .{ @backingInt(response.head.status), apiErrorMessage(arena, text) }) catch "HTTP error";
         return error.Api;
     }
-    var state = StreamState.init(arena, cfg.provider);
+    var state = StreamState.init(arena, cfg.provider.wire());
     while (!state.finished) {
         const maybe = reader.takeDelimiter('\n') catch |e| {
             err_out.* = std.fmt.allocPrint(arena, "stream read failed: {s}", .{@errorName(e)}) catch "stream read failed";

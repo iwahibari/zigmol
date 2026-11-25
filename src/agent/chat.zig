@@ -10,6 +10,8 @@ const Settings = @import("../platform/settings.zig").Settings;
 const registry = @import("../cmd/registry.zig");
 const log = @import("../log.zig");
 const claude_code = @import("claude_code.zig");
+const copilot = @import("copilot.zig");
+const Pty = @import("../terminal/pty.zig").Pty;
 
 pub const Role = enum { user, assistant, tool, status, err };
 
@@ -19,6 +21,31 @@ pub const Entry = struct {
 };
 
 pub const KeyState = enum { unknown, ok, missing };
+
+fn containsIgnoreCase(hay: []const u8, needle: []const u8) bool {
+    if (needle.len > hay.len) return false;
+    var i: usize = 0;
+    while (i + needle.len <= hay.len) : (i += 1) {
+        if (std.ascii.eqlIgnoreCase(hay[i .. i + needle.len], needle)) return true;
+    }
+    return false;
+}
+
+const TaskKind = enum { status, logout, copilot_login, copilot_user };
+
+/// Open a URL in the user's browser (best effort; `ZIGMOL_NO_BROWSER` disables it for tests).
+pub fn openBrowser(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, url: []const u8) bool {
+    if (env.get("ZIGMOL_NO_BROWSER") != null) return true;
+    const argv: []const []const u8 = switch (@import("builtin").os.tag) {
+        .windows => &.{ "rundll32", "url.dll,FileProtocolHandler", url },
+        .macos => &.{ "open", url },
+        else => &.{ "xdg-open", url },
+    };
+    const res = std.process.run(gpa, io, .{ .argv = argv, .stdout_limit = .limited(4096), .stderr_limit = .limited(4096) }) catch return false;
+    gpa.free(res.stdout);
+    gpa.free(res.stderr);
+    return true;
+}
 
 pub const Chat = struct {
     gpa: std.mem.Allocator,
@@ -53,10 +80,34 @@ pub const Chat = struct {
     cc_session: ?[]u8 = null,
     cc_task: ?std.Thread = null,
     cc_task_done: std.atomic.Value(bool) = .init(false),
-    cc_task_kind: enum { status, logout } = .status,
+    cc_task_kind: TaskKind = .status,
     cc_task_result: claude_code.Status = .{},
     /// Command snapshot for the task thread (settings are main-thread only).
     cc_task_cmd: [256]u8 = @splat(0),
+    /// `claude auth login` running on a hidden pty (chat-tab login without the terminal tab).
+    cc_login: ?*Pty = null,
+    cc_login_out: std.ArrayList(u8) = .empty,
+    cc_login_url: [512]u8 = @splat(0),
+    cc_login_url_len: usize = 0,
+    cc_login_browser_opened: bool = false,
+    cc_login_wants_code: bool = false,
+    // ---- GitHub Copilot (device flow)
+    cred_copilot: ?[]u8 = null,
+    gh_user: [64]u8 = @splat(0),
+    gh_user_len: usize = 0,
+    /// Device-flow state shared with the task thread (guarded by `mutex`).
+    device_user_code: [32]u8 = @splat(0),
+    device_user_code_len: usize = 0,
+    device_uri: [256]u8 = @splat(0),
+    device_uri_len: usize = 0,
+    device_message: []const u8 = "",
+    device_token: ?[]u8 = null,
+    /// Copilot API token cache (worker thread only).
+    copilot_token: ?[]u8 = null,
+    copilot_api_url: ?[]u8 = null,
+    copilot_expires_at: i64 = 0,
+    /// Set by `cancelLogin`.
+    login_cancel: std.atomic.Value(bool) = .init(false),
     /// Provider/model shown in the footer (copied from settings at init / turn start).
     label: [96]u8 = @splat(0),
     label_len: usize = 0,
@@ -73,6 +124,35 @@ pub const Chat = struct {
 
     pub fn usesClaudeCode(self: *const Chat) bool {
         return std.mem.eql(u8, self.settings.getKey("agent.provider").?.choice, "claude-code");
+    }
+
+    pub fn usesCopilot(self: *const Chat) bool {
+        return std.mem.eql(u8, self.settings.getKey("agent.provider").?.choice, "copilot");
+    }
+
+    pub fn githubUser(self: *const Chat) []const u8 {
+        return self.gh_user[0..self.gh_user_len];
+    }
+
+    /// Device-flow code to show the user (empty when no login is in progress).
+    pub fn deviceCode(self: *const Chat) []const u8 {
+        return self.device_user_code[0..self.device_user_code_len];
+    }
+
+    pub fn deviceUri(self: *const Chat) []const u8 {
+        return self.device_uri[0..self.device_uri_len];
+    }
+
+    pub fn loginInProgress(self: *const Chat) bool {
+        return self.cc_login != null or (self.cc_task != null and (self.cc_task_kind == .copilot_login));
+    }
+
+    fn githubUrl(self: *const Chat) []const u8 {
+        return self.env.get("ZIGMOL_GITHUB_URL") orelse copilot.default_github_url;
+    }
+
+    fn githubApiUrl(self: *const Chat) []const u8 {
+        return self.env.get("ZIGMOL_GITHUB_API_URL") orelse copilot.default_api_url;
     }
 
     fn claudeCommand(self: *const Chat) []const u8 {
@@ -92,22 +172,225 @@ pub const Chat = struct {
     }
 
     fn claudeTaskMain(self: *Chat) void {
-        const cmd = std.mem.sliceTo(&self.cc_task_cmd, 0);
-        if (self.cc_task_kind == .logout) claude_code.logout(self.gpa, self.io, cmd);
-        self.cc_task_result = claude_code.status(self.gpa, self.io, cmd);
-        self.cc_task_done.store(true, .release);
+        defer self.cc_task_done.store(true, .release);
+        switch (self.cc_task_kind) {
+            .status, .logout => {
+                const cmd = std.mem.sliceTo(&self.cc_task_cmd, 0);
+                if (self.cc_task_kind == .logout) claude_code.logout(self.gpa, self.io, cmd);
+                self.cc_task_result = claude_code.status(self.gpa, self.io, cmd);
+            },
+            .copilot_login => self.copilotLoginMain(),
+            .copilot_user => self.copilotUserMain(),
+        }
+    }
+
+    /// Task thread: GitHub device flow. Publishes the user code early, then polls until authorized.
+    fn copilotLoginMain(self: *Chat) void {
+        var arena_state = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const dc = copilot.deviceStart(arena, self.io, self.githubUrl()) catch {
+            self.setDeviceMessage("Could not reach GitHub to start the login", null, null);
+            return;
+        };
+        self.setDeviceMessage("Enter the code on GitHub (the browser is open); waiting for approval…", dc.user_code, dc.verification_uri);
+        _ = openBrowser(self.gpa, self.io, self.env, dc.verification_uri);
+        var waited: u32 = 0;
+        var interval = dc.interval_s;
+        while (waited < dc.expires_in_s) {
+            if (self.login_cancel.load(.acquire)) {
+                self.setDeviceMessage("Login cancelled", "", null);
+                return;
+            }
+            std.Io.Timeout.sleep(.{ .duration = .{ .raw = .fromMilliseconds(@as(i64, interval) * 1000), .clock = .awake } }, self.io) catch {};
+            waited += interval;
+            const r = copilot.devicePoll(arena, self.io, self.githubUrl(), dc.device_code) catch {
+                self.setDeviceMessage("GitHub did not answer the login poll", "", null);
+                return;
+            };
+            switch (r) {
+                .pending => {},
+                .slow_down => interval += 5,
+                .token => |t| {
+                    self.mutex.lockUncancelable(self.io);
+                    self.device_token = self.gpa.dupe(u8, t) catch null;
+                    self.mutex.unlock(self.io);
+                    self.setDeviceMessage("Authorized by GitHub", "", null);
+                    self.fetchGithubUser(arena, t);
+                    return;
+                },
+                .failed => |why| {
+                    self.setDeviceMessage(if (std.mem.indexOf(u8, why, "expired") != null) "The code expired; start the login again" else "GitHub refused the login", "", null);
+                    return;
+                },
+            }
+        }
+        self.setDeviceMessage("The code expired; start the login again", "", null);
+    }
+
+    fn copilotUserMain(self: *Chat) void {
+        var arena_state = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena_state.deinit();
+        self.mutex.lockUncancelable(self.io);
+        const tok = if (self.cred_copilot) |t| (arena_state.allocator().dupe(u8, t) catch null) else null;
+        self.mutex.unlock(self.io);
+        if (tok) |t| self.fetchGithubUser(arena_state.allocator(), t);
+    }
+
+    fn fetchGithubUser(self: *Chat, arena: std.mem.Allocator, token: []const u8) void {
+        const name = copilot.userLogin(arena, self.io, self.githubApiUrl(), token) orelse return;
+        self.mutex.lockUncancelable(self.io);
+        self.gh_user_len = @min(name.len, self.gh_user.len);
+        @memcpy(self.gh_user[0..self.gh_user_len], name[0..self.gh_user_len]);
+        self.mutex.unlock(self.io);
+    }
+
+    fn setDeviceMessage(self: *Chat, msg: []const u8, code: ?[]const u8, uri: ?[]const u8) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.device_message = msg;
+        if (code) |cc| {
+            self.device_user_code_len = @min(cc.len, self.device_user_code.len);
+            @memcpy(self.device_user_code[0..self.device_user_code_len], cc[0..self.device_user_code_len]);
+        }
+        if (uri) |u| {
+            self.device_uri_len = @min(u.len, self.device_uri.len);
+            @memcpy(self.device_uri[0..self.device_uri_len], u[0..self.device_uri_len]);
+        }
+    }
+
+    /// Chat tab: start the GitHub device-flow login for Copilot.
+    pub fn startCopilotLogin(self: *Chat) void {
+        if (self.cc_task != null) return;
+        self.login_cancel.store(false, .release);
+        self.device_user_code_len = 0;
+        self.device_uri_len = 0;
+        self.device_message = "Contacting GitHub…";
+        self.login_message = "";
+        self.startClaudeTask(.copilot_login);
+    }
+
+    pub fn cancelLogin(self: *Chat) void {
+        self.login_cancel.store(true, .release);
+        if (self.cc_login) |p| {
+            p.deinit();
+            self.cc_login = null;
+            self.login_message = "Login cancelled";
+        }
+    }
+
+    // ---- Claude login on a hidden pty (no terminal tab needed)
+
+    /// Chat tab: run `claude auth login` on a hidden pty, open the browser URL it prints, forward a pasted code.
+    pub fn startClaudeLogin(self: *Chat) void {
+        if (self.cc_login != null) return;
+        var cmd_buf: [300]u8 = undefined;
+        const cmd = self.claudeLoginCommand(&cmd_buf);
+        // run through the shell so PATH lookup matches the user's environment
+        const shell: []const u8 = if (@import("builtin").os.tag == .windows) "cmd.exe" else "/bin/sh";
+        var line_buf: [400]u8 = undefined;
+        const line = if (@import("builtin").os.tag == .windows) std.fmt.bufPrint(&line_buf, "/c {s}", .{cmd}) catch return else std.fmt.bufPrint(&line_buf, "-c {s}", .{cmd}) catch return;
+        _ = line;
+        _ = shell;
+        self.cc_login_out.clearRetainingCapacity();
+        self.cc_login_url_len = 0;
+        self.cc_login_browser_opened = false;
+        self.cc_login_wants_code = false;
+        const extra = [_][]const u8{ "TERM=dumb", "NO_COLOR=1", "BROWSER=true" };
+        const p = Pty.spawn(self.gpa, self.io, .{ .shell = cmd, .cwd = ".", .cols = 120, .rows = 40, .env = &extra, .environ = self.env, .args = &.{ "auth", "login" } }) catch |e| {
+            self.login_message = if (e == error.Spawn or e == error.OpenPty) "Could not start the Claude Code CLI (is it installed? setting agent.claude_command)" else "Could not start the login";
+            return;
+        };
+        self.cc_login = p;
+        self.login_message = "Starting the Claude login…";
+    }
+
+    /// Main thread: follow the hidden login: capture the URL, open the browser, notice prompts, detect exit.
+    fn pollClaudeLogin(self: *Chat) void {
+        const p = self.cc_login orelse return;
+        p.drain(&self.cc_login_out) catch {};
+        const out = self.cc_login_out.items;
+        if (self.cc_login_url_len == 0) {
+            if (std.mem.indexOf(u8, out, "https://")) |start| {
+                var end = start;
+                while (end < out.len and !std.ascii.isWhitespace(out[end]) and out[end] != 0x1b and out[end] != '"' and out[end] != '\'') end += 1;
+                const url = out[start..end];
+                self.cc_login_url_len = @min(url.len, self.cc_login_url.len);
+                @memcpy(self.cc_login_url[0..self.cc_login_url_len], url[0..self.cc_login_url_len]);
+            }
+        }
+        if (self.cc_login_url_len > 0 and !self.cc_login_browser_opened) {
+            self.cc_login_browser_opened = true;
+            _ = openBrowser(self.gpa, self.io, self.env, self.cc_login_url[0..self.cc_login_url_len]);
+            self.login_message = "Finish the login in your browser; this box updates when the CLI confirms it";
+        }
+        if (!self.cc_login_wants_code and (containsIgnoreCase(out, "paste") or containsIgnoreCase(out, "enter the code"))) {
+            self.cc_login_wants_code = true;
+        }
+        if (p.hasExited()) {
+            p.drain(&self.cc_login_out) catch {};
+            p.deinit();
+            self.cc_login = null;
+            self.login_message = "Checking the login…";
+            log.info("chat: the Claude login process finished; checking the status", .{});
+            self.startClaudeTask(.status);
+        }
+    }
+
+    pub fn claudeLoginUrl(self: *const Chat) []const u8 {
+        return self.cc_login_url[0..self.cc_login_url_len];
+    }
+
+    pub fn claudeLoginWantsCode(self: *const Chat) bool {
+        return self.cc_login != null and self.cc_login_wants_code;
+    }
+
+    /// Paste the authorization code into the hidden login.
+    pub fn submitClaudeCode(self: *Chat, code: []const u8) void {
+        const p = self.cc_login orelse return;
+        p.write(std.mem.trim(u8, code, " \t\r\n"));
+        p.write("\r");
+        self.cc_login_wants_code = false;
+        self.login_message = "Code sent; waiting for the CLI…";
     }
 
     /// Main thread: collect a finished status/logout task.
     fn pollClaudeTask(self: *Chat) void {
+        self.pollClaudeLogin();
         if (self.cc_task == null or !self.cc_task_done.load(.acquire)) return;
         self.cc_task.?.join();
         self.cc_task = null;
+        if (self.cc_task_kind == .copilot_login) {
+            self.mutex.lockUncancelable(self.io);
+            const tok = self.device_token;
+            self.device_token = null;
+            self.mutex.unlock(self.io);
+            if (tok) |t| {
+                defer self.gpa.free(t);
+                self.setCred("copilot", t);
+                self.saveCredentials() catch {};
+                if (self.copilot_token) |ct| self.gpa.free(ct);
+                self.copilot_token = null;
+                self.key_state = .ok;
+                self.login_message = "Logged in to GitHub Copilot";
+                log.info("chat: GitHub Copilot login completed", .{});
+            } else {
+                self.key_state = .missing;
+                self.login_message = self.device_message;
+            }
+            self.refreshLabel();
+            return;
+        }
+        if (self.cc_task_kind == .copilot_user) {
+            self.refreshLabel();
+            return;
+        }
         self.cc_status = self.cc_task_result;
         self.cc_probed = true;
+        if (self.cc_status.logged_in) log.info("chat: Claude Code is logged in as {s}", .{self.cc_status.email()}) else if (self.cc_status.problem.len > 0) log.warn("chat: {s}", .{self.cc_status.problem});
         if (self.usesClaudeCode()) {
             self.key_state = if (self.cc_status.logged_in) .ok else .missing;
-            self.login_message = if (self.cc_status.problem.len > 0) self.cc_status.problem else if (self.cc_status.logged_in) "Logged in with your Claude subscription" else if (self.cc_task_kind == .logout) "Logged out" else "Not logged in: use Log in with Claude (the terminal tab runs `claude auth login`)";
+            self.login_message = if (self.cc_status.problem.len > 0) self.cc_status.problem else if (self.cc_status.logged_in) "Logged in with your Claude subscription" else if (self.cc_task_kind == .logout) "Logged out" else "Not logged in: press Log in with Claude";
             self.refreshLabel();
         }
     }
@@ -132,7 +415,14 @@ pub const Chat = struct {
         if (self.key) |k| self.gpa.free(k);
         if (self.cred_anthropic) |k| self.gpa.free(k);
         if (self.cred_openai) |k| self.gpa.free(k);
-        if (self.cc_task) |t| t.join();
+        if (self.cred_copilot) |k| self.gpa.free(k);
+        if (self.cc_login) |p| p.deinit();
+        self.cc_login_out.deinit(self.gpa);
+        self.login_cancel.store(true, .release);
+        if (self.cc_task) |t| t.join(); // before freeing what the task may still write
+        if (self.device_token) |t| self.gpa.free(t);
+        if (self.copilot_token) |t| self.gpa.free(t);
+        if (self.copilot_api_url) |u| self.gpa.free(u);
         if (self.cc_session) |sid| self.gpa.free(sid);
         if (self.exe_path) |p| self.gpa.free(p);
         self.gpa.free(self.system_prompt);
@@ -147,7 +437,9 @@ pub const Chat = struct {
     }
 
     fn credSlot(self: *Chat, provider: []const u8) *?[]u8 {
-        return if (std.mem.eql(u8, provider, "openai")) &self.cred_openai else &self.cred_anthropic;
+        if (std.mem.eql(u8, provider, "openai")) return &self.cred_openai;
+        if (std.mem.eql(u8, provider, "copilot")) return &self.cred_copilot;
+        return &self.cred_anthropic;
     }
 
     fn setCred(self: *Chat, provider: []const u8, key: ?[]const u8) void {
@@ -166,7 +458,7 @@ pub const Chat = struct {
         defer arena_state.deinit();
         const root = std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), text, .{}) catch return;
         if (root != .object) return;
-        for ([_][]const u8{ "anthropic", "openai" }) |prov| {
+        for ([_][]const u8{ "anthropic", "openai", "copilot" }) |prov| {
             if (root.object.get(prov)) |v| if (v == .string and v.string.len > 0) self.setCred(prov, v.string);
         }
     }
@@ -186,10 +478,14 @@ pub const Chat = struct {
             try js.objectField("openai");
             try js.write(k);
         }
+        if (self.cred_copilot) |k| {
+            try js.objectField("copilot");
+            try js.write(k);
+        }
         try js.endObject();
         try aw.writer.writeByte('\n');
         const cwd = std.Io.Dir.cwd();
-        if (self.cred_anthropic == null and self.cred_openai == null) {
+        if (self.cred_anthropic == null and self.cred_openai == null and self.cred_copilot == null) {
             cwd.deleteFile(self.io, path) catch {};
             return;
         }
@@ -228,6 +524,17 @@ pub const Chat = struct {
             self.startClaudeTask(.logout);
             return;
         }
+        if (self.usesCopilot()) {
+            self.setCred("copilot", null);
+            self.saveCredentials() catch {};
+            if (self.copilot_token) |t| self.gpa.free(t);
+            self.copilot_token = null;
+            self.gh_user_len = 0;
+            self.key_state = .missing;
+            self.login_message = "Logged out (revoke the token at github.com/settings/applications if you like)";
+            self.refreshLabel();
+            return;
+        }
         const provider = self.settings.getKey("agent.provider").?.choice;
         self.setCred(provider, null);
         self.saveCredentials() catch {};
@@ -240,6 +547,11 @@ pub const Chat = struct {
 
     /// Cheap key check for the UI (no command is run): credentials, environment, endpoint.
     pub fn probeKey(self: *Chat) void {
+        if (self.usesCopilot()) {
+            self.key_state = if (self.cred_copilot != null) .ok else .missing;
+            if (self.cred_copilot != null and self.gh_user_len == 0) self.startClaudeTask(.copilot_user);
+            return;
+        }
         if (self.usesClaudeCode()) {
             self.key_state = if (self.cc_probed) (if (self.cc_status.logged_in) .ok else .missing) else .unknown;
             if (!self.cc_probed) self.startClaudeTask(.status);
@@ -266,6 +578,44 @@ pub const Chat = struct {
         self.key_state = if (self.settings.getKey("agent.endpoint").?.string.len > 0) .ok else .missing;
     }
 
+    /// `chat <sub> [arg]` from the command layer.
+    pub fn hookRun(ctx: *anyopaque, arena: std.mem.Allocator, sub: []const u8, arg: []const u8) anyerror![]const u8 {
+        const self: *Chat = @ptrCast(@alignCast(ctx));
+        self.poll();
+        if (std.mem.eql(u8, sub, "status")) {
+            const state: []const u8 = switch (self.key_state) {
+                .ok => "logged in",
+                .missing => "not logged in",
+                .unknown => "not checked yet",
+            };
+            return std.fmt.allocPrint(arena, "{s} — {s}{s}{s}", .{ self.labelText(), state, if (self.login_message.len > 0) "; " else "", self.login_message });
+        }
+        if (std.mem.eql(u8, sub, "cancel")) {
+            self.cancelLogin();
+            return "login cancelled";
+        }
+        if (std.mem.eql(u8, sub, "code")) {
+            if (self.cc_login == null) return error.NoLoginInProgress;
+            self.submitClaudeCode(arg);
+            return "code sent to the Claude login";
+        }
+        if (std.mem.eql(u8, sub, "logout")) {
+            self.logout();
+            return std.fmt.allocPrint(arena, "{s}", .{self.login_message});
+        }
+        // login
+        if (self.usesClaudeCode()) {
+            self.startClaudeLogin();
+        } else if (self.usesCopilot()) {
+            self.startCopilotLogin();
+        } else {
+            const key = std.mem.trim(u8, arg, " ");
+            if (key.len == 0) return error.ApiKeyRequired;
+            self.login(key, true);
+        }
+        return std.fmt.allocPrint(arena, "{s}", .{if (self.login_message.len > 0) self.login_message else "login started"});
+    }
+
     pub fn isBusy(self: *const Chat) bool {
         return self.busy.load(.acquire);
     }
@@ -277,7 +627,9 @@ pub const Chat = struct {
     fn refreshLabel(self: *Chat) void {
         const provider = self.settings.getKey("agent.provider").?.choice;
         const model = self.settings.getKey("agent.model").?.string;
-        const text = if (std.mem.eql(u8, provider, "claude-code"))
+        const text = if (std.mem.eql(u8, provider, "copilot"))
+            (if (self.gh_user_len > 0) std.fmt.bufPrint(&self.label, "GitHub Copilot: {s} · {s}", .{ self.githubUser(), self.settings.getKey("agent.copilot_model").?.string }) catch "GitHub Copilot" else std.fmt.bufPrint(&self.label, "GitHub Copilot · {s}", .{self.settings.getKey("agent.copilot_model").?.string}) catch "GitHub Copilot")
+        else if (std.mem.eql(u8, provider, "claude-code"))
             (if (self.cc_status.logged_in) std.fmt.bufPrint(&self.label, "Claude subscription: {s}", .{self.cc_status.email()}) catch "Claude subscription" else std.fmt.bufPrint(&self.label, "Claude subscription (Claude Code)", .{}) catch "Claude")
         else
             std.fmt.bufPrint(&self.label, "{s}: {s}", .{ provider, model }) catch "agent";
@@ -366,14 +718,42 @@ pub const Chat = struct {
         };
     }
 
+    /// Worker: a valid Copilot API token (exchanged from the GitHub token, cached until it expires).
+    fn resolveCopilotToken(self: *Chat) ![]const u8 {
+        const now = std.Io.Clock.real.now(self.io).toSeconds();
+        if (self.copilot_token) |t| if (self.copilot_expires_at - 60 > now) return t;
+        self.mutex.lockUncancelable(self.io);
+        const gh = self.cred_copilot;
+        self.mutex.unlock(self.io);
+        const gh_token = gh orelse {
+            self.addEntry(.err, "not logged in to GitHub Copilot: press Log in with GitHub in the chat tab");
+            self.key_state = .missing;
+            return error.NoApiKey;
+        };
+        var arena_state = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena_state.deinit();
+        const tok = copilot.exchange(arena_state.allocator(), self.io, self.githubApiUrl(), gh_token) catch {
+            self.addEntry(.err, "GitHub refused the Copilot token (no Copilot subscription on this account, or the login expired: log in again)");
+            self.key_state = .missing;
+            return error.NoApiKey;
+        };
+        if (self.copilot_token) |t| self.gpa.free(t);
+        if (self.copilot_api_url) |u| self.gpa.free(u);
+        self.copilot_token = try self.gpa.dupe(u8, tok.token);
+        self.copilot_api_url = try self.gpa.dupe(u8, tok.api_url);
+        self.copilot_expires_at = tok.expires_at;
+        self.key_state = .ok;
+        return self.copilot_token.?;
+    }
+
     fn runTurn(self: *Chat) !void {
         if (self.usesClaudeCode()) return self.runClaudeTurn();
-        const key = try self.resolveKey();
         const provider = std.meta.stringToEnum(llm.Provider, self.settings.getKey("agent.provider").?.choice) orelse .anthropic;
+        const key = if (provider == .copilot) try self.resolveCopilotToken() else try self.resolveKey();
         const cfg: llm.Config = .{
             .provider = provider,
-            .model = self.settings.getKey("agent.model").?.string,
-            .endpoint = self.settings.getKey("agent.endpoint").?.string,
+            .model = if (provider == .copilot) self.settings.getKey("agent.copilot_model").?.string else self.settings.getKey("agent.model").?.string,
+            .endpoint = if (provider == .copilot) (self.copilot_api_url orelse "") else self.settings.getKey("agent.endpoint").?.string,
             .api_key = key,
         };
         log.info("chat: turn {d} with {s} {s}", .{ self.turns + 1, @tagName(provider), cfg.model });
@@ -679,6 +1059,7 @@ pub const Chat = struct {
         self.key = null;
         self.key_state = .unknown;
         self.probeKey();
+        self.refreshLabel();
         self.login_message = "";
     }
 };

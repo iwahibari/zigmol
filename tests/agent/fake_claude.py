@@ -8,6 +8,13 @@ args = sys.argv[1:]
 if args[:2] == ["auth", "status"]:
     print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "email": "fake@example.com"}))
     sys.exit(0)
+if args[:2] == ["auth", "login"]:
+    # like the real CLI: print the OAuth URL, wait for the pasted code (or the callback), then exit
+    print("Opening browser to https://example.invalid/oauth/authorize?client_id=fake&state=1")
+    print("Paste code here if prompted > ", end="", flush=True)
+    code = sys.stdin.readline().strip()
+    print("\nLogged in as fake@example.com" if code else "\nno code")
+    sys.exit(0 if code else 1)
 if args[:2] == ["auth", "logout"]:
     print("Logged out")
     sys.exit(0)

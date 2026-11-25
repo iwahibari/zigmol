@@ -63,10 +63,17 @@ get_command_help）を通してコマンドを発行する。ツール定義は 
 アプリ内チャットと MCP サーバーの両方が同じものを使う。LLM が実行したコマンドは chat タブと log に残り、
 1 ターン分まとめて `undo`（chat タブの「undo turn」）できる。
 
-- **chat タブ（Claude サブスクリプション）**: Log in で「Claude subscription」を選び **Log in with Claude** を押すと、terminal タブで
-  `claude auth login` が走り（ブラウザで OAuth ログイン）、以後の chat は Claude Code CLI を非対話モードで起動して行う。
-  zigmol はトークンに触れず、CLI が `zigmol mcp` 経由でこのウィンドウに接続してコマンドを実行する（SPEC §8 の方式）。
-  Claude Code CLI のインストールが必要（`setting agent.claude_command` で実行ファイルを指定可、`agent.claude_model` でモデル指定）。
+- **chat タブ（Claude サブスクリプション）**: Log in で「Claude subscription」を選び **Log in with Claude** を押すと、
+  ブラウザが開いて OAuth ログインが始まる（裏で Claude Code CLI の `claude auth login` を動かし、表示された URL を開く。
+  ブラウザからコードを求められたときは chat タブの欄に貼る）。完了すると自動で確認され、以後の chat は Claude Code CLI を
+  非対話モードで起動して行う。zigmol はトークンに触れず、CLI が `zigmol mcp` 経由でこのウィンドウに接続してコマンドを実行する
+  （SPEC §8 の方式）。Claude Code CLI のインストールが必要（`setting agent.claude_command` で実行ファイルを指定可、
+  `agent.claude_model` でモデル指定）。
+- **chat タブ（GitHub Copilot）**: 「GitHub Copilot」を選び **Log in with GitHub** を押すと、GitHub のデバイスログインが始まる。
+  chat タブに 8 桁のコードが出て、開いた github.com/login/device のページにそのコードを入れると承認される。
+  以後の chat は Copilot の API（OpenAI 互換、`agent.copilot_model` 既定 gpt-4.1）で動く。GitHub のトークンは `credentials.json`
+  に保存され、**Log out** で消える。Copilot のサブスクリプションがあるアカウントが必要。
+- コマンドからも操作できる: `chat status` / `chat login [key]` / `chat code <code>` / `chat logout` / `chat cancel`。
 - **chat タブ（API キー直結）**: chat タブの **Log in** でプロバイダを選び API キーを入力する。「Remember on this computer」を
   付けると setting.json とは別の `credentials.json`（権限 0600）に保存され、次回も使える（**Log out** で消える）。
   環境変数 `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` や、`setting agent.api_key_command "secret-tool lookup service zigmol"` の

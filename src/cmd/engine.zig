@@ -355,6 +355,8 @@ pub const Engine = struct {
     /// Commands added by plugins (names and descriptions are owned by the registrant).
     dynamic: std.ArrayList(DynCommand) = .empty,
     plugin_hook: ?PluginHook = null,
+    /// The chat tab, reached by the `chat` command (login/logout/status; set by the app).
+    chat_hook: ?PluginHook = null,
     /// Directory of the last opened structure file (terminal tab's working directory), gpa-owned.
     last_opened_dir: ?[]u8 = null,
     /// The user's home directory (file dialog "home"), borrowed from the environment.

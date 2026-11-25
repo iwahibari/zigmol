@@ -28,13 +28,15 @@ pub const Pty = struct {
         /// Extra environment, "KEY=VALUE" strings, appended to the inherited environment.
         env: []const []const u8 = &.{},
         environ: ?*const std.process.Environ.Map = null,
+        /// Arguments after the program (empty for an interactive shell).
+        args: []const []const u8 = &.{},
     };
 
     pub fn spawn(gpa: std.mem.Allocator, io: std.Io, opts: Options) Error!*Pty {
         const self = try gpa.create(Pty);
         errdefer gpa.destroy(self);
         self.* = .{ .gpa = gpa, .io = io, .impl = undefined };
-        self.impl = try Impl.spawn(gpa, opts);
+        self.impl = try Impl.spawn(gpa, io, opts);
         self.reader = std.Thread.spawn(.{}, readLoop, .{self}) catch {
             self.impl.close();
             return error.Spawn;
@@ -93,7 +95,7 @@ const PosixImpl = struct {
 
     const linux = std.os.linux;
 
-    fn spawn(gpa: std.mem.Allocator, opts: Pty.Options) Error!PosixImpl {
+    fn spawn(gpa: std.mem.Allocator, io_for_access: std.Io, opts: Pty.Options) Error!PosixImpl {
         // master: /dev/ptmx, unlock, find the slave name
         const master_rc = linux.open("/dev/ptmx", .{ .ACCMODE = .RDWR, .NOCTTY = true, .CLOEXEC = true }, 0);
         if (linux.errno(master_rc) != .SUCCESS) return error.OpenPty;
@@ -118,9 +120,23 @@ const PosixImpl = struct {
         const arena = arena_state.allocator();
         const shell_z = try std.fmt.allocPrintSentinel(arena, "{s}", .{opts.shell}, 0);
         const cwd_z = try std.fmt.allocPrintSentinel(arena, "{s}", .{opts.cwd}, 0);
-        const argv = try arena.alloc(?[*:0]const u8, 2);
+        const argv = try arena.alloc(?[*:0]const u8, opts.args.len + 2);
         argv[0] = shell_z.ptr;
-        argv[1] = null;
+        for (opts.args, 0..) |a, i| argv[i + 1] = (try std.fmt.allocPrintSentinel(arena, "{s}", .{a}, 0)).ptr;
+        argv[opts.args.len + 1] = null;
+        // resolve the program on PATH (execve does not search it)
+        const resolved: [*:0]const u8 = blk: {
+            if (std.mem.indexOfScalar(u8, opts.shell, '/') != null) break :blk shell_z.ptr;
+            const path_env = if (opts.environ) |env| (env.get("PATH") orelse "/usr/local/bin:/usr/bin:/bin") else "/usr/local/bin:/usr/bin:/bin";
+            var it = std.mem.splitScalar(u8, path_env, ':');
+            while (it.next()) |dir| {
+                if (dir.len == 0) continue;
+                const cand = std.fmt.allocPrintSentinel(arena, "{s}/{s}", .{ dir, opts.shell }, 0) catch continue;
+                std.Io.Dir.cwd().access(io_for_access, cand, .{}) catch continue;
+                break :blk cand.ptr;
+            }
+            break :blk shell_z.ptr;
+        };
         var env_list: std.ArrayList(?[*:0]const u8) = .empty;
         var skip = std.StringHashMapUnmanaged(void){};
         for (opts.env) |kv| {
@@ -150,7 +166,7 @@ const PosixImpl = struct {
             if (slave > 2) _ = linux.close(slave);
             _ = linux.close(master);
             _ = linux.chdir(cwd_z.ptr);
-            _ = linux.execve(shell_z.ptr, argv_p, envp);
+            _ = linux.execve(resolved, argv_p, envp);
             linux.exit(127);
         }
         return .{ .master = master, .pid = @intCast(pid_rc) };
@@ -231,7 +247,7 @@ const WinImpl = struct {
     attr_list: []u8,
     gpa: std.mem.Allocator,
 
-    fn spawn(gpa: std.mem.Allocator, opts: Pty.Options) Error!WinImpl {
+    fn spawn(gpa: std.mem.Allocator, _: std.Io, opts: Pty.Options) Error!WinImpl {
         var in_read: win.HANDLE = undefined;
         var in_write: win.HANDLE = undefined;
         var out_read: win.HANDLE = undefined;
@@ -255,7 +271,13 @@ const WinImpl = struct {
         var arena_state = std.heap.ArenaAllocator.init(gpa);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
-        const cmd = std.unicode.utf8ToUtf16LeAllocZ(arena, opts.shell) catch return error.Spawn;
+        var cmdline: std.ArrayList(u8) = .empty;
+        cmdline.appendSlice(arena, opts.shell) catch return error.OutOfMemory;
+        for (opts.args) |a| {
+            cmdline.append(arena, ' ') catch return error.OutOfMemory;
+            cmdline.appendSlice(arena, a) catch return error.OutOfMemory;
+        }
+        const cmd = std.unicode.utf8ToUtf16LeAllocZ(arena, cmdline.items) catch return error.Spawn;
         const cwd = std.unicode.utf8ToUtf16LeAllocZ(arena, opts.cwd) catch return error.Spawn;
         // environment block: inherited map + extras, UTF-16, double NUL terminated
         var env_block: std.ArrayList(u16) = .empty;

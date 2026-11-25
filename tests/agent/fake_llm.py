@@ -21,9 +21,41 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def do_GET(self):
+        # GitHub Copilot: token exchange and the user profile
+        if self.path.startswith("/copilot_internal/v2/token"):
+            if self.headers.get("authorization") != "token gho_fake_token":
+                return self.reply(401, {"message": "Bad credentials"})
+            base = "http://127.0.0.1:%d" % PORT
+            return self.reply(200, {"token": "tid=fake;exp=9999999999", "expires_at": 9999999999, "endpoints": {"api": base}})
+        if self.path.startswith("/user"):
+            return self.reply(200, {"login": "octocat"})
+        self.reply(404, {"error": "not found"})
+
+    def reply(self, status, obj):
+        data = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    polls = {"n": 0}
+
     def do_POST(self):
         n = int(self.headers.get("content-length", "0"))
         body = json.loads(self.rfile.read(n) or b"{}")
+        # GitHub OAuth device flow
+        if self.path.startswith("/login/device/code"):
+            assert body.get("client_id"), "client_id missing"
+            return self.reply(200, {"device_code": "dev-1", "user_code": "FAKE-CODE", "verification_uri": "http://127.0.0.1:%d/login/device" % PORT, "interval": 1, "expires_in": 60})
+        if self.path.startswith("/login/oauth/access_token"):
+            H.polls["n"] += 1
+            if H.polls["n"] < 2:
+                return self.reply(200, {"error": "authorization_pending"})
+            return self.reply(200, {"access_token": "gho_fake_token", "token_type": "bearer"})
+        if self.path.startswith("/chat/completions") and self.headers.get("copilot-integration-id") != "vscode-chat":
+            return self.reply(400, {"error": {"message": "missing Copilot headers"}})
         msgs = body.get("messages", [])
         has_tool_result = any(m.get("role") == "tool" for m in msgs)
         if not has_tool_result:

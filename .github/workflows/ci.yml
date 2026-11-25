@@ -83,6 +83,27 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 3000 --cmd "setting agent.provider claude-code; setting agent.claude_command $PWD/tests/agent/fake_claude.py" --ask "show the first residues as sticks" 2>&1 | tee cc.log
           grep -q "Done: residues 1-5 are sticks" cc.log && grep -q '"all_ok":true' cc.log
+      - name: GitHub Copilot login (device flow) and chat against the fake server
+        env:
+          XDG_CONFIG_HOME: ${{ runner.temp }}/cfg-copilot
+          ZIGMOL_SOCKET: ${{ runner.temp }}/copilot.sock
+          ZIGMOL_GITHUB_URL: http://127.0.0.1:8767
+          ZIGMOL_GITHUB_API_URL: http://127.0.0.1:8767
+          ZIGMOL_NO_BROWSER: 1
+        run: |
+          python3 tests/agent/fake_llm.py 8767 &
+          sleep 1
+          xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/5f2b.cif --platform x11 --frames 400 --cmd "setting agent.provider copilot; chat login" 2>&1 | tee copilot-login.log
+          grep -q "GitHub Copilot login completed" copilot-login.log
+          xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/5f2b.cif --platform x11 --frames 3000 --cmd "setting agent.provider copilot" --ask "show the ligand surroundings as sticks" 2>&1 | tee copilot-chat.log
+          grep -q "Done: ligand neighbourhood" copilot-chat.log
+      - name: Claude login through the fake CLI (hidden pty, pasted code)
+        env:
+          XDG_CONFIG_HOME: ${{ runner.temp }}/cfg-claude-login
+          ZIGMOL_NO_BROWSER: 1
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 200 --cmd "setting agent.provider claude-code; setting agent.claude_command $PWD/tests/agent/fake_claude.py; chat login; chat code ABC123" 2>&1 | tee claude-login.log
+          grep -q "Claude login process finished" claude-login.log && grep -q "logged in as fake@example.com" claude-login.log
       - name: MCP route through zigmol mcp
         env:
           XDG_CONFIG_HOME: ${{ runner.temp }}/cfg-mcp

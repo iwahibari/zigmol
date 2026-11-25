@@ -293,6 +293,7 @@ test {
     _ = @import("io/session.zig");
     _ = @import("terminal/vt.zig");
     _ = @import("agent/claude_code.zig");
+    _ = @import("agent/copilot.zig");
     _ = @import("terminal/pty.zig");
     _ = @import("terminal/terminal.zig");
     _ = @import("io/mol2.zig");

@@ -32,6 +32,7 @@
 | `hbonds` | `hbonds [spec] [cutoff <Å>] | hbonds clear` | Find hydrogen bonds (N/O donor–acceptor pairs) and draw them as dashes | — |
 | `contacts` | `contacts [spec] [cutoff <Å>]` | List residues in contact with the given atoms (closest atom pair per residue pair) | — |
 | `align` | `align <model> [to] <reference>` | Superpose a model onto a reference model by CA atoms (Kabsch) and report the RMSD | ○ |
+| `chat` | `chat login [key] | chat code <code> | chat logout | chat status | chat cancel` | Chat tab account: log in (Claude subscription / GitHub Copilot / API key), log out, or show the status | — |
 | `plugin` | `plugin list | plugin rescan | plugin load <dir> | plugin unload <name> | plugin reload <name> | plugin approve <name> | plugin deny <name>` | List, load, unload, reload, approve or deny WASM plugins | — |
 | `quit` | `quit` | Exit zigmol | — |
 
@@ -415,6 +416,24 @@ align #2 #1
 align #2 to #1
 ```
 
+### chat
+
+`chat login [key] | chat code <code> | chat logout | chat status | chat cancel`
+
+Chat tab account: log in (Claude subscription / GitHub Copilot / API key), log out, or show the status
+
+| 引数 | 種類 | 説明 |
+| --- | --- | --- |
+| `what` | choice: `login` / `code` / `logout` / `status` / `cancel` | login starts the provider's login (an API key may follow for anthropic/openai); code pastes the browser's code into a Claude login; cancel stops a login in progress |
+
+例:
+
+```
+chat status
+chat login
+chat logout
+```
+
 ### plugin
 
 `plugin list | plugin rescan | plugin load <dir> | plugin unload <name> | plugin reload <name> | plugin approve <name> | plugin deny <name>`
@@ -498,7 +517,8 @@ Exit zigmol
 | `render.outline` | bool | `true` | Silhouette outlines |
 | `render.quality` | `low` / `medium` / `high` | `high` | Rendering quality preset |
 | `mouse.zoom_invert` | bool | `false` | Invert the wheel zoom direction |
-| `agent.provider` | `anthropic` / `openai` / `claude-code` | `anthropic` | Chat route: Anthropic Messages API, an OpenAI-compatible endpoint, or the Claude Code CLI (Claude subscription login) |
+| `agent.provider` | `anthropic` / `openai` / `claude-code` / `copilot` | `anthropic` | Chat route: Anthropic Messages API, an OpenAI-compatible endpoint, the Claude Code CLI (Claude subscription login), or GitHub Copilot (GitHub login) |
+| `agent.copilot_model` | string | `gpt-4.1` | Model requested from GitHub Copilot |
 | `agent.claude_command` | string | `claude` | Claude Code CLI used by the claude-code provider |
 | `agent.claude_model` | string | `` | Model passed to Claude Code (empty = its default) |
 | `agent.model` | string | `claude-sonnet-5-5` | Model id sent to the API |

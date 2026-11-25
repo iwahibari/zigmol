@@ -917,39 +917,65 @@ fn drawChatLogin(ctx: *Context) void {
     const pad = 12 * s;
     c.igSetCursorScreenPos(w.v2(x0 + pad, y0 + 10 * s));
     w.pushFont(ctx.font_ui, theme.font_small);
-    w.textColored(theme.text_muted, "Log in with an API key");
+    w.textColored(theme.text_muted, "Log in");
     w.popFont();
     // provider chips + hint
     c.igSetCursorScreenPos(w.v2(x0 + pad, y0 + 30 * s));
     const provider = ctx.settings.getKey("agent.provider").?.choice;
     var cb: [128]u8 = undefined;
-    const providers = [_]struct { key: []const u8, label: []const u8 }{ .{ .key = "claude-code", .label = "Claude subscription" }, .{ .key = "anthropic", .label = "Anthropic API key" }, .{ .key = "openai", .label = "OpenAI API key" } };
+    const providers = [_]struct { key: []const u8, label: []const u8 }{ .{ .key = "claude-code", .label = "Claude subscription" }, .{ .key = "copilot", .label = "GitHub Copilot" }, .{ .key = "anthropic", .label = "Anthropic API key" }, .{ .key = "openai", .label = "OpenAI API key" } };
     for (providers, 0..) |p, i| {
         if (i > 0) c.igSameLine(0, 4 * s);
         if (w.chip(w.fmtZ(&cb, "##login-prov-{d}", .{i}), p.label, std.mem.eql(u8, provider, p.key), s)) {
             _ = ctx.engine.run(.gui, w.fmtZ(&cb, "setting agent.provider {s}", .{p.key}));
         }
     }
-    if (chat.usesClaudeCode()) {
-        // OAuth login is done by the Claude Code CLI itself (browser); zigmol only checks the status
+    if (chat.usesClaudeCode() or chat.usesCopilot()) {
+        // OAuth logins: Claude Code's own login on a hidden pty / GitHub's device flow; zigmol never sees a secret
+        const copilot = chat.usesCopilot();
         c.igSetCursorScreenPos(w.v2(x0 + pad, y0 + 62 * s));
-        if (w.outlineButton("##login-claude", "log in with Claude", s)) {
-            var lb: [256]u8 = undefined;
-            const line = chat.claudeLoginCommand(&lb);
-            // static copy for the app (the buffer above dies with this frame)
-            const S = struct {
-                var line_buf: [256]u8 = undefined;
-            };
-            @memcpy(S.line_buf[0..line.len], line);
-            ctx.terminal_input = S.line_buf[0..line.len];
-            chat.login_message = "Finish the login in the terminal tab (a browser window opens), then press Check";
+        if (chat.loginInProgress()) {
+            if (w.outlineButton("##login-cancel", "cancel", s)) chat.cancelLogin();
+            c.igSameLine(0, 8 * s);
+            if (copilot and chat.deviceCode().len > 0) {
+                w.pushFont(ctx.font_mono, theme.font_ui);
+                w.textColored(theme.white, "Code:");
+                c.igSameLine(0, 6 * s);
+                w.textColored(theme.accent, chat.deviceCode());
+                w.popFont();
+                c.igSameLine(0, 10 * s);
+                if (w.outlineButton("##login-copy", "copy", s)) c.igSetClipboardText(w.fmtZ(&cb, "{s}", .{chat.deviceCode()}));
+                c.igSameLine(0, 6 * s);
+                if (w.outlineButton("##login-open", "open GitHub", s)) _ = @import("../agent/chat.zig").openBrowser(ctx.gpa, ctx.engine.io, chat.env, chat.deviceUri());
+            } else if (!copilot and chat.claudeLoginWantsCode()) {
+                w.pushFont(ctx.font_mono, theme.font_mono);
+                c.igSetNextItemWidth(260 * s);
+                c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBg, theme.vec4(theme.panel_bg, 1));
+                const enter = c.igInputTextWithHint("##login-code", "paste the code from the browser", &st.chat_key_buf, st.chat_key_buf.len, c.ImGuiInputTextFlags_EnterReturnsTrue, null, null);
+                c.igPopStyleColor(1);
+                w.popFont();
+                c.igSameLine(0, 6 * s);
+                if (w.outlineButton("##login-code-go", "send", s) or enter) {
+                    chat.submitClaudeCode(std.mem.sliceTo(&st.chat_key_buf, 0));
+                    @memset(&st.chat_key_buf, 0);
+                }
+            } else if (!copilot and chat.claudeLoginUrl().len > 0) {
+                if (w.outlineButton("##login-open", "open browser again", s)) _ = @import("../agent/chat.zig").openBrowser(ctx.gpa, ctx.engine.io, chat.env, chat.claudeLoginUrl());
+            }
+        } else {
+            if (w.outlineButton("##login-go", if (copilot) "log in with GitHub" else "log in with Claude", s)) {
+                if (copilot) chat.startCopilotLogin() else chat.startClaudeLogin();
+            }
+            if (!copilot) {
+                c.igSameLine(0, 8 * s);
+                if (w.outlineButton("##login-check", "check", s)) chat.recheckClaude();
+            }
         }
-        c.igSameLine(0, 8 * s);
-        if (w.outlineButton("##login-check", "check", s)) chat.recheckClaude();
         c.igSetCursorScreenPos(w.v2(x0 + pad, y0 + 94 * s));
         w.pushFont(ctx.font_ui, theme.font_small);
         c.igPushTextWrapPos(x1 - pad);
-        if (chat.login_message.len > 0) w.textColored(if (chat.key_state == .ok) theme.cmd_green else theme.text_dim, chat.login_message) else w.textColored(theme.text_dim, "Uses the Claude Code CLI with your claude.ai subscription; zigmol never sees the token.");
+        const msg: []const u8 = if (copilot and chat.loginInProgress()) chat.device_message else chat.login_message;
+        if (msg.len > 0) w.textColored(if (chat.key_state == .ok) theme.cmd_green else theme.text_dim, msg) else w.textColored(theme.text_dim, if (copilot) "GitHub's device login: a code is shown here and entered on github.com; needs a Copilot subscription on the account." else "Uses the Claude Code CLI with your claude.ai subscription; the browser opens for the login.");
         c.igPopTextWrapPos();
         w.popFont();
         c.igSetCursorScreenPos(w.v2(x0, y0 + box_h));
@@ -997,7 +1023,7 @@ fn drawChatTab(ctx: *Context) void {
     const chat = ctx.chat;
     // header: provider/model, key state, actions
     w.pushFont(ctx.font_ui, theme.font_small);
-    const key_text: []const u8 = if (chat.usesClaudeCode()) switch (chat.key_state) {
+    const key_text: []const u8 = if (chat.usesClaudeCode() or chat.usesCopilot()) switch (chat.key_state) {
         .ok => "logged in",
         .missing => "not logged in",
         .unknown => "checking login…",

@@ -45,7 +45,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - chat の API キーは chat タブの Log in から入力し、記憶する場合は設定ディレクトリの credentials.json（0600）に書く。
   setting.json とログには決して書かない。
 - サブスクリプション経路（agent.provider = claude-code、src/agent/claude_code.zig）: ログインは Claude Code CLI の
-  `claude auth login` を terminal タブで実行する（OAuth は CLI 任せ）。ターンは `claude -p --output-format stream-json`
+  `claude auth login` を隠し pty で動かし、出力の URL をブラウザで開く（OAuth は CLI 任せ、コード入力は chat タブの欄）。
+  GitHub Copilot（agent.provider = copilot、src/agent/copilot.zig）は GitHub のデバイスフロー（client_id は GitHub が
+  エディタ連携向けに公開しているもの）→ copilot_internal/v2/token でトークン交換 → OpenAI 互換 chat/completions。
+  テストでは ZIGMOL_GITHUB_URL / ZIGMOL_GITHUB_API_URL を tests/agent/fake_llm.py に向け、ZIGMOL_NO_BROWSER=1 を付ける。ターンは `claude -p --output-format stream-json`
   を起動し、--mcp-config で `zigmol mcp` だけをツールとして渡す。テストは tests/agent/fake_claude.py
   （`setting agent.claude_command <path>`）で CLI なしに通せる。
 
