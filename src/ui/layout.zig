@@ -973,7 +973,7 @@ fn drawChatLogin(ctx: *Context) void {
         }
         c.igSetCursorScreenPos(w.v2(x0 + pad, y0 + 94 * s));
         w.pushFont(ctx.font_ui, theme.font_small);
-        c.igPushTextWrapPos(x1 - pad);
+        c.igPushTextWrapPos(x1 - pad - c.igGetWindowPos().x);
         const msg: []const u8 = if (copilot and chat.loginInProgress()) chat.device_message else chat.login_message;
         if (msg.len > 0) w.textColored(if (chat.key_state == .ok) theme.cmd_green else theme.text_dim, msg) else w.textColored(theme.text_dim, if (copilot) "GitHub's device login: a code is shown here and entered on github.com; needs a Copilot subscription on the account." else "Uses the Claude Code CLI with your claude.ai subscription; the browser opens for the login.");
         c.igPopTextWrapPos();
@@ -1002,7 +1002,7 @@ fn drawChatLogin(ctx: *Context) void {
     if (w.chip("##login-remember", "remember on this computer", st.chat_remember, s)) st.chat_remember = !st.chat_remember;
     c.igSameLine(0, 10 * s);
     w.pushFont(ctx.font_ui, theme.font_small);
-    c.igPushTextWrapPos(x1 - pad);
+    c.igPushTextWrapPos(x1 - pad - c.igGetWindowPos().x);
     if (chat.login_message.len > 0) w.textColored(if (chat.key_state == .ok) theme.cmd_green else theme.err_red, chat.login_message) else w.textColored(theme.text_dim, if (st.chat_remember) "Stored only in zigmol's credentials file, never in setting.json or the log." else "Kept in memory until zigmol exits.");
     c.igPopTextWrapPos();
     w.popFont();
