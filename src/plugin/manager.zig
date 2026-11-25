@@ -161,6 +161,8 @@ pub const Manager = struct {
     scene: *Scene,
     settings: *Settings,
     plugins: std.ArrayList(*Plugin) = .empty,
+    /// Unloaded plugins whose worker threads have not exited yet.
+    graveyard: std.ArrayList(*Plugin) = .empty,
     /// Set when any plugin geometry changed (the renderer re-uploads).
     geometry_dirty: bool = false,
     /// Set when the plugin tab should redraw.
@@ -180,8 +182,10 @@ pub const Manager = struct {
     }
 
     pub fn deinit(self: *Manager) void {
-        for (self.plugins.items) |p| self.destroy(p);
+        for (self.plugins.items) |p| self.retire(p);
         self.plugins.deinit(self.gpa);
+        for (self.graveyard.items) |p| self.release(p);
+        self.graveyard.deinit(self.gpa);
         if (self.home_dir) |d| self.gpa.free(d);
     }
 
@@ -194,6 +198,7 @@ pub const Manager = struct {
 
     /// True when no plugin is loading or running code (host-side queues may still need a drain).
     pub fn idle(self: *Manager) bool {
+        self.poll();
         for (self.plugins.items) |p| {
             if (p.getStatus() == .loading) return false;
             if (p.busy.load(.acquire)) return false;
@@ -298,7 +303,7 @@ pub const Manager = struct {
         if (man.has(.file) or man.has(.network)) log.warn("plugins: {s}: file/network access is not available in API v1", .{man.name});
         // replace a plugin of the same name
         for (self.plugins.items, 0..) |p, i| if (std.mem.eql(u8, p.name(), man.name)) {
-            self.destroy(p);
+            self.retire(p);
             _ = self.plugins.orderedRemove(i);
             break;
         };
@@ -363,11 +368,32 @@ pub const Manager = struct {
         self.changed = true;
     }
 
-    fn destroy(self: *Manager, p: *Plugin) void {
+    /// Take the plugin out of service at once: its commands, panel and geometry go away now;
+    /// the worker is told to stop and the memory is released by `poll` once the thread has exited
+    /// (a runaway plugin may spin until its instruction budget trips, which must not block the UI).
+    fn retire(self: *Manager, p: *Plugin) void {
+        if (p.inst.load(.acquire)) |inst| inst.terminate();
+        if (p.thread != null) p.push(.stop);
+        p.setStatus(.unloaded);
+        for (p.commands.items) |cr| {
+            self.engine.removeDynamic(cr);
+            self.gpa.free(cr.name);
+            self.gpa.free(cr.desc);
+            self.gpa.destroy(cr);
+        }
+        p.commands.clearRetainingCapacity();
+        for (p.panel.items) |*w| w.deinit(self.gpa);
+        p.panel.clearRetainingCapacity();
+        for (p.geometry.items) |g| self.gpa.free(g.data);
+        p.geometry.clearRetainingCapacity();
+        self.geometry_dirty = true;
+        self.changed = true;
+        self.graveyard.append(self.gpa, p) catch self.release(p);
+    }
+
+    /// Free a retired plugin whose worker has exited (or never started).
+    fn release(self: *Manager, p: *Plugin) void {
         if (p.thread) |t| {
-            // interrupt running plugin code, then serve its pending host calls until the worker exits
-            if (p.inst.load(.acquire)) |inst| inst.terminate();
-            p.push(.stop);
             while (!p.finished.load(.acquire)) {
                 _ = self.bridge.drainJobs();
                 std.Thread.yield() catch {};
@@ -375,7 +401,6 @@ pub const Manager = struct {
             t.join();
         }
         for (p.commands.items) |cr| {
-            self.engine.removeDynamic(cr);
             self.gpa.free(cr.name);
             self.gpa.free(cr.desc);
             self.gpa.destroy(cr);
@@ -391,14 +416,24 @@ pub const Manager = struct {
         self.gpa.free(p.wasm);
         self.gpa.free(p.dir);
         self.gpa.destroy(p);
-        self.geometry_dirty = true;
-        self.changed = true;
+    }
+
+    /// Main thread, once per frame: free retired plugins whose threads have finished.
+    pub fn poll(self: *Manager) void {
+        var i: usize = 0;
+        while (i < self.graveyard.items.len) {
+            const p = self.graveyard.items[i];
+            if (p.thread == null or p.finished.load(.acquire)) {
+                self.release(p);
+                _ = self.graveyard.swapRemove(i);
+            } else i += 1;
+        }
     }
 
     pub fn unload(self: *Manager, p: *Plugin) void {
         for (self.plugins.items, 0..) |q, i| if (q == p) {
             log.info("plugins: {s} unloaded", .{p.name()});
-            self.destroy(p);
+            self.retire(p);
             _ = self.plugins.orderedRemove(i);
             return;
         };

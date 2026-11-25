@@ -523,6 +523,7 @@ pub const App = struct {
         if (e.needs_redraw or e.models_changed or e.settings_changed or self.scene.dirty.colors or self.scene.dirty.geometry or self.scene.dirty.models) {
             self.pending_frames = @max(self.pending_frames, 2);
         }
+        self.plugins.poll();
         if (self.plugins.changed or self.plugins.geometry_dirty) {
             self.plugins.changed = false;
             self.pending_frames = @max(self.pending_frames, 2);
