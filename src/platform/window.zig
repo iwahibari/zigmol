@@ -32,6 +32,8 @@ pub const Options = struct {
     /// Wayland: let GLFW load libdecor for window decorations. libdecor pulls in
     /// GTK (~20 MB RSS, ~100 ms); the mock draws its own title bar, so this can be off.
     libdecor: bool = true,
+    /// OS title bar. Off by default: the mock's menu bar is the title bar (docs/mock).
+    decorated: bool = false,
 };
 
 pub const Window = struct {
@@ -53,6 +55,7 @@ pub const Window = struct {
 
         c.glfwWindowHint(c.GLFW_CLIENT_API, c.GLFW_NO_API);
         c.glfwWindowHint(c.GLFW_SCALE_TO_MONITOR, c.GLFW_TRUE);
+        c.glfwWindowHint(c.GLFW_DECORATED, if (opts.decorated) c.GLFW_TRUE else c.GLFW_FALSE);
         const handle = c.glfwCreateWindow(
             @intCast(opts.width),
             @intCast(opts.height),
@@ -62,6 +65,56 @@ pub const Window = struct {
         ) orelse return error.WindowCreate;
         log.info("window: GLFW {s}, platform {s}", .{ c.glfwGetVersionString(), platformName() });
         return .{ .handle = handle };
+    }
+
+    // ---- window controls for the undecorated (mock-style) window
+
+    pub fn setDecorated(self: *Window, on: bool) void {
+        c.glfwSetWindowAttrib(self.handle, c.GLFW_DECORATED, if (on) c.GLFW_TRUE else c.GLFW_FALSE);
+    }
+
+    pub fn isDecorated(self: *const Window) bool {
+        return c.glfwGetWindowAttrib(self.handle, c.GLFW_DECORATED) == c.GLFW_TRUE;
+    }
+
+    pub fn iconify(self: *Window) void {
+        c.glfwIconifyWindow(self.handle);
+    }
+
+    pub fn isMaximized(self: *const Window) bool {
+        return c.glfwGetWindowAttrib(self.handle, c.GLFW_MAXIMIZED) == c.GLFW_TRUE;
+    }
+
+    pub fn toggleMaximize(self: *Window) void {
+        if (self.isMaximized()) c.glfwRestoreWindow(self.handle) else c.glfwMaximizeWindow(self.handle);
+    }
+
+    /// Window position and size in screen coordinates (not framebuffer pixels).
+    pub fn pos(self: *const Window) [2]i32 {
+        var x: c_int = 0;
+        var y: c_int = 0;
+        c.glfwGetWindowPos(self.handle, &x, &y);
+        return .{ x, y };
+    }
+
+    pub fn setPos(self: *Window, x: i32, y: i32) void {
+        c.glfwSetWindowPos(self.handle, x, y);
+    }
+
+    pub fn size(self: *const Window) [2]i32 {
+        var w: c_int = 0;
+        var h: c_int = 0;
+        c.glfwGetWindowSize(self.handle, &w, &h);
+        return .{ w, h };
+    }
+
+    pub fn setSize(self: *Window, w: i32, h: i32) void {
+        c.glfwSetWindowSize(self.handle, @max(w, 320), @max(h, 240));
+    }
+
+    /// Wayland lets no client move its own window (compositor shortcuts such as Super+drag do).
+    pub fn canMove() bool {
+        return c.glfwGetPlatform() != c.GLFW_PLATFORM_WAYLAND;
     }
 
     pub fn deinit(self: *Window) void {

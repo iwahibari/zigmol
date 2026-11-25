@@ -41,6 +41,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - ImGui で SetCursorScreenPos を使って領域を広げた後は必ず Dummy() などのアイテムを置く（デバッグビルドで assert）。
 - ボタン類（w.button / chip / menuItem / outlineButton / tab）のラベルは widgets.zig が先頭を大文字にして描く。
   ラベルは小文字で書いてよい（"OpenAI" のように固有の大文字はそのまま）。
+- ウィンドウは既定で OS 装飾なし（GLFW_DECORATED false、setting window.decorations）。メニューバー右端の窓ボタン・
+  ドラッグ移動・縁のリサイズは layout.zig が Context に出力し、app.applyWindowControls が GLFW に適用する。
 - ファイル選択は src/ui/file_dialog.zig（自前の ImGui ブラウザ）。--ui open で表示できる。
 - chat の API キーは chat タブの Log in から入力し、記憶する場合は設定ディレクトリの credentials.json（0600）に書く。
   setting.json とログには決して書かない。

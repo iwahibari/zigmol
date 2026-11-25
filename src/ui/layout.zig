@@ -59,6 +59,10 @@ pub const State = struct {
     terminal_focus: bool = false,
     /// Mouse selection in progress in the terminal (history row/col of the anchor).
     terminal_drag: bool = false,
+    /// Edge-resize drag in progress (edge bits), for the undecorated window.
+    resize_edges: u4 = 0,
+    /// Menu-bar drag in progress (moves the window).
+    title_drag: bool = false,
 };
 
 /// Per-frame inputs from the app.
@@ -84,6 +88,15 @@ pub const Context = struct {
     restart_terminal: bool = false,
     /// Output: a command line to type into the terminal tab (static text).
     terminal_input: ?[]const u8 = null,
+    /// Input: the OS title bar is shown (then the menu bar draws no window controls).
+    decorated: bool = false,
+    maximized: bool = false,
+    /// Output: window control pressed in the menu bar.
+    window_cmd: enum { none, iconify, maximize, close } = .none,
+    /// Output: drag of the menu bar's empty area this frame (framebuffer px), to move the window.
+    window_drag: ?w.Vec2 = null,
+    /// Output: edge resize: which edges (bit 0 left, 1 right, 2 top, 3 bottom) and the mouse delta.
+    window_resize: ?struct { edges: u4, delta: w.Vec2 } = null,
     /// Connected `zigmol mcp` clients (null = not listening).
     mcp_connections: ?u32 = null,
     /// Output: 3D view rectangle (logical pixels) and the mouse interaction that happened in it.
@@ -146,6 +159,8 @@ pub fn draw(ctx: *Context) void {
     drawPanel(ctx, w.v2(panel_x, main_y0), w.v2(W, main_y1));
     drawFooter(ctx, w.v2(0, main_y1), w.v2(W, H));
     c.igEnd();
+
+    handleEdgeResize(ctx, W, H);
 
     // floating windows on top of the root
     st.settings_win.draw(ctx.engine, ctx.settings, &st.picker, ctx.font_ui, ctx.font_mono, s);
@@ -229,7 +244,11 @@ fn drawMenuBar(ctx: *Context, W: f32, h: f32) void {
             }
         }
         x = c.igGetItemRectMax().x + 2 * s;
-        if (menu.items.len == 0) continue;
+        if (menu.items.len == 0) {
+            if (i + 1 == menus.len) drawWindowControls(ctx, x, W, h);
+            continue;
+        }
+        if (i + 1 == menus.len) drawWindowControls(ctx, x, W, h);
         c.igSetNextWindowPos(w.v2(item_pos.x, h), c.ImGuiCond_Always, w.v2(0, 0));
         c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(6 * s, 6 * s));
         c.igPushStyleColor_Vec4(c.ImGuiCol_PopupBg, theme.vec4(theme.panel_bg, 1));
@@ -251,6 +270,83 @@ fn drawMenuBar(ctx: *Context, W: f32, h: f32) void {
         }
         c.igPopStyleColor(2);
         c.igPopStyleVar(1);
+    }
+}
+
+/// Right end of the menu bar when the OS title bar is off: the empty area drags the
+/// window (double-click maximizes), then minimize / maximize / close.
+fn drawWindowControls(ctx: *Context, x_after_menus: f32, W: f32, h: f32) void {
+    const s = ctx.scale;
+    const st = ctx.state;
+    if (ctx.decorated) return;
+    const btn_w = 34 * s;
+    var x = W - 3 * btn_w - 6 * s;
+    // drag area between the menus and the buttons
+    const drag_w = @max(0, x - x_after_menus - 8 * s);
+    if (drag_w > 0) {
+        c.igSetCursorScreenPos(w.v2(x_after_menus + 4 * s, 0));
+        _ = c.igInvisibleButton("##titlebar-drag", w.v2(drag_w, h), 0);
+        if (c.igIsItemHovered(0) and c.igIsMouseDoubleClicked_Nil(0)) {
+            ctx.window_cmd = .maximize;
+            st.title_drag = false;
+        } else if (c.igIsItemActive()) {
+            if (c.igIsMouseDragging(0, 0)) {
+                const d = io_shim.mouseDelta();
+                if (d.x != 0 or d.y != 0) ctx.window_drag = d;
+                st.title_drag = true;
+            }
+        }
+    }
+    const labels = [_][]const u8{ "\xe2\x80\x93", "\xe2\x96\xa1", "X" }; // – □ X (the UI font has no ✕)
+    const cmds = [_]@TypeOf(ctx.window_cmd){ .iconify, .maximize, .close };
+    for (labels, 0..) |label, i| {
+        c.igSetCursorScreenPos(w.v2(x, 0));
+        var id_buf: [24]u8 = undefined;
+        const style: w.ButtonStyle = .{
+            .bg = null,
+            .bg_hover = if (i == 2) theme.err_red else theme.btn_hover_bg,
+            .bg_active = theme.chip_on_bg,
+            .text = theme.text_muted,
+            .text_hover = if (i == 2) theme.white else theme.text,
+            .height = h / s,
+            .min_width = btn_w / s,
+            .pad_x = 0,
+            .rounding = 0,
+        };
+        if (w.button(w.fmtZ(&id_buf, "##wc-{d}", .{i}), label, style, s)) ctx.window_cmd = cmds[i];
+        x += btn_w;
+    }
+}
+
+/// Edge resize for the undecorated window: a 6 px band along the window border.
+fn handleEdgeResize(ctx: *Context, W: f32, H: f32) void {
+    const s = ctx.scale;
+    const st = ctx.state;
+    if (ctx.decorated or ctx.maximized) return;
+    const band = 6 * s;
+    const mp = io_shim.mousePos();
+    var edges: u4 = 0;
+    if (st.resize_edges != 0) {
+        edges = st.resize_edges;
+    } else if (!c.igIsAnyItemHovered() and !c.igIsAnyItemActive() and mp.x >= 0 and mp.y >= 0 and mp.x <= W and mp.y <= H) {
+        if (mp.x < band) edges |= 1;
+        if (mp.x > W - band) edges |= 2;
+        if (mp.y < band) edges |= 4;
+        if (mp.y > H - band) edges |= 8;
+    }
+    if (edges == 0) return;
+    const horiz = edges & 3 != 0;
+    const vert = edges & 12 != 0;
+    const diag_nwse = (edges == 1 | 4) or (edges == 2 | 8);
+    c.igSetMouseCursor(if (horiz and vert) (if (diag_nwse) c.ImGuiMouseCursor_ResizeNWSE else c.ImGuiMouseCursor_ResizeNESW) else if (horiz) c.ImGuiMouseCursor_ResizeEW else c.ImGuiMouseCursor_ResizeNS);
+    if (st.resize_edges == 0 and c.igIsMouseClicked_Bool(0, false)) st.resize_edges = edges;
+    if (st.resize_edges != 0) {
+        if (!c.igIsMouseDown_Nil(0)) {
+            st.resize_edges = 0;
+            return;
+        }
+        const d = io_shim.mouseDelta();
+        if (d.x != 0 or d.y != 0) ctx.window_resize = .{ .edges = st.resize_edges, .delta = d };
     }
 }
 
@@ -982,10 +1078,6 @@ fn drawChatLogin(ctx: *Context) void {
         c.igDummy(w.v2(0, 8 * s));
         return;
     }
-    c.igSameLine(0, 12 * s);
-    w.pushFont(ctx.font_ui, theme.font_small);
-    w.textColored(theme.text_dim, if (std.mem.eql(u8, provider, "openai")) "or the OPENAI_API_KEY variable" else "or the ANTHROPIC_API_KEY variable");
-    w.popFont();
     // key field + button
     const btn_w = w.textSize("Log in").x + 20 * s;
     c.igSetCursorScreenPos(w.v2(x0 + pad, y0 + 62 * s));
@@ -1003,7 +1095,7 @@ fn drawChatLogin(ctx: *Context) void {
     c.igSameLine(0, 10 * s);
     w.pushFont(ctx.font_ui, theme.font_small);
     c.igPushTextWrapPos(x1 - pad - c.igGetWindowPos().x);
-    if (chat.login_message.len > 0) w.textColored(if (chat.key_state == .ok) theme.cmd_green else theme.err_red, chat.login_message) else w.textColored(theme.text_dim, if (st.chat_remember) "Stored only in zigmol's credentials file, never in setting.json or the log." else "Kept in memory until zigmol exits.");
+    if (chat.login_message.len > 0) w.textColored(if (chat.key_state == .ok) theme.cmd_green else theme.err_red, chat.login_message) else w.textColored(theme.text_dim, if (st.chat_remember) "Stored only in zigmol's credentials file, never in setting.json or the log. The ANTHROPIC_API_KEY / OPENAI_API_KEY variables also work." else "Kept in memory until zigmol exits. The ANTHROPIC_API_KEY / OPENAI_API_KEY variables also work.");
     c.igPopTextWrapPos();
     w.popFont();
     c.igSetCursorScreenPos(w.v2(x0, y0 + box_h));

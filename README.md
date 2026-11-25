@@ -100,6 +100,12 @@ zig build plugins                      # サンプルを zig-out/plugins/ にビ
 zigmol 1crn --plugin-dir zig-out/plugins --cmd "contactmap 8"
 ```
 
+## ウィンドウ
+
+OS のタイトルバーは出さず、モックどおりメニューバーがタイトルバーを兼ねる（右端に最小化・最大化・閉じる、空き部分の
+ドラッグで移動、ダブルクリックで最大化、窓の縁 6 px のドラッグでサイズ変更）。`setting window.decorations true` で OS の
+タイトルバーに戻せる。Wayland ではクライアントが自分の窓を動かせないので、移動は Super+ドラッグなどコンポジタ側の操作で行う。
+
 ## ファイルダイアログ
 
 File > Open… と Save > Image… / Session… は zigmol 内蔵のファイルダイアログを開く（外部ライブラリなし）。

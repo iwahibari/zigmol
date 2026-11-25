@@ -179,7 +179,7 @@ pub const App = struct {
         if (opts.headless) {
             self.gpu = try Gpu.initHeadless();
         } else {
-            self.window = try Window.init(.{ .width = opts.width, .height = opts.height, .platform = opts.platform, .libdecor = opts.libdecor });
+            self.window = try Window.init(.{ .width = opts.width, .height = opts.height, .platform = opts.platform, .libdecor = opts.libdecor, .decorated = self.settings.getBool("window.decorations") });
             self.gpu = try Gpu.init(&self.window, .{ .vsync = opts.vsync and !opts.bench });
         }
         errdefer self.gpu.deinit();
@@ -297,6 +297,7 @@ pub const App = struct {
             const bg = st.getColor("render.background");
             if (startup or !std.mem.eql(u8, &bg, &self.scene.view.bg)) self.scene.view.bg = bg;
             self.scene.view.ambient_occlusion = st.getBool("render.ambient_occlusion");
+            if (!self.headless and !startup and self.window.isDecorated() != st.getBool("window.decorations")) self.window.setDecorated(st.getBool("window.decorations"));
             self.scene.view.outline = st.getBool("render.outline");
             self.scene.view.quality = std.meta.stringToEnum(scene_mod.Quality, st.getKey("render.quality").?.choice) orelse .high;
             self.settings_generation = st.generation;
@@ -544,6 +545,49 @@ pub const App = struct {
         if (d.measures or (self.scene.measures.items.len > 0 and self.labels_scale != self.currentScale())) {
             d.measures = false;
             try self.syncMeasures();
+        }
+    }
+
+    /// Window controls of the undecorated window (menu bar buttons, title drag, edge resize).
+    fn applyWindowControls(self: *App, ctx: *const layout.Context) void {
+        switch (ctx.window_cmd) {
+            .none => {},
+            .iconify => self.window.iconify(),
+            .maximize => self.window.toggleMaximize(),
+            .close => self.window.requestClose(),
+        }
+        // mouse deltas are framebuffer pixels; window geometry is in screen coordinates
+        const fb = self.window.framebufferSize();
+        const ws = self.window.size();
+        const kx: f32 = if (fb[0] > 0) @as(f32, @floatFromInt(ws[0])) / @as(f32, @floatFromInt(fb[0])) else 1;
+        const ky: f32 = if (fb[1] > 0) @as(f32, @floatFromInt(ws[1])) / @as(f32, @floatFromInt(fb[1])) else 1;
+        if (ctx.window_drag) |d| if (Window.canMove() and !self.window.isMaximized()) {
+            const p = self.window.pos();
+            self.window.setPos(p[0] + @as(i32, @intFromFloat(d.x * kx)), p[1] + @as(i32, @intFromFloat(d.y * ky)));
+        };
+        if (ctx.window_resize) |r| {
+            const p = self.window.pos();
+            const dx: i32 = @intFromFloat(r.delta.x * kx);
+            const dy: i32 = @intFromFloat(r.delta.y * ky);
+            var nw = ws[0];
+            var nh = ws[1];
+            var nx = p[0];
+            var ny = p[1];
+            if (r.edges & 2 != 0) nw += dx;
+            if (r.edges & 8 != 0) nh += dy;
+            if (r.edges & 1 != 0 and Window.canMove()) {
+                nw -= dx;
+                nx += dx;
+            }
+            if (r.edges & 4 != 0 and Window.canMove()) {
+                nh -= dy;
+                ny += dy;
+            }
+            if (nw != ws[0] or nh != ws[1]) {
+                self.window.setSize(nw, nh);
+                if (nx != p[0] or ny != p[1]) self.window.setPos(nx, ny);
+            }
+            self.pending_frames = @max(self.pending_frames, 2);
         }
     }
 
@@ -847,9 +891,12 @@ pub const App = struct {
             .chat = &self.chat,
             .plugins = &self.plugins,
             .terminal = self.terminal,
+            .decorated = self.window.isDecorated(),
+            .maximized = self.window.isMaximized(),
             .mcp_connections = if (self.ipc_server) |srv| srv.connections.load(.monotonic) else null,
         };
         layout.draw(&ctx);
+        self.applyWindowControls(&ctx);
         if (ctx.restart_terminal) self.restartTerminal();
         if (ctx.terminal_input) |line| {
             // "Log in with Claude": run the CLI's login in the terminal tab
