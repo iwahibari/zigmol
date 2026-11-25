@@ -7,7 +7,7 @@ struct Uniforms {
     proj: mat4x4<f32>,
     viewport: vec4<f32>,   // x, y, w, h in pixels
     light_dir: vec4<f32>,  // view-space direction toward the light; w = ambient
-    params: vec4<f32>,     // x = stick radius, y = line width (px), z = fog start, w = fog end
+    params: vec4<f32>,     // x = stick radius, y = line width (px), z = specular strength
     camera: vec4<f32>,     // x = near, y = far, z = 1 for orthographic
 };
 
@@ -41,7 +41,7 @@ fn shade(albedo: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let ambient = u.light_dir.w;
     let diffuse = max(dot(n, l), 0.0);
     let h = normalize(l + vec3<f32>(0.0, 0.0, 1.0));
-    let spec = pow(max(dot(n, h), 0.0), 40.0) * 0.25;
+    let spec = pow(max(dot(n, h), 0.0), 40.0) * u.params.z;
     return albedo * (ambient + (1.0 - ambient) * diffuse) + vec3<f32>(spec);
 }
 

@@ -129,8 +129,8 @@ pub const all = [_]Command{
         .summary = "Change a view setting for this session (not saved; use `setting` to persist)",
         .usage = "set <key> <value>",
         .args = &.{
-            .{ .name = "key", .kind = .choice, .choices = &.{ "bg", "projection", "outline", "ao", "depthcue", "shadows", "quality" }, .desc = "see the `set` key table" },
-            .{ .name = "value", .kind = .text, .desc = "color, on/off, perspective/orthographic, low/medium/high" },
+            .{ .name = "key", .kind = .choice, .choices = &.{ "bg", "projection", "outline", "ao", "depthcue", "shadows", "quality", "lighting" }, .desc = "see the `set` key table" },
+            .{ .name = "value", .kind = .text, .desc = "color, on/off, perspective/orthographic, low/medium/high, full/soft/flat" },
         },
         .examples = &.{ "set bg white", "set projection orthographic", "set outline on" },
         .run = cmdSet,
@@ -148,7 +148,7 @@ pub const all = [_]Command{
     },
     .{
         .name = "preset",
-        .summary = "Apply a display preset (1 cartoon+chain, 2 ligand site, 3 surface+electrostatic, 4 publication); provisional until M3",
+        .summary = "Apply a display preset: 1 cartoon + chain colors, 2 ligand site, 3 surface (spheres until M6) + electrostatic, 4 publication figure",
         .usage = "preset <1-4>",
         .args = &.{.{ .name = "number", .kind = .choice, .choices = &.{ "1", "2", "3", "4" }, .desc = "preset number" }},
         .examples = &.{"preset 2"},
@@ -262,6 +262,12 @@ fn cmdOpen(ctx: *Context, args: *Args) RunError!Result {
     eng.last_timing = timing;
     eng.clearHistory();
     eng.models_changed = true;
+    // startup.preset (setting.json) is applied to the first model; preset 1 is the default style itself
+    const startup = eng.settings.getKey("startup.preset").?.integer;
+    if (startup > 1 and startup <= presets.len and eng.scene.models.items.len == 1) {
+        applyPreset(ctx, @intCast(startup)) catch |e| if (e == error.OutOfMemory) return e;
+        eng.clearHistory();
+    }
     log.info("open {s}: read {d:.0} ms, parse {d:.0} ms, bonds {d:.0} ms", .{ tok.text, timing.read_ms, timing.parse_ms, timing.bonds_ms });
     return ctx.ok(s.atomCount(), "#{d} {s}: {d} atoms, {d} residues, {d} chains, {d} bonds, {d} frame(s)", .{
         index + 1, s.name, s.atomCount(), s.residues.len, s.chains.len, s.bonds.len, s.frames.len,
@@ -541,11 +547,19 @@ fn cmdSet(ctx: *Context, args: *Args) RunError!Result {
         ctx.redraw();
         return ctx.ok(0, "projection {s}", .{val.text});
     }
+    if (std.mem.eql(u8, k, "lighting")) {
+        const l = std.meta.stringToEnum(scene_mod.Lighting, val.text) orelse return ctx.fail(val.pos, "lighting must be full, soft or flat", .{});
+        ctx.beginView();
+        sc.view.lighting = l;
+        ctx.redraw();
+        return ctx.ok(0, "lighting {s}", .{val.text});
+    }
     if (std.mem.eql(u8, k, "quality")) {
         const q = std.meta.stringToEnum(scene_mod.Quality, val.text) orelse return ctx.fail(val.pos, "quality must be low, medium or high", .{});
         ctx.beginView();
         sc.view.quality = q;
-        return ctx.ok(0, "quality {s} (takes effect in M3)", .{val.text});
+        ctx.redraw();
+        return ctx.ok(0, "quality {s}", .{val.text});
     }
     const flags = [_]struct { key: []const u8, field: []const u8 }{
         .{ .key = "outline", .field = "outline" },
@@ -559,7 +573,7 @@ fn cmdSet(ctx: *Context, args: *Args) RunError!Result {
             ctx.beginView();
             @field(sc.view, f.field) = on;
             ctx.redraw();
-            return ctx.ok(0, "{s} {s} (takes effect in M3)", .{ f.key, if (on) "on" else "off" });
+            return ctx.ok(0, "{s} {s}{s}", .{ f.key, if (on) "on" else "off", if (std.mem.eql(u8, f.key, "shadows")) " (shadows are not rendered yet)" else "" });
         }
     }
     var kb: [16][]const u8 = undefined;
@@ -590,15 +604,15 @@ fn cmdSetting(ctx: *Context, args: *Args) RunError!Result {
     return ctx.ok(0, "{s} = {f} (saved to {s})", .{ key.text, st.get(index), if (st.path.len > 0) st.path else "memory" });
 }
 
-const presets = [_][]const []const u8{
-    // 1: cartoon + chain colors (cartoon is drawn as sticks until M3)
-    &.{ "hide all", "show protein|nucleic cartoon", "show ligand|ions sticks", "color bychain", "color byhetero" },
-    // 2: ligand binding site
-    &.{ "hide all", "show ligand sticks", "show (ligand :< 5) & ~solvent sticks", "color bychain", "color byhetero", "view ligand" },
+pub const presets = [_][]const []const u8{
+    // 1: cartoon + chain colors (the default look of a freshly opened model)
+    &.{ "hide all", "show protein|nucleic cartoon", "show ligand|ions sticks", "color bychain", "color byhetero", "set lighting full" },
+    // 2: ligand binding site: thin context cartoon, ligand and residues within 5 Å as sticks
+    &.{ "hide all", "show protein|nucleic cartoon", "show ligand sticks", "show (ligand :< 5) & ~solvent sticks", "color bychain", "color byhetero", "view ligand" },
     // 3: surface + electrostatic (surface is drawn as spheres until M6)
-    &.{ "hide all", "show all spheres", "color electrostatic" },
-    // 4: publication figure
-    &.{ "set bg white", "set outline on", "show protein|nucleic cartoon", "color bychain", "color byhetero" },
+    &.{ "hide all", "show all & ~solvent spheres", "color electrostatic", "set lighting soft" },
+    // 4: publication figure: white background, outlines, flat shading
+    &.{ "set bg white", "set outline on", "set ao on", "set lighting flat", "hide all", "show protein|nucleic cartoon", "show ligand|ions sticks", "color bychain", "color byhetero" },
 };
 
 fn cmdPreset(ctx: *Context, args: *Args) RunError!Result {
@@ -607,7 +621,12 @@ fn cmdPreset(ctx: *Context, args: *Args) RunError!Result {
     if (n < 1 or n > presets.len) return ctx.fail(tok.pos, "preset number must be 1..{d}", .{presets.len});
     try ctx.rejectExtra(args);
     try ctx.requireModels();
-    // Sub-commands run in this context so the whole preset is one undo step.
+    try applyPreset(ctx, n);
+    return ctx.ok(0, "preset {d} applied ({d} steps)", .{ n, presets[n - 1].len });
+}
+
+/// Run a preset's commands in the current context (one undo step).
+fn applyPreset(ctx: *Context, n: usize) RunError!void {
     for (presets[n - 1]) |line| {
         var sub: Args = .{ .line = line, .i = 0 };
         const name = sub.next().?;
@@ -621,7 +640,6 @@ fn cmdPreset(ctx: *Context, args: *Args) RunError!Result {
         };
     }
     ctx.engine.preset = @intCast(n);
-    return ctx.ok(0, "preset {d} applied ({d} steps; cartoon/surface rendering arrive in M3/M6)", .{ n, presets[n - 1].len });
 }
 
 fn cmdUndo(ctx: *Context, args: *Args) RunError!Result {

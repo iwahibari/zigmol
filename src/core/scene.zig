@@ -22,6 +22,7 @@ pub const chain_palette = schemes.chain_palette;
 pub const accent = [3]u8{ 0xf5, 0xc8, 0x4c };
 
 pub const Quality = enum { low, medium, high };
+pub const Lighting = enum { full, soft, flat };
 
 /// Session-only view settings changed by the `set` command (docs/SPEC.md §5:
 /// `set` affects the session, `setting` persists). Projection lives in the camera.
@@ -32,6 +33,7 @@ pub const ViewSettings = struct {
     depth_cue: bool = true,
     shadows: bool = false,
     quality: Quality = .high,
+    lighting: Lighting = .full,
     ao_radius: f32 = 5.0,
     ao_strength: f32 = 1.0,
     outline_width: f32 = 1.0,
@@ -63,7 +65,7 @@ pub const Scene = struct {
     /// camera is fitted when this is the first model (later models keep the view).
     pub fn addModel(self: *Scene, s: *Structure) !usize {
         try self.models.append(self.gpa, s);
-        applyDefaultStyle(s, self.default_repr orelse defaultReprFor(s.atomCount()));
+        applyDefaultStyle(s, self.default_repr);
         self.dirty.models = true;
         if (self.models.items.len == 1) self.fitCamera();
         return self.models.items.len - 1;
@@ -176,16 +178,24 @@ pub const Scene = struct {
     }
 };
 
-/// Default look: element colors with carbons in the chain color; representation per SPEC
-/// (sticks for everything; large structures fall back to lines).
-pub fn applyDefaultStyle(s: *Structure, repr: structure.Repr) void {
+/// Default look (preset 1): chain colors with hetero atoms by element; polymers as
+/// cartoon, ligands and ions as sticks, water hidden. Very large structures
+/// (> 500k atoms) fall back to lines. `override` forces one representation (--repr).
+pub fn applyDefaultStyle(s: *Structure, override: ?structure.Repr) void {
     schemes.apply(s, null, .bychain);
     schemes.apply(s, null, .byhetero);
-    @memset(s.atom_repr, repr);
-}
-
-pub fn defaultReprFor(atom_count: usize) structure.Repr {
-    return if (atom_count > 500_000) .{ .lines = true } else .{ .sticks = true };
+    if (override) |r| {
+        @memset(s.atom_repr, r);
+        return;
+    }
+    if (s.atomCount() > 500_000) {
+        @memset(s.atom_repr, .{ .lines = true });
+        return;
+    }
+    for (s.residues) |r| {
+        const repr: structure.Repr = if (r.is_standard) .{ .cartoon = true } else if (structure.isWater(r.compId())) .{} else .{ .sticks = true };
+        @memset(s.atom_repr[r.atom_start .. r.atom_start + r.atom_count], repr);
+    }
 }
 
 test "default style colors carbons by chain" {
@@ -197,9 +207,11 @@ test "default style colors carbons by chain" {
     try b.addAtom(.{ .name = "CA", .element = 6, .serial = 1, .chain = "A", .res_name = "ALA", .res_seq = 1, .ins_code = 0, .x = 0, .y = 0, .z = 0, .occupancy = 1, .bfactor = 0, .hetero = false });
     try b.addAtom(.{ .name = "N", .element = 7, .serial = 2, .chain = "A", .res_name = "ALA", .res_seq = 1, .ins_code = 0, .x = 1, .y = 0, .z = 0, .occupancy = 1, .bfactor = 0, .hetero = false });
     try b.finish();
-    applyDefaultStyle(&s, .{ .sticks = true });
+    applyDefaultStyle(&s, null);
     try std.testing.expectEqual(chain_palette[0][0], s.atom_color[0][0]);
     try std.testing.expectEqual(@as(u8, 0x30), s.atom_color[1][0]);
+    try std.testing.expect(s.atom_repr[0].cartoon);
+    applyDefaultStyle(&s, .{ .sticks = true });
     try std.testing.expect(s.atom_repr[0].sticks);
 }
 

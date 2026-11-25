@@ -718,7 +718,7 @@ test "show/hide/label/set/view and multiple statements" {
     var o = env.run("show :1-5 spheres; hide :1-5 sticks");
     try std.testing.expect(o.ok);
     try std.testing.expect(s.atom_repr[0].spheres and !s.atom_repr[0].sticks);
-    try std.testing.expect(s.atom_repr[s.atomCount() - 1].sticks);
+    try std.testing.expect(s.atom_repr[s.atomCount() - 1].cartoon);
     try std.testing.expect(env.scene.dirty.geometry);
 
     o = env.run("label :1 atoms");

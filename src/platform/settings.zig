@@ -37,13 +37,13 @@ pub const schema = [_]Entry{
     .{ .key = "appearance.theme", .kind = .{ .choice = .{ .default = "dark", .options = &.{ "dark", "light" } } }, .desc = "UI color theme", .since = "M3" },
     .{ .key = "appearance.ui_scale", .kind = .{ .float = .{ .default = 1.0, .min = 0.8, .max = 1.5, .step = 0.1 } }, .desc = "UI scale multiplier (on top of the monitor's scale)" },
     .{ .key = "render.background", .kind = .{ .color = .{ 0, 0, 0 } }, .desc = "Background color of the 3D view" },
-    .{ .key = "render.ambient_occlusion", .kind = .{ .boolean = true }, .desc = "Screen-space ambient occlusion", .since = "M3" },
-    .{ .key = "render.outline", .kind = .{ .boolean = true }, .desc = "Silhouette outlines", .since = "M3" },
-    .{ .key = "render.quality", .kind = .{ .choice = .{ .default = "high", .options = &.{ "low", "medium", "high" } } }, .desc = "Rendering quality preset", .since = "M3" },
+    .{ .key = "render.ambient_occlusion", .kind = .{ .boolean = true }, .desc = "Screen-space ambient occlusion" },
+    .{ .key = "render.outline", .kind = .{ .boolean = true }, .desc = "Silhouette outlines" },
+    .{ .key = "render.quality", .kind = .{ .choice = .{ .default = "high", .options = &.{ "low", "medium", "high" } } }, .desc = "Rendering quality preset" },
     .{ .key = "mouse.zoom_invert", .kind = .{ .boolean = false }, .desc = "Invert the wheel zoom direction" },
     .{ .key = "agent.provider", .kind = .{ .choice = .{ .default = "anthropic", .options = &.{ "anthropic", "openai" } } }, .desc = "LLM API provider for the chat tab", .since = "M4" },
     .{ .key = "agent.mcp_enabled", .kind = .{ .boolean = true }, .desc = "Accept connections from `zigmol mcp`", .since = "M4" },
-    .{ .key = "startup.preset", .kind = .{ .integer = .{ .default = 1, .min = 1, .max = 4 } }, .desc = "Preset applied when a structure is opened", .since = "M3" },
+    .{ .key = "startup.preset", .kind = .{ .integer = .{ .default = 1, .min = 1, .max = 4 } }, .desc = "Preset applied when a structure is opened" },
     .{ .key = "terminal.shell", .kind = .{ .string = "" }, .desc = "Shell for the terminal tab (empty = OS default)", .since = "M6" },
 };
 

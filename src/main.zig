@@ -194,4 +194,5 @@ test {
     _ = @import("cmd/engine.zig");
     _ = @import("io/png.zig");
     _ = @import("render/cartoon.zig");
+    _ = @import("render/sdf_font.zig");
 }

@@ -13,16 +13,18 @@ pub const Scheme = enum {
     rainbow,
     hydrophobic,
     electrostatic,
+    plddt,
 
     pub fn describe(s: Scheme) []const u8 {
         return switch (s) {
             .bychain => "one color per chain from the chain palette",
             .byelement => "element colors (Jmol)",
             .byhetero => "element colors for non-carbon atoms; carbons keep their color",
-            .bfactor => "blue → white → red by B-factor (pLDDT for AlphaFold models, M3)",
+            .bfactor => "blue → white → red by B-factor (AlphaFold models whose name starts with AF- use plddt)",
             .rainbow => "blue → red along each chain",
             .hydrophobic => "Kyte-Doolittle hydrophobicity: blue (hydrophilic) → white → orange",
             .electrostatic => "residue charge: red (−) → white → blue (+); simple approximation",
+            .plddt => "AlphaFold confidence bands: > 90 blue, 70–90 cyan, 50–70 yellow, < 50 orange",
         };
     }
 };
@@ -63,7 +65,8 @@ pub fn apply(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged, scheme: Sc
                 return elements.info(z).color;
             }
         }.f),
-        .bfactor => applyBfactor(s, mask),
+        .bfactor => if (isAlphaFoldModel(s)) applyPlddt(s, mask) else applyBfactor(s, mask),
+        .plddt => applyPlddt(s, mask),
         .rainbow => applyRainbow(s, mask),
         .hydrophobic => forEach(s, mask, struct {
             fn f(st: *Structure, i: usize) [3]u8 {
@@ -126,6 +129,26 @@ fn applyBfactor(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) void {
         if (!inMask(mask, i)) continue;
         const t = (s.atom_bfactor[i] - lo) / (hi - lo);
         const c = ramp3(.{ 0x1e, 0x4f, 0xd8 }, .{ 0xff, 0xff, 0xff }, .{ 0xe5, 0x2b, 0x2b }, t);
+        s.atom_color[i] = .{ c[0], c[1], c[2], 255 };
+    }
+}
+
+/// AlphaFold database files are named AF-<UniProt>-F1-model_vN; their B-factor column is pLDDT.
+pub fn isAlphaFoldModel(s: *const Structure) bool {
+    return std.ascii.startsWithIgnoreCase(s.name, "af-");
+}
+
+pub fn plddtColor(v: f32) [3]u8 {
+    if (v > 90) return .{ 0x00, 0x53, 0xd6 };
+    if (v > 70) return .{ 0x65, 0xcb, 0xf3 };
+    if (v > 50) return .{ 0xff, 0xdb, 0x13 };
+    return .{ 0xff, 0x7d, 0x45 };
+}
+
+fn applyPlddt(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) void {
+    for (0..s.atomCount()) |i| {
+        if (!inMask(mask, i)) continue;
+        const c = plddtColor(s.atom_bfactor[i]);
         s.atom_color[i] = .{ c[0], c[1], c[2], 255 };
     }
 }
@@ -220,6 +243,8 @@ test "ramps and hsv" {
     try std.testing.expect(rainbow(0)[2] > rainbow(0)[0] and rainbow(1)[0] > rainbow(1)[2]);
     try std.testing.expectEqual([3]u8{ 0xff, 0xff, 0xff }, ramp3(.{ 0, 0, 0 }, .{ 0xff, 0xff, 0xff }, .{ 0, 0, 0 }, 0.5));
     try std.testing.expectEqual(@as(f32, 4.5), kyteDoolittle("ILE").?);
+    try std.testing.expectEqual([3]u8{ 0x00, 0x53, 0xd6 }, plddtColor(95));
+    try std.testing.expectEqual([3]u8{ 0xff, 0x7d, 0x45 }, plddtColor(20));
     try std.testing.expect(kyteDoolittle("HOH") == null);
 }
 

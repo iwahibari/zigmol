@@ -23,6 +23,7 @@ pub const Style = struct {
     ball_scale: f32 = 0.3, // ball radius = ball_scale * vdW
     line_width_px: f32 = 1.5,
     ambient: f32 = 0.35,
+    specular: f32 = 0.25,
 };
 
 /// std140 layout of the WGSL `Uniforms` struct.
@@ -351,7 +352,7 @@ pub const MolRenderer = struct {
             .proj = camera.projMatrix(aspect),
             .viewport = .{ @floatFromInt(rect.x), @floatFromInt(rect.y), @floatFromInt(rect.w), @floatFromInt(rect.h) },
             .light_dir = .{ 0.35, 0.45, 0.82, self.style.ambient },
-            .params = .{ self.style.stick_radius, self.style.line_width_px, 0, 0 },
+            .params = .{ self.style.stick_radius, self.style.line_width_px, self.style.specular, 0 },
             .camera = .{ camera.near(), camera.far(), if (camera.ortho) 1 else 0, 0 },
         };
         c.wgpuQueueWriteBuffer(self.gpu.queue, self.uniform_buf, 0, &u, @sizeOf(Uniforms));

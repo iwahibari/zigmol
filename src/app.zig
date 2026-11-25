@@ -160,6 +160,9 @@ pub const App = struct {
             // render.background seeds the session background; `set bg` can still override it
             const bg = st.getColor("render.background");
             if (startup or !std.mem.eql(u8, &bg, &self.scene.view.bg)) self.scene.view.bg = bg;
+            self.scene.view.ambient_occlusion = st.getBool("render.ambient_occlusion");
+            self.scene.view.outline = st.getBool("render.outline");
+            self.scene.view.quality = std.meta.stringToEnum(scene_mod.Quality, st.getKey("render.quality").?.choice) orelse .high;
             self.settings_generation = st.generation;
             self.pending_frames = @max(self.pending_frames, 2);
         }
@@ -366,6 +369,7 @@ pub const App = struct {
         const bgf = [4]f32{ toLinear(bg[0]), toLinear(bg[1]), toLinear(bg[2]), 1 };
         const rect = self.viewRectPx(&ctx, fb_scale);
         try self.post.ensure(rect.w, rect.h);
+        self.applyLighting();
         const geo_pass = self.post.beginGeometryPass(fr.encoder, bgf);
         self.renderer.draw(geo_pass, &self.scene.camera, .{ .x = 0, .y = 0, .w = rect.w, .h = rect.h });
         self.gpu.endPass(geo_pass);
@@ -386,6 +390,23 @@ pub const App = struct {
         }
         self.frame_count += 1;
         if (self.pending_frames > 0) self.pending_frames -= 1;
+    }
+
+    fn applyLighting(self: *App) void {
+        switch (self.scene.view.lighting) {
+            .full => {
+                self.renderer.style.ambient = 0.35;
+                self.renderer.style.specular = 0.25;
+            },
+            .soft => {
+                self.renderer.style.ambient = 0.55;
+                self.renderer.style.specular = 0.1;
+            },
+            .flat => {
+                self.renderer.style.ambient = 0.8;
+                self.renderer.style.specular = 0.0;
+            },
+        }
     }
 
     /// Post-processing parameters from the session view settings and the quality level.

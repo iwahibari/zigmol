@@ -1,0 +1,150 @@
+//! Signed-distance-field glyph atlas for ASCII 32..126, built at runtime from
+//! the embedded JetBrains Mono (SPEC §7 "ラベル: SDFフォントアトラス").
+//! Rasterization is done by stb_truetype in `sdf_font.c`; this module owns the
+//! pixel buffer and exposes the glyph table to the GPU label renderer.
+const std = @import("std");
+const assets = @import("assets");
+
+pub const first_codepoint: u8 = 32;
+pub const last_codepoint: u8 = 126;
+pub const glyph_count = last_codepoint - first_codepoint + 1; // 95
+
+/// Mirrors `zm_glyph` in sdf_font.c.
+pub const Glyph = extern struct {
+    x0: c_int,
+    y0: c_int,
+    x1: c_int,
+    y1: c_int,
+    xoff: f32,
+    yoff: f32,
+    advance: f32,
+};
+
+extern fn zm_sdf_atlas_build(
+    ttf: [*]const u8,
+    ttf_len: c_int,
+    pixel_height: f32,
+    padding: c_int,
+    atlas: [*]u8,
+    atlas_w: c_int,
+    atlas_h: c_int,
+    glyphs: [*]Glyph,
+    ascent_px: *f32,
+    descent_px: *f32,
+    line_gap_px: *f32,
+) c_int;
+
+pub const Atlas = struct {
+    width: u32,
+    height: u32,
+    /// gpa-owned, width*height bytes; 128 = on the outline, >128 inside.
+    pixels: []u8,
+    /// index = codepoint - 32
+    glyphs: [glyph_count]Glyph,
+    px_height: f32,
+    padding: f32,
+    ascent: f32,
+    descent: f32,
+    line_gap: f32,
+
+    /// Glyph for `ch`; '?' for codepoints outside 32..126.
+    pub fn glyph(self: *const Atlas, ch: u8) *const Glyph {
+        const c = if (ch >= first_codepoint and ch <= last_codepoint) ch else '?';
+        return &self.glyphs[c - first_codepoint];
+    }
+
+    pub fn deinit(self: *Atlas, gpa: std.mem.Allocator) void {
+        gpa.free(self.pixels);
+        self.* = undefined;
+    }
+};
+
+pub const default_padding: c_int = 8;
+const atlas_sizes = [_]u32{ 256, 512, 1024 };
+
+/// Build from the embedded JetBrains Mono at `px_height` (e.g. 48) with padding 8,
+/// trying atlas sizes 256, 512, 1024 until the C builder succeeds.
+pub fn build(gpa: std.mem.Allocator, px_height: f32) !Atlas {
+    const ttf = assets.font_jetbrains_mono;
+    for (atlas_sizes) |size| {
+        const pixels = try gpa.alloc(u8, @as(usize, size) * size);
+        errdefer gpa.free(pixels);
+        var atlas = Atlas{
+            .width = size,
+            .height = size,
+            .pixels = pixels,
+            .glyphs = undefined,
+            .px_height = px_height,
+            .padding = @floatFromInt(default_padding),
+            .ascent = 0,
+            .descent = 0,
+            .line_gap = 0,
+        };
+        const rc = zm_sdf_atlas_build(
+            ttf.ptr,
+            @intCast(ttf.len),
+            px_height,
+            default_padding,
+            pixels.ptr,
+            @intCast(size),
+            @intCast(size),
+            &atlas.glyphs,
+            &atlas.ascent,
+            &atlas.descent,
+            &atlas.line_gap,
+        );
+        switch (rc) {
+            0 => return atlas,
+            -1 => return error.FontLoadFailed,
+            else => gpa.free(pixels), // too small: try the next size
+        }
+    }
+    return error.AtlasTooSmall;
+}
+
+test "sdf atlas: JetBrains Mono at 48 px" {
+    const gpa = std.testing.allocator;
+    var atlas = try build(gpa, 48);
+    defer atlas.deinit(gpa);
+
+    try std.testing.expect(atlas.width >= 256 and atlas.height >= 256);
+    try std.testing.expectEqual(@as(usize, atlas.width) * atlas.height, atlas.pixels.len);
+    try std.testing.expect(atlas.ascent > 0);
+    try std.testing.expect(atlas.descent < 0);
+
+    // 'A' has a non-empty box that is partially inside (>128) the outline.
+    const a = atlas.glyph('A');
+    try std.testing.expect(a.x1 > a.x0 and a.y1 > a.y0);
+    var inside: usize = 0;
+    var y: usize = @intCast(a.y0);
+    while (y < @as(usize, @intCast(a.y1))) : (y += 1) {
+        var x: usize = @intCast(a.x0);
+        while (x < @as(usize, @intCast(a.x1))) : (x += 1) {
+            if (atlas.pixels[y * atlas.width + x] > 128) inside += 1;
+        }
+    }
+    const area: usize = @intCast((a.x1 - a.x0) * (a.y1 - a.y0));
+    try std.testing.expect(inside > 0);
+    try std.testing.expect(inside < area);
+
+    try std.testing.expect(atlas.glyph('M').advance > 0);
+
+    // Space has no outline: zero-size box but a proper advance.
+    const sp = atlas.glyph(' ');
+    try std.testing.expectEqual(sp.x0, sp.x1);
+    try std.testing.expect(sp.advance > 0);
+
+    // Out-of-range codepoints map to '?'.
+    try std.testing.expectEqual(atlas.glyph('?'), atlas.glyph(0));
+    try std.testing.expectEqual(atlas.glyph('?'), atlas.glyph(200));
+
+    // All boxes lie inside the atlas, and JetBrains Mono is monospaced.
+    const w: c_int = @intCast(atlas.width);
+    const h: c_int = @intCast(atlas.height);
+    const adv = atlas.glyphs[0].advance;
+    for (atlas.glyphs) |g| {
+        try std.testing.expect(g.x0 >= 0 and g.y0 >= 0 and g.x1 <= w and g.y1 <= h);
+        try std.testing.expect(g.x0 <= g.x1 and g.y0 <= g.y1);
+        try std.testing.expectApproxEqAbs(adv, g.advance, 1e-4);
+    }
+}

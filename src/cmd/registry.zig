@@ -60,11 +60,12 @@ pub const repr_names = [_][]const u8{ "sticks", "spheres", "ballstick", "lines",
 pub const set_keys = [_]struct { key: []const u8, values: []const u8, desc: []const u8, since: []const u8 = "" }{
     .{ .key = "bg", .values = "<color>", .desc = "background color (alias: background)" },
     .{ .key = "projection", .values = "perspective|orthographic", .desc = "camera projection" },
-    .{ .key = "outline", .values = "on|off", .desc = "silhouette outlines", .since = "M3" },
-    .{ .key = "ao", .values = "on|off", .desc = "ambient occlusion", .since = "M3" },
-    .{ .key = "depthcue", .values = "on|off", .desc = "fade distant atoms toward the background", .since = "M3" },
-    .{ .key = "shadows", .values = "on|off", .desc = "shadows", .since = "M3" },
-    .{ .key = "quality", .values = "low|medium|high", .desc = "rendering quality", .since = "M3" },
+    .{ .key = "outline", .values = "on|off", .desc = "silhouette outlines" },
+    .{ .key = "ao", .values = "on|off", .desc = "screen-space ambient occlusion" },
+    .{ .key = "depthcue", .values = "on|off", .desc = "fade distant atoms toward the background" },
+    .{ .key = "shadows", .values = "on|off", .desc = "shadows (stored; not rendered yet)" },
+    .{ .key = "quality", .values = "low|medium|high", .desc = "rendering quality: low = no AO/FXAA, medium = 8 AO samples, high = 16" },
+    .{ .key = "lighting", .values = "full|soft|flat", .desc = "lighting model (flat suits publication figures)" },
 };
 
 pub fn setKeyList(buf: [][]const u8) []const []const u8 {
