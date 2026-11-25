@@ -49,8 +49,8 @@ zigmol [file|PDB-ID] [--repr spheres|sticks|ballstick|lines] [--cmd "select liga
   （4096 px ごとのタイル分割で大判に対応）。
 - 描画: カートゥーン（ファイルの HELIX/SHEET がなければ DSSP 相当で判定）、インポスター球・棒、SSAO、輪郭線、
   深度キュー、FXAA、SDF ラベル。`set ao|outline|depthcue on|off`、`set quality low|medium|high`、
-  `set lighting full|soft|flat`、`preset 1-4` で切り替える。カートゥーンの断面は `set cartoon xsection barbell|oval|rectangle`
-  （既定は両縁がパイプ状の barbell）、太さは `set cartoon width|thickness|pipe <倍率>` で変えられる。
+  `set lighting full|soft|flat`、`preset 1-4` で切り替える。カートゥーンの断面は `set cartoon xsection rounded|oval|barbell`
+  （既定は角を丸めた平板 rounded）、太さは `set cartoon width|thickness|pipe <倍率>` で変えられる。
 - `zig build golden` はヘッドレスで tests/golden/cases.txt を描画して参照 PNG と比較する（`zig build golden-update` で更新）。
 - `--bench` は 300 フレーム回転させて読み込み・描画の計測値を JSON で出力する。
   `zig build bench -Doptimize=ReleaseFast` で 1CRN / 4HHB / 1AON / 3J3Q を順に計測する（docs/bench.md）。

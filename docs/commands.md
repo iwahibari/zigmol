@@ -230,7 +230,7 @@ Change a view setting for this session (not saved; use `setting` to persist)
 set bg white
 set projection orthographic
 set outline on
-set cartoon xsection oval
+set cartoon xsection barbell
 set cartoon width 1.3
 ```
 
@@ -399,7 +399,7 @@ Exit zigmol
 | `shadows` | `on|off` | shadows (stored; not rendered yet) |
 | `quality` | `low|medium|high` | rendering quality: low = no AO/FXAA, medium = 8 AO samples, high = 16 |
 | `lighting` | `full|soft|flat` | lighting model (flat suits publication figures) |
-| `cartoon` | `xsection barbell|oval|rectangle, width F, thickness F, pipe F` | cartoon cross-section style and scale factors (1 = default) |
+| `cartoon` | `xsection rounded|oval|barbell, width F, thickness F, pipe F` | cartoon cross-section style and scale factors (1 = default) |
 
 ## `setting` のキー（setting.json に保存）
 

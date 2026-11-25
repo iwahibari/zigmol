@@ -132,7 +132,7 @@ pub const all = [_]Command{
             .{ .name = "key", .kind = .choice, .choices = &.{ "bg", "projection", "outline", "ao", "depthcue", "shadows", "quality", "lighting", "cartoon" }, .desc = "see the `set` key table" },
             .{ .name = "value", .kind = .text, .desc = "color, on/off, perspective/orthographic, low/medium/high, full/soft/flat; cartoon: xsection|width|thickness|pipe <value>" },
         },
-        .examples = &.{ "set bg white", "set projection orthographic", "set outline on", "set cartoon xsection oval", "set cartoon width 1.3" },
+        .examples = &.{ "set bg white", "set projection orthographic", "set outline on", "set cartoon xsection barbell", "set cartoon width 1.3" },
         .run = cmdSet,
     },
     .{
@@ -564,13 +564,13 @@ fn cmdSet(ctx: *Context, args: *Args) RunError!Result {
         return ctx.ok(0, "projection {s}", .{val.text});
     }
     if (std.mem.eql(u8, k, "cartoon")) {
-        // set cartoon xsection barbell|oval|rectangle | width F | thickness F | pipe F
+        // set cartoon xsection rounded|oval|barbell | width F | thickness F | pipe F
         const what = val;
         const v2 = args.next() orelse return ctx.fail(args.i, "usage: set cartoon xsection|width|thickness|pipe <value>", .{});
         try ctx.rejectExtra(args);
         ctx.beginView();
         if (std.mem.eql(u8, what.text, "xsection")) {
-            sc.view.cartoon_xsection = std.meta.stringToEnum(@import("../render/cartoon.zig").Xsection, v2.text) orelse return ctx.fail(v2.pos, "xsection must be barbell, oval or rectangle", .{});
+            sc.view.cartoon_xsection = std.meta.stringToEnum(@import("../render/cartoon.zig").Xsection, v2.text) orelse return ctx.fail(v2.pos, "xsection must be rounded, oval or barbell", .{});
         } else {
             const f = std.fmt.parseFloat(f32, v2.text) catch return ctx.fail(v2.pos, "expected a number, got '{s}'", .{v2.text});
             if (!(f > 0.05 and f < 10)) return ctx.fail(v2.pos, "value must be between 0.05 and 10", .{});

@@ -36,20 +36,24 @@ pub const Mesh = struct {
     }
 };
 
-pub const Xsection = enum { barbell, oval, rectangle };
+/// Cross-section family: `rounded` = flat ribbon with rounded edges (helices fully round
+/// like a stadium, strands nearly square), `oval` = ellipse, `barbell` = flat band with edge pipes.
+pub const Xsection = enum { rounded, oval, barbell };
 
 pub const Options = struct {
     /// Spline samples per residue (even, so arrow bases fall on a sample).
     samples: u32 = 10,
     /// Vertices around the cross-section (multiple of 4).
     ring: u32 = 24,
-    xsection: Xsection = .barbell,
+    xsection: Xsection = .rounded,
     helix_width: f32 = 2.3,
     strand_width: f32 = 2.1,
-    /// Thickness of the flat band (barbell/rectangle) or minor axis (oval).
-    thickness: f32 = 0.3,
-    /// Radius of the pipes along the ribbon edges (barbell).
+    /// Ribbon thickness (minor axis for oval, band thickness for barbell).
+    thickness: f32 = 0.4,
+    /// Radius of the pipes along the ribbon edges (barbell only).
     pipe_radius: f32 = 0.25,
+    /// Corner radius of strand ribbons (rounded); helices use fully round edges.
+    strand_corner: f32 = 0.06,
     arrow_width: f32 = 3.2,
     coil_radius: f32 = 0.3,
     nucleic_radius: f32 = 0.6,
@@ -150,7 +154,7 @@ const Section = struct {
     hw: f32,
     /// Half-thickness of the flat band (round: radius).
     ht: f32,
-    /// Pipe radius (barbell) — 0 for a plain rectangle/oval.
+    /// Edge pipe radius (barbell) or corner radius (rounded); 0 for oval/round.
     pipe: f32,
 };
 
@@ -217,9 +221,9 @@ fn outlineOf(sec: Section, xs: Xsection, buf: *[outline_max]ProfilePoint) []Prof
         }
         return buf[0..n];
     }
-    if (xs == .rectangle or sec.pipe <= 1e-4) {
-        // rounded rectangle (small corner radius)
-        const r = @min(sec.ht * 0.6, sec.hw * 0.5);
+    if (xs == .rounded or sec.pipe <= 1e-4) {
+        // rounded rectangle; `pipe` carries the corner radius here (ht = fully round edges)
+        const r = std.math.clamp(sec.pipe, 0.02, @min(sec.ht, sec.hw));
         const corners = [_][2]f32{ .{ sec.hw - r, sec.ht - r }, .{ -(sec.hw - r), sec.ht - r }, .{ -(sec.hw - r), -(sec.ht - r) }, .{ sec.hw - r, -(sec.ht - r) } };
         const steps = 6;
         // start at (+hw, 0): right edge going up, then corners counter-clockwise
@@ -327,10 +331,13 @@ const Extruder = struct {
         const o = e.opts;
         const pt = pts[i];
         if (pt.nucleic) return .{ .shape = .round, .hw = o.nucleic_radius, .ht = o.nucleic_radius, .pipe = 0 };
+        const barbell = o.xsection == .barbell;
+        const helix_edge: f32 = if (barbell) o.pipe_radius else o.thickness / 2;
+        const strand_edge: f32 = if (barbell) o.pipe_radius else o.strand_corner;
         switch (pt.ss) {
-            .helix => return .{ .shape = .ribbon, .hw = o.helix_width / 2, .ht = o.thickness / 2, .pipe = o.pipe_radius },
+            .helix => return .{ .shape = .ribbon, .hw = o.helix_width / 2, .ht = o.thickness / 2, .pipe = helix_edge },
             .strand => {
-                if (u < arrow_start[i]) return .{ .shape = .ribbon, .hw = o.strand_width / 2, .ht = o.thickness / 2, .pipe = o.pipe_radius };
+                if (u < arrow_start[i]) return .{ .shape = .ribbon, .hw = o.strand_width / 2, .ht = o.thickness / 2, .pipe = strand_edge };
                 // arrow head: linear taper from the wide base to a point (or to the following coil's radius)
                 const f = std.math.clamp((u - arrow_start[i]) / @max(arrow_end[i] - arrow_start[i], 1e-3), 0, 1);
                 const chain_end = i + 1 == pts.len;
@@ -338,7 +345,9 @@ const Extruder = struct {
                 const tip_ht: f32 = if (chain_end) o.thickness / 2 else o.coil_radius;
                 const hw = o.arrow_width / 2 + (tip_hw - o.arrow_width / 2) * f;
                 const ht = o.thickness / 2 + (tip_ht - o.thickness / 2) * f;
-                return .{ .shape = .ribbon, .hw = hw, .ht = ht, .pipe = @min(o.pipe_radius, hw) };
+                // the tip becomes a round tube of the coil's radius so the join is seamless
+                const edge: f32 = if (barbell) @min(o.pipe_radius, hw) else strand_edge + (@min(hw, ht) - strand_edge) * f;
+                return .{ .shape = .ribbon, .hw = hw, .ht = ht, .pipe = edge };
             },
             .none => return .{ .shape = .round, .hw = o.coil_radius, .ht = o.coil_radius, .pipe = 0 },
         }
@@ -694,7 +703,7 @@ test "crambin cartoon mesh" {
     // other cross-sections build too
     var oval = try build(gpa, &s, .{ .xsection = .oval });
     defer oval.deinit(gpa);
-    var rect = try build(gpa, &s, .{ .xsection = .rectangle });
+    var rect = try build(gpa, &s, .{ .xsection = .barbell });
     defer rect.deinit(gpa);
     try std.testing.expect(oval.vertices.items.len == half.vertices.items.len and rect.vertices.items.len == half.vertices.items.len);
 }
