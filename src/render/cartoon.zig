@@ -39,8 +39,8 @@ pub const Mesh = struct {
 pub const Xsection = enum { barbell, oval, rectangle };
 
 pub const Options = struct {
-    /// Spline samples per residue.
-    samples: u32 = 8,
+    /// Spline samples per residue (even, so arrow bases fall on a sample).
+    samples: u32 = 10,
     /// Vertices around the cross-section (multiple of 4).
     ring: u32 = 24,
     xsection: Xsection = .barbell,
@@ -66,8 +66,9 @@ pub const Options = struct {
 /// One control point of a trace.
 const Point = struct {
     pos: Vec3,
-    /// Peptide-plane direction (unit, roughly perpendicular to the trace).
+    /// Width direction hint (O − Cα for amino acids, C1' − C4' for nucleotides).
     side: Vec3,
+    has_side: bool,
     ss: structure.SecondaryStructure,
     atom: u32,
     /// Last residue of a strand (arrow head).
@@ -118,50 +119,21 @@ pub fn build(gpa: std.mem.Allocator, s: *const Structure, opts: Options) !Mesh {
             }
             last_pos = pos;
             var side: Vec3 = .{ 0, 0, 1 };
+            var has_side = false;
             if (nucleic) {
-                if (findAtom(s, r, "C1'")) |c1| side = math.normalize(posOf(s, c1) - pos);
+                if (findAtom(s, r, "C1'")) |c1| {
+                    side = math.normalize(posOf(s, c1) - pos);
+                    has_side = true;
+                }
             } else if (findAtom(s, r, "O")) |o| {
-                // peptide-plane direction: carbonyl O relative to the CA→CA(next) midpoint is the
-                // classic choice; O - C is nearly the same and always available
-                side = math.normalize(posOf(s, o) - (if (findAtom(s, r, "C")) |cc| posOf(s, cc) else pos));
+                side = math.normalize(posOf(s, o) - pos);
+                has_side = true;
             }
-            try trace.append(gpa, .{ .pos = pos, .side = side, .ss = if (nucleic) .none else r.ss, .atom = ca, .arrow = false, .nucleic = nucleic });
+            try trace.append(gpa, .{ .pos = pos, .side = side, .has_side = has_side, .ss = if (nucleic) .none else r.ss, .atom = ca, .arrow = false, .nucleic = nucleic });
         }
         try ext.flush(&mesh, trace.items);
     }
     return mesh;
-}
-
-/// Catmull-Rom position and tangent on segment i (between p[i] and p[i+1]) at t.
-fn spline(p: []const Vec3, i: usize, t: f32) struct { pos: Vec3, tan: Vec3 } {
-    const n = p.len;
-    const p0 = p[if (i == 0) 0 else i - 1];
-    const p1 = p[i];
-    const p2 = p[@min(i + 1, n - 1)];
-    const p3 = p[@min(i + 2, n - 1)];
-    const t2 = t * t;
-    const t3 = t2 * t;
-    const a = math.scale(p1, 2);
-    const b = p2 - p0;
-    const cc = math.scale(p0, 2) - math.scale(p1, 5) + math.scale(p2, 4) - p3;
-    const d = -p0 + math.scale(p1, 3) - math.scale(p2, 3) + p3;
-    const pos = math.scale(a + math.scale(b, t) + math.scale(cc, t2) + math.scale(d, t3), 0.5);
-    var tan = math.scale(b + math.scale(cc, 2 * t) + math.scale(d, 3 * t2), 0.5);
-    if (math.dot(tan, tan) < 1e-8) tan = p2 - p1;
-    if (math.dot(tan, tan) < 1e-8) tan = .{ 0, 0, 1 };
-    return .{ .pos = pos, .tan = math.normalize(tan) };
-}
-
-/// 1-D Catmull-Rom (for the twist angle).
-fn spline1(v: []const f32, i: usize, t: f32) f32 {
-    const n = v.len;
-    const v0 = v[if (i == 0) 0 else i - 1];
-    const v1 = v[i];
-    const v2 = v[@min(i + 1, n - 1)];
-    const v3 = v[@min(i + 2, n - 1)];
-    const t2 = t * t;
-    const t3 = t2 * t;
-    return 0.5 * (2 * v1 + (v2 - v0) * t + (2 * v0 - 5 * v1 + 4 * v2 - v3) * t2 + (-v0 + 3 * v1 - 3 * v2 + v3) * t3);
 }
 
 // ---------------------------------------------------------------- cross-sections
@@ -343,205 +315,329 @@ const Extruder = struct {
         return ring_mem;
     }
 
-    fn sectionOf(e: *const Extruder, pt: Point) Section {
-        const o = e.opts;
-        if (pt.nucleic) return .{ .shape = .round, .hw = o.nucleic_radius, .ht = o.nucleic_radius, .pipe = 0 };
-        return switch (pt.ss) {
-            .helix => .{ .shape = .ribbon, .hw = o.helix_width / 2, .ht = o.thickness / 2, .pipe = o.pipe_radius },
-            .strand => .{ .shape = .ribbon, .hw = o.strand_width / 2, .ht = o.thickness / 2, .pipe = o.pipe_radius },
-            .none => .{ .shape = .round, .hw = o.coil_radius, .ht = o.coil_radius, .pipe = 0 },
-        };
-    }
-
     fn ring(e: *Extruder, sec: Section, out: []ProfilePoint) void {
         var buf: [outline_max]ProfilePoint = undefined;
         const outline = outlineOf(sec, e.opts.xsection, &buf);
         resample(outline, out);
     }
 
+    /// Section parameters of residue `i` at trace parameter `u` (residue units):
+    /// helix/strand ribbons, coil tubes, and the arrow head of a strand's last residue.
+    fn sectionAt(e: *const Extruder, pts: []const Point, arrow_start: []const f32, arrow_end: []const f32, i: usize, u: f32) Section {
+        const o = e.opts;
+        const pt = pts[i];
+        if (pt.nucleic) return .{ .shape = .round, .hw = o.nucleic_radius, .ht = o.nucleic_radius, .pipe = 0 };
+        switch (pt.ss) {
+            .helix => return .{ .shape = .ribbon, .hw = o.helix_width / 2, .ht = o.thickness / 2, .pipe = o.pipe_radius },
+            .strand => {
+                if (u < arrow_start[i]) return .{ .shape = .ribbon, .hw = o.strand_width / 2, .ht = o.thickness / 2, .pipe = o.pipe_radius };
+                // arrow head: linear taper from the wide base to a point (or to the following coil's radius)
+                const f = std.math.clamp((u - arrow_start[i]) / @max(arrow_end[i] - arrow_start[i], 1e-3), 0, 1);
+                const chain_end = i + 1 == pts.len;
+                const tip_hw: f32 = if (chain_end) 0.03 else o.coil_radius;
+                const tip_ht: f32 = if (chain_end) o.thickness / 2 else o.coil_radius;
+                const hw = o.arrow_width / 2 + (tip_hw - o.arrow_width / 2) * f;
+                const ht = o.thickness / 2 + (tip_ht - o.thickness / 2) * f;
+                return .{ .shape = .ribbon, .hw = hw, .ht = ht, .pipe = @min(o.pipe_radius, hw) };
+            },
+            .none => return .{ .shape = .round, .hw = o.coil_radius, .ht = o.coil_radius, .pipe = 0 },
+        }
+    }
+
     /// Extrude one continuous trace.
-    fn flush(
-        e: *Extruder,
-        mesh: *Mesh,
-        pts_in: []Point,
-    ) !void {
+    fn flush(e: *Extruder, mesh: *Mesh, pts_in: []Point) !void {
         if (pts_in.len < 2) return;
         const gpa = e.gpa;
         const opts = e.opts;
         const n = pts_in.len;
         const ring_n: usize = opts.ring;
-        if (e.ring_a.len != ring_n) {
-            if (e.ring_a.len > 0) gpa.free(e.ring_a);
-            if (e.ring_b.len > 0) gpa.free(e.ring_b);
-            e.ring_a = try gpa.alloc(ProfilePoint, ring_n);
-            e.ring_b = try gpa.alloc(ProfilePoint, ring_n);
-        }
+        const samples: usize = opts.samples;
 
-        // --- helix residues: the ribbon face must point away from the helix axis. The sum of the
-        // vectors to both neighbours points at the axis, so width = tangent × that vector (ChimeraX
-        // does the same with a fitted axis). Strands/coils keep the peptide-plane direction.
-        for (pts_in, 0..) |*pt, i| {
-            if (pt.ss != .helix or i == 0 or i + 1 == n) continue;
-            const to_axis = (pts_in[i - 1].pos - pt.pos) + (pts_in[i + 1].pos - pt.pos);
-            const tan = pts_in[i + 1].pos - pts_in[i - 1].pos;
-            const w = math.cross(tan, to_axis);
-            if (math.dot(w, w) > 1e-6) pt.side = math.normalize(w);
-        }
-        for (pts_in, 0..) |*pt, i| {
-            if (pt.ss != .helix or (i > 0 and i + 1 < n)) continue;
-            // helix ends: copy the neighbour's direction
-            if (i == 0 and n > 1 and pts_in[1].ss == .helix) pt.side = pts_in[1].side;
-            if (i + 1 == n and n > 1 and pts_in[n - 2].ss == .helix) pt.side = pts_in[n - 2].side;
-        }
-        // --- arrow heads and consistent side vectors
-        for (pts_in, 0..) |*pt, i| {
-            pt.arrow = pt.ss == .strand and (i + 1 == n or pts_in[i + 1].ss != .strand);
-            if (i > 0 and math.dot(pt.side, pts_in[i - 1].side) < 0) pt.side = -pt.side;
-        }
-
-        // --- control positions: strands smoothed twice (flat sheets), coils once, helices raw
+        // --- control positions: coils smoothed with weight 4, strands (and nucleic) with weight 2,
+        // helices keep the true Cα path (one pass, as in the reference viewer)
         const ctrl = try gpa.alloc(Vec3, n);
         defer gpa.free(ctrl);
-        const tmp = try gpa.alloc(Vec3, n);
-        defer gpa.free(tmp);
         for (pts_in, 0..) |pt, i| ctrl[i] = pt.pos;
-        for (0..2) |pass| {
-            @memcpy(tmp, ctrl);
-            for (pts_in, 0..) |pt, i| {
-                if (i == 0 or i + 1 == n or pt.ss == .helix) continue;
-                if (pass == 1 and pt.ss != .strand) continue;
-                ctrl[i] = math.scale(tmp[i - 1] + math.scale(tmp[i], 2) + tmp[i + 1], 0.25);
-            }
-        }
-        // side vectors averaged with neighbours of the same kind (strands twist gently)
-        const sides = try gpa.alloc(Vec3, n);
-        defer gpa.free(sides);
-        for (pts_in, 0..) |pt, i| {
-            var v = pt.side;
-            if (i > 0 and pts_in[i - 1].ss == pt.ss) v = v + pts_in[i - 1].side;
-            if (i + 1 < n and pts_in[i + 1].ss == pt.ss) v = v + pts_in[i + 1].side;
-            sides[i] = math.normalize(v);
+        for (1..n - 1) |i| {
+            const pt = pts_in[i];
+            if (pt.ss == .helix) continue;
+            const w: f32 = if (pt.ss == .strand or pt.nucleic) 2 else 4;
+            ctrl[i] = math.scale(pts_in[i - 1].pos + math.scale(pt.pos, w) + pts_in[i + 1].pos, 1.0 / (w + 2));
         }
 
-        // --- sample the spline and carry a rotation-minimizing frame along it
-        const samples: usize = opts.samples;
+        // --- per-residue width directions: the O−Cα direction made perpendicular to the local
+        // chain direction, carried over where missing, sign-aligned, then smoothed twice ([1 2 1])
+        const nrm = try gpa.alloc(Vec3, n);
+        defer gpa.free(nrm);
+        const has = try gpa.alloc(bool, n);
+        defer gpa.free(has);
+        for (0..n) |i| {
+            const c = @min(i, n - 2);
+            const t = ctrl[c + 1] - ctrl[c];
+            const v = pts_in[i].side;
+            const perp = math.cross(math.cross(t, v), t);
+            has[i] = pts_in[i].has_side and math.dot(perp, perp) > 1e-6;
+            nrm[i] = if (has[i]) math.normalize(perp) else .{ 0, 0, 0 };
+        }
+        var first: ?usize = null;
+        for (0..n) |i| if (has[i]) {
+            first = i;
+            break;
+        };
+        if (first == null) {
+            const t = ctrl[1] - ctrl[0];
+            var r = math.cross(t, .{ 0, 1, 0 });
+            if (math.dot(r, r) < 1e-6) r = math.cross(t, .{ 1, 0, 0 });
+            nrm[0] = math.normalize(r);
+            has[0] = true;
+            first = 0;
+        }
+        var i: usize = first.?;
+        while (i > 0) : (i -= 1) nrm[i - 1] = nrm[i];
+        for (first.? + 1..n) |k| {
+            if (has[k]) continue;
+            const c = @min(k, n - 2);
+            const t = math.normalize(ctrl[c + 1] - ctrl[c]);
+            var v = nrm[k - 1] - math.scale(t, math.dot(nrm[k - 1], t));
+            if (math.dot(v, v) < 1e-8) v = nrm[k - 1];
+            nrm[k] = math.normalize(v);
+        }
+        for (1..n) |k| if (math.dot(nrm[k], nrm[k - 1]) < 0) {
+            nrm[k] = -nrm[k];
+        };
+        const tmp = try gpa.alloc(Vec3, n);
+        defer gpa.free(tmp);
+        for (0..2) |_| {
+            @memcpy(tmp, nrm);
+            for (1..n - 1) |k| {
+                const v = tmp[k - 1] + math.scale(tmp[k], 2) + tmp[k + 1];
+                if (math.dot(v, v) > 1e-8) nrm[k] = math.normalize(v);
+            }
+        }
+
+        // --- interpolating uniform cubic B-spline through the control positions (C2 continuous):
+        // solve the tridiagonal system (c[i-1] + 4 c[i] + c[i+1]) / 6 = ctrl[i] for the de Boor points
+        const bs = try gpa.alloc(Vec3, n);
+        defer gpa.free(bs);
+        @memcpy(bs, ctrl);
+        if (n > 2) {
+            const uu = try gpa.alloc(f32, n);
+            defer gpa.free(uu);
+            const pp = try gpa.alloc(Vec3, n);
+            defer gpa.free(pp);
+            uu[0] = 0;
+            pp[0] = ctrl[0];
+            for (1..n - 1) |k| {
+                const f = 4 - uu[k - 1];
+                uu[k] = 1 / f;
+                var rhs = math.scale(ctrl[k], 6) - pp[k - 1];
+                if (k == n - 2) rhs = rhs - ctrl[n - 1];
+                pp[k] = math.scale(rhs, 1 / f);
+            }
+            bs[n - 2] = pp[n - 2];
+            var k: usize = n - 3;
+            while (k >= 1) : (k -= 1) bs[k] = pp[k] - math.scale(bs[k + 1], uu[k]);
+        }
+
+        // --- arrow heads: from half a residue before a strand's last residue to half a residue after it
+        const arrow_start = try gpa.alloc(f32, n);
+        defer gpa.free(arrow_start);
+        const arrow_end = try gpa.alloc(f32, n);
+        defer gpa.free(arrow_end);
+        @memset(arrow_start, 1e9);
+        @memset(arrow_end, 1e9);
+        {
+            var k: usize = 0;
+            while (k < n) {
+                if (pts_in[k].ss != .strand or pts_in[k].nucleic) {
+                    k += 1;
+                    continue;
+                }
+                var last = k;
+                while (last + 1 < n and pts_in[last + 1].ss == .strand) last += 1;
+                const a_end = @min(@as(f32, @floatFromInt(last)) + 0.5, @as(f32, @floatFromInt(n - 1)));
+                const a_start = @max(a_end - 1, @max(@as(f32, @floatFromInt(k)) - 0.5, 0));
+                for (k..last + 1) |j| {
+                    arrow_start[j] = a_start;
+                    arrow_end[j] = a_end;
+                }
+                k = last + 1;
+            }
+        }
+
+        // --- sample the spline: position, tangent, width direction (B-spline blend of residue
+        // directions, re-orthogonalized), thickness direction
         const total = (n - 1) * samples + 1;
         const spos = try gpa.alloc(Vec3, total);
         defer gpa.free(spos);
         const stan = try gpa.alloc(Vec3, total);
         defer gpa.free(stan);
-        const sref = try gpa.alloc(Vec3, total);
-        defer gpa.free(sref);
+        const sx = try gpa.alloc(Vec3, total);
+        defer gpa.free(sx);
+        const sy = try gpa.alloc(Vec3, total);
+        defer gpa.free(sy);
+        const sspeed = try gpa.alloc(f32, total);
+        defer gpa.free(sspeed);
+        var prev_x: Vec3 = .{ 0, 0, 0 };
         for (0..total) |k| {
             const seg = @min(k / samples, n - 2);
             const t = @as(f32, @floatFromInt(k - seg * samples)) / @as(f32, @floatFromInt(samples));
-            const sp = spline(ctrl, seg, t);
-            spos[k] = sp.pos;
-            stan[k] = sp.tan;
-        }
-        // initial reference from the first side vector
-        var r0 = sides[0] - math.scale(stan[0], math.dot(sides[0], stan[0]));
-        if (math.dot(r0, r0) < 1e-6) r0 = math.cross(stan[0], .{ 0, 1, 0 });
-        if (math.dot(r0, r0) < 1e-6) r0 = math.cross(stan[0], .{ 1, 0, 0 });
-        sref[0] = math.normalize(r0);
-        for (1..total) |k| {
-            // double-reflection parallel transport (Wang et al. 2008)
-            const v1 = spos[k] - spos[k - 1];
-            const c1 = math.dot(v1, v1);
-            var rl = sref[k - 1];
-            var tl = stan[k - 1];
-            if (c1 > 1e-12) {
-                rl = rl - math.scale(v1, 2 * math.dot(v1, rl) / c1);
-                tl = tl - math.scale(v1, 2 * math.dot(v1, tl) / c1);
+            const t2 = t * t;
+            const t3 = t2 * t;
+            const v = 1 - t;
+            // cubic B-spline basis and its derivative
+            const b0 = v * v * v / 6;
+            const b1 = (3 * t3 - 6 * t2 + 4) / 6;
+            const b2 = (-3 * t3 + 3 * t2 + 3 * t + 1) / 6;
+            const b3 = t3 / 6;
+            const d0 = -v * v / 2;
+            const d1 = (3 * t2 - 4 * t) / 2;
+            const d2 = (-3 * t2 + 2 * t + 1) / 2;
+            const d3 = t2 / 2;
+            const c0 = deBoor(bs, @as(isize, @intCast(seg)) - 1);
+            const c1 = deBoor(bs, @intCast(seg));
+            const c2 = deBoor(bs, @as(isize, @intCast(seg)) + 1);
+            const c3 = deBoor(bs, @as(isize, @intCast(seg)) + 2);
+            spos[k] = math.scale(c0, b0) + math.scale(c1, b1) + math.scale(c2, b2) + math.scale(c3, b3);
+            var tan = math.scale(c0, d0) + math.scale(c1, d1) + math.scale(c2, d2) + math.scale(c3, d3);
+            const speed = math.length(tan);
+            if (speed < 1e-6) tan = ctrl[seg + 1] - ctrl[seg] else tan = math.scale(tan, 1 / speed);
+            tan = math.normalize(tan);
+            sspeed[k] = @max(speed, 1e-4);
+            const n0 = nrm[clampIdx(@as(isize, @intCast(seg)) - 1, n)];
+            const n1 = nrm[seg];
+            const n2 = nrm[clampIdx(@as(isize, @intCast(seg)) + 1, n)];
+            const n3 = nrm[clampIdx(@as(isize, @intCast(seg)) + 2, n)];
+            var x = math.scale(n0, b0) + math.scale(n1, b1) + math.scale(n2, b2) + math.scale(n3, b3);
+            x = x - math.scale(tan, math.dot(x, tan));
+            if (math.dot(x, x) < 1e-8) {
+                x = prev_x - math.scale(tan, math.dot(prev_x, tan));
+                if (math.dot(x, x) < 1e-8) x = math.cross(tan, .{ 0, 1, 0 });
             }
-            const v2 = stan[k] - tl;
-            const c2 = math.dot(v2, v2);
-            var rk = rl;
-            if (c2 > 1e-12) rk = rl - math.scale(v2, 2 * math.dot(v2, rl) / c2);
-            rk = rk - math.scale(stan[k], math.dot(rk, stan[k]));
-            if (math.dot(rk, rk) < 1e-8) rk = math.cross(stan[k], .{ 0, 1, 0 });
-            sref[k] = math.normalize(rk);
-        }
-        // --- twist angle of each residue's side vector in the transported frame, unwrapped
-        const phi = try gpa.alloc(f32, n);
-        defer gpa.free(phi);
-        var prev: f32 = 0;
-        for (0..n) |i| {
-            const k = i * samples;
-            const bin = math.cross(stan[k], sref[k]);
-            var a = std.math.atan2(math.dot(sides[i], bin), math.dot(sides[i], sref[k]));
-            if (i > 0) {
-                while (a - prev > std.math.pi) a -= 2 * std.math.pi;
-                while (a - prev < -std.math.pi) a += 2 * std.math.pi;
-            }
-            phi[i] = a;
-            prev = a;
+            x = math.normalize(x);
+            prev_x = x;
+            stan[k] = tan;
+            sx[k] = x;
+            sy[k] = math.normalize(math.cross(tan, x));
         }
 
         // --- extrude
-        var prev_ring_start: ?u32 = null;
+        var prev_ring: ?u32 = null;
+        var cap_done = false;
         for (0..total) |k| {
             const seg = @min(k / samples, n - 2);
-            const t = @as(f32, @floatFromInt(k - seg * samples)) / @as(f32, @floatFromInt(samples));
-            const a = pts_in[seg];
-            const b = pts_in[seg + 1];
-            const last_seg = seg + 2 == n;
-            const ang = spline1(phi, seg, t);
-            const x = math.normalize(math.scale(sref[k], @cos(ang)) + math.scale(math.cross(stan[k], sref[k]), @sin(ang)));
-            const y = math.normalize(math.cross(stan[k], x));
-
-            // cross-sections of both residues, with arrow handling, blended by t
-            var sa = e.sectionOf(a);
-            var sb = e.sectionOf(b);
-            var blend = t;
-            if (a.arrow) {
-                // arrow: wide base at the strand's last residue tapering to a point at the next one
-                const tip_w = opts.coil_radius;
-                sa = .{ .shape = .ribbon, .hw = opts.arrow_width / 2, .ht = opts.thickness / 2, .pipe = opts.pipe_radius };
-                sb = .{ .shape = .ribbon, .hw = tip_w * 0.5, .ht = opts.thickness / 2, .pipe = @min(opts.pipe_radius, tip_w * 0.5) };
-                if (last_seg) blend = t else blend = @min(t * 1.15, 1);
-            } else if (b.arrow and !last_seg) {
-                // widen into the arrow base over the last part of the preceding segment
-                sb = .{ .shape = .ribbon, .hw = opts.arrow_width / 2, .ht = opts.thickness / 2, .pipe = opts.pipe_radius };
-                blend = if (t < 0.7) 0 else (t - 0.7) / 0.3;
-            } else if (sa.shape != sb.shape) {
-                // kind change: switch over the middle of the segment
-                blend = std.math.clamp((t - 0.3) / 0.4, 0, 1);
+            const u = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(samples));
+            const atom = if (u - @as(f32, @floatFromInt(seg)) < 0.5) pts_in[seg].atom else pts_in[seg + 1].atom;
+            // an arrow starts exactly at this sample: close the strand with a wide base ring
+            const arrow_here = pts_in[@min(@as(usize, @intFromFloat(@round(u))), n - 1)].ss == .strand and
+                @abs(u - arrow_start[@min(@as(usize, @intFromFloat(@round(u))), n - 1)]) < 1e-3 and k > 0;
+            if (arrow_here) {
+                const narrow = try e.emitRing(mesh, pts_in, arrow_start, arrow_end, spos[k], stan[k], sx[k], sy[k], sspeed[k], u - 1e-3, atom, 0, 0);
+                if (prev_ring) |pr| try connectRings(gpa, mesh, pr, narrow, @intCast(ring_n));
+                prev_ring = narrow;
             }
-            const ra = try e.cachedRing(sa);
-            const rb = try e.cachedRing(sb);
-            const atom = if (t < 0.5) a.atom else b.atom;
-            const ring_start: u32 = @intCast(mesh.vertices.items.len);
-            for (0..ring_n) |ri| {
-                const pa = ra[ri];
-                const pb = rb[ri];
-                const px = pa.x * (1 - blend) + pb.x * blend;
-                const py = pa.y * (1 - blend) + pb.y * blend;
-                var nxp = pa.nx * (1 - blend) + pb.nx * blend;
-                var nyp = pa.ny * (1 - blend) + pb.ny * blend;
-                const nl = @sqrt(nxp * nxp + nyp * nyp);
-                if (nl > 1e-6) {
-                    nxp /= nl;
-                    nyp /= nl;
-                }
-                const pos = spos[k] + math.scale(x, px) + math.scale(y, py);
-                const nrm = math.normalize(math.scale(x, nxp) + math.scale(y, nyp));
-                try mesh.vertices.append(gpa, .{ .pos = .{ pos[0], pos[1], pos[2] }, .normal = .{ nrm[0], nrm[1], nrm[2] }, .atom = atom });
-            }
-            if (prev_ring_start) |prs| {
-                for (0..ring_n) |ri| {
-                    const r0i: u32 = @intCast(ri);
-                    const r1i: u32 = @intCast((ri + 1) % ring_n);
-                    try mesh.indices.appendSlice(gpa, &.{ prs + r0i, ring_start + r0i, prs + r1i, prs + r1i, ring_start + r0i, ring_start + r1i });
-                }
-            } else {
+            const dw = e.widthSlope(pts_in, arrow_start, arrow_end, u, sspeed[k], samples);
+            const ring_start = try e.emitRing(mesh, pts_in, arrow_start, arrow_end, spos[k], stan[k], sx[k], sy[k], sspeed[k], if (arrow_here) u + 1e-3 else u, atom, dw[0], dw[1]);
+            if (prev_ring) |pr| {
+                try connectRings(gpa, mesh, pr, ring_start, @intCast(ring_n));
+            } else if (!cap_done) {
                 try capRing(gpa, mesh, ring_start, @intCast(ring_n), -stan[k]);
+                cap_done = true;
             }
-            prev_ring_start = ring_start;
+            prev_ring = ring_start;
         }
-        if (prev_ring_start) |prs| try capRing(gpa, mesh, prs, @intCast(ring_n), stan[total - 1]);
+        if (prev_ring) |pr| try capRing(gpa, mesh, pr, @intCast(ring_n), stan[total - 1]);
+    }
+
+    /// Blended section at trace parameter `u` (smoothstep between the two residues of the segment).
+    fn sectionBlend(e: *Extruder, pts: []const Point, arrow_start: []const f32, arrow_end: []const f32, u: f32, out_a: *Section, out_b: *Section) f32 {
+        const n = pts.len;
+        const seg = @min(@as(usize, @intFromFloat(@max(u, 0))), n - 2);
+        const w = u - @as(f32, @floatFromInt(seg));
+        out_a.* = e.sectionAt(pts, arrow_start, arrow_end, seg, u);
+        out_b.* = e.sectionAt(pts, arrow_start, arrow_end, seg + 1, u);
+        const same = pts[seg].ss == pts[seg + 1].ss and pts[seg].nucleic == pts[seg + 1].nucleic;
+        if (same) return if (w < 0.5) 0 else 1;
+        return if (pts[seg].ss == .strand) smoothstep(0.5, 0.85, w) else smoothstep(0.2, 0.8, w);
+    }
+
+    /// d(half-width)/ds and d(half-thickness)/ds along the trace (tilts normals on tapering arrows).
+    fn widthSlope(e: *Extruder, pts: []const Point, arrow_start: []const f32, arrow_end: []const f32, u: f32, speed: f32, samples: usize) [2]f32 {
+        const n = pts.len;
+        const eps: f32 = 0.02;
+        const ua = @max(u - eps, 0);
+        const ub = @min(u + eps, @as(f32, @floatFromInt(n - 1)));
+        var a0: Section = undefined;
+        var b0: Section = undefined;
+        var a1: Section = undefined;
+        var b1: Section = undefined;
+        const f0 = e.sectionBlend(pts, arrow_start, arrow_end, ua, &a0, &b0);
+        const f1 = e.sectionBlend(pts, arrow_start, arrow_end, ub, &a1, &b1);
+        const hw0 = a0.hw * (1 - f0) + b0.hw * f0;
+        const hw1 = a1.hw * (1 - f1) + b1.hw * f1;
+        const ht0 = a0.ht * (1 - f0) + b0.ht * f0;
+        const ht1 = a1.ht * (1 - f1) + b1.ht * f1;
+        _ = samples;
+        const ds = @max(ub - ua, 1e-6) * speed; // speed = |dP/du| in Å per residue unit
+        return .{ (hw1 - hw0) / ds, (ht1 - ht0) / ds };
+    }
+
+    /// Emit one ring at trace parameter `u`; returns its first vertex index.
+    fn emitRing(e: *Extruder, mesh: *Mesh, pts: []const Point, arrow_start: []const f32, arrow_end: []const f32, pos: Vec3, tan: Vec3, x: Vec3, y: Vec3, speed: f32, u: f32, atom: u32, dw: f32, dh: f32) !u32 {
+        _ = speed;
+        var sa: Section = undefined;
+        var sb: Section = undefined;
+        const f = e.sectionBlend(pts, arrow_start, arrow_end, u, &sa, &sb);
+        const ra = try e.cachedRing(sa);
+        const rb = try e.cachedRing(sb);
+        const ring_n = e.opts.ring;
+        const start: u32 = @intCast(mesh.vertices.items.len);
+        for (0..ring_n) |ri| {
+            const pa = ra[ri];
+            const pb = rb[ri];
+            const px = pa.x * (1 - f) + pb.x * f;
+            const py = pa.y * (1 - f) + pb.y * f;
+            var nxp = pa.nx * (1 - f) + pb.nx * f;
+            var nyp = pa.ny * (1 - f) + pb.ny * f;
+            const nl = @sqrt(nxp * nxp + nyp * nyp);
+            if (nl > 1e-6) {
+                nxp /= nl;
+                nyp /= nl;
+            }
+            const p = pos + math.scale(x, px) + math.scale(y, py);
+            // where the section widens/narrows along the trace, tilt the normal (arrow taper)
+            const tilt = @abs(nxp) * dw + @abs(nyp) * dh;
+            const nv = math.normalize(math.scale(x, nxp) + math.scale(y, nyp) - math.scale(tan, tilt));
+            try mesh.vertices.append(e.gpa, .{ .pos = .{ p[0], p[1], p[2] }, .normal = .{ nv[0], nv[1], nv[2] }, .atom = atom });
+        }
+        return start;
     }
 };
+
+fn smoothstep(a: f32, b: f32, t: f32) f32 {
+    const r = std.math.clamp((t - a) / (b - a), 0, 1);
+    return r * r * (3 - 2 * r);
+}
+
+fn clampIdx(i: isize, n: usize) usize {
+    return @intCast(std.math.clamp(i, 0, @as(isize, @intCast(n)) - 1));
+}
+
+/// De Boor point with mirrored extrapolation beyond the ends (the curve then passes through them).
+fn deBoor(bs: []const Vec3, i: isize) Vec3 {
+    const n: isize = @intCast(bs.len);
+    if (i < 0) return math.scale(bs[0], 2) - bs[1];
+    if (i >= n) return math.scale(bs[bs.len - 1], 2) - bs[bs.len - 2];
+    return bs[@intCast(i)];
+}
+
+fn connectRings(gpa: std.mem.Allocator, mesh: *Mesh, a: u32, b: u32, ring_n: u32) !void {
+    for (0..ring_n) |ri| {
+        const r0: u32 = @intCast(ri);
+        const r1: u32 = @intCast((ri + 1) % ring_n);
+        try mesh.indices.appendSlice(gpa, &.{ a + r0, b + r0, a + r1, a + r1, b + r0, b + r1 });
+    }
+}
 
 /// Close a tube end with a fan whose normal is `nrm` (duplicates the ring with flat normals).
 fn capRing(gpa: std.mem.Allocator, mesh: *Mesh, ring_start: u32, ring_n: u32, nrm_in: Vec3) !void {
@@ -579,8 +675,8 @@ test "crambin cartoon mesh" {
     @memset(s.atom_repr, .{ .cartoon = true });
     var mesh = try build(gpa, &s, .{});
     defer mesh.deinit(gpa);
-    // 46 residues × 8 samples × 24 ring (+ caps) ≈ 8.7k vertices
-    try std.testing.expect(mesh.vertices.items.len > 8000 and mesh.vertices.items.len < 10000);
+    // 46 residues × 10 samples × 24 ring (+ caps, arrow bases) ≈ 11k vertices
+    try std.testing.expect(mesh.vertices.items.len > 10000 and mesh.vertices.items.len < 13000);
     try std.testing.expect(mesh.indices.items.len % 3 == 0);
     for (mesh.vertices.items) |v| {
         for (v.pos) |x| try std.testing.expect(std.math.isFinite(x));
@@ -609,7 +705,7 @@ test "ring widths never pinch along a strand" {
     var pts: [8]Point = undefined;
     for (&pts, 0..) |*p, i| {
         const fi: f32 = @floatFromInt(i);
-        p.* = .{ .pos = .{ fi * 3.3, 0, 0 }, .side = .{ 0, if (i % 2 == 0) 1 else -1, 0.2 }, .ss = .strand, .atom = 0, .arrow = false, .nucleic = false };
+        p.* = .{ .pos = .{ fi * 3.3, 0, 0 }, .side = .{ 0, if (i % 2 == 0) 1 else -1, 0.2 }, .has_side = true, .ss = .strand, .atom = 0, .arrow = false, .nucleic = false };
         p.side = math.normalize(p.side);
     }
     var mesh: Mesh = .{};
@@ -620,7 +716,7 @@ test "ring widths never pinch along a strand" {
     // every ring (24 vertices) of the first 5 residues spans the full strand width
     const ring_n = 24;
     var k: usize = 0;
-    while (k < 5 * 8) : (k += 1) {
+    while (k < 5 * 10) : (k += 1) {
         const base = if (k == 0) 0 else 25 + (k - 1) * ring_n; // the first ring is followed by a 25-vertex cap
         var lo: f32 = 1e9;
         var hi: f32 = -1e9;
