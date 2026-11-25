@@ -58,6 +58,7 @@ pub const Options = struct {
     pub fn forResidueCount(n: usize) Options {
         if (n > 100_000) return .{ .samples = 2, .ring = 8 };
         if (n > 20_000) return .{ .samples = 4, .ring = 12 };
+        if (n > 5_000) return .{ .samples = 6, .ring = 16 };
         return .{};
     }
 };
@@ -311,6 +312,10 @@ const Extruder = struct {
     opts: Options,
     ring_a: []ProfilePoint,
     ring_b: []ProfilePoint,
+    /// Cached rings of recently used sections (there are only a handful of distinct ones).
+    cache: [8]struct { sec: Section, ring: []ProfilePoint } = undefined,
+    cache_len: usize = 0,
+    cache_next: usize = 0,
 
     fn init(gpa: std.mem.Allocator, opts: Options) Extruder {
         return .{ .gpa = gpa, .opts = opts, .ring_a = &.{}, .ring_b = &.{} };
@@ -319,6 +324,23 @@ const Extruder = struct {
     fn deinit(e: *Extruder) void {
         if (e.ring_a.len > 0) e.gpa.free(e.ring_a);
         if (e.ring_b.len > 0) e.gpa.free(e.ring_b);
+        for (e.cache[0..e.cache_len]) |c| e.gpa.free(c.ring);
+    }
+
+    /// Ring of `sec` from the cache (computing it on a miss).
+    fn cachedRing(e: *Extruder, sec: Section) ![]const ProfilePoint {
+        for (e.cache[0..e.cache_len]) |c| if (std.meta.eql(c.sec, sec)) return c.ring;
+        const ring_mem = try e.gpa.alloc(ProfilePoint, e.opts.ring);
+        e.ring(sec, ring_mem);
+        if (e.cache_len < e.cache.len) {
+            e.cache[e.cache_len] = .{ .sec = sec, .ring = ring_mem };
+            e.cache_len += 1;
+            return ring_mem;
+        }
+        e.gpa.free(e.cache[e.cache_next].ring);
+        e.cache[e.cache_next] = .{ .sec = sec, .ring = ring_mem };
+        e.cache_next = (e.cache_next + 1) % e.cache.len;
+        return ring_mem;
     }
 
     fn sectionOf(e: *const Extruder, pt: Point) Section {
@@ -486,13 +508,13 @@ const Extruder = struct {
                 // kind change: switch over the middle of the segment
                 blend = std.math.clamp((t - 0.3) / 0.4, 0, 1);
             }
-            e.ring(sa, e.ring_a);
-            e.ring(sb, e.ring_b);
+            const ra = try e.cachedRing(sa);
+            const rb = try e.cachedRing(sb);
             const atom = if (t < 0.5) a.atom else b.atom;
             const ring_start: u32 = @intCast(mesh.vertices.items.len);
             for (0..ring_n) |ri| {
-                const pa = e.ring_a[ri];
-                const pb = e.ring_b[ri];
+                const pa = ra[ri];
+                const pb = rb[ri];
                 const px = pa.x * (1 - blend) + pb.x * blend;
                 const py = pa.y * (1 - blend) + pb.y * blend;
                 var nxp = pa.nx * (1 - blend) + pb.nx * blend;
