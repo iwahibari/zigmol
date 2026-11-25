@@ -99,6 +99,19 @@ jobs:
           mkdir -p "$XDG_CONFIG_HOME/zigmol/plugins" && cp -r zig-out/plugins/hello "$XDG_CONFIG_HOME/zigmol/plugins/"
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 6 --ui plugin --screenshot plugin-prompt.ppm 2>&1 | grep -q "waits for permission"
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 30 --ui plugin --plugin-dir zig-out/plugins --cmd "plugin approve hello; contactmap 7" --screenshot plugin-tab.ppm 2>&1 | grep -q "contact pairs"
+      - name: analysis, surface, SDF/MOL2 and sessions (headless)
+        env:
+          ZIGMOL_NO_SETTINGS: 1
+        run: |
+          ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --cmd "open tests/fixtures/ethanol.sdf; open tests/fixtures/benzene.mol2; hbonds; contacts :1 cutoff 4; measure distance :10@CA | :20@CA; measure sasa; show #1 surface; save m6.zms" --size 320x240 --render m6a.png 2>&1 | tee m6.log
+          grep -q "hydrogen bond(s)" m6.log && grep -q "15.60 Å" m6.log && grep -q "surface: #1" m6.log && grep -q "saved session" m6.log
+          ./zig-out/bin/zigmol --cmd "open m6.zms; open tests/fixtures/1crn.cif; align #4 #1; measure list" --size 320x240 --render m6b.png 2>&1 | tee m6b.log
+          grep -q "restored session" m6b.log && grep -q "RMSD" m6b.log
+      - name: terminal tab (bash prompt via pty) and plugin screens
+        env:
+          XDG_CONFIG_HOME: ${{ runner.temp }}/cfg-term
+        run: |
+          xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 60 --ui terminal --screenshot terminal.ppm 2>&1 | grep -q "terminal: /"
       - name: golden image tests (headless, lavapipe)
         run: zig build golden -Doptimize=ReleaseSafe
       - name: upload golden renders

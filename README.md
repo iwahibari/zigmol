@@ -88,6 +88,18 @@ zig build plugins                      # サンプルを zig-out/plugins/ にビ
 zigmol 1crn --plugin-dir zig-out/plugins --cmd "contactmap 8"
 ```
 
+## 解析・保存・terminal（M6）
+
+- **analysis タブ / コマンド**: `measure distance|angle|dihedral <spec>`、`measure sasa [spec]`、`hbonds [spec] [cutoff Å]`、
+  `contacts [spec] [cutoff Å]`、`align #2 #1`（CA の Kabsch 重ね合わせ、RMSD、undo 可）。結果は analysis タブの表に出て、
+  行をクリックすると 3D ビューが移動する。距離・角度は破線と値ラベル、水素結合は破線で描かれる（`measure clear`、`hbonds clear`）。
+- **surface**: `show [spec] surface` でガウス分子表面（ワーカースレッドで生成、原子の色・ピッキングに追従）。preset 3 は surface + electrostatic。
+- **セッション**: `save session.zms` / `open session.zms`。元ファイルを読み直し、表示・色・ラベル・選択・カメラ・設定・計測を復元する。
+- **SDF / MOL2**: `open ligand.sdf`、`open ligand.mol2`（結合はファイルの結合ブロック、MOL2 の部分電荷は b-factor 列）。
+- **terminal タブ**: OS 既定のシェル（`setting terminal.shell` で上書き）を最後に開いたファイルのフォルダで起動する端末。
+  256 色・true color、スクロールバック、ドラッグ選択と Ctrl+Shift+C / Ctrl+Shift+V。端末内で `zigmol open model.cif` と打つと
+  起動中のウィンドウで開く（MCP と同じ IPC）。LLM とプラグインは端末に入力できない。
+
 ## 進捗
 
 - [x] M0 基盤: ウィンドウ（GLFW 3.4）、wgpu-native（Vulkan / D3D12）、Dear ImGui、モックどおりの画面枠、CI、GPU層スパイク
@@ -98,5 +110,5 @@ zigmol 1crn --plugin-dir zig-out/plugins --cmd "contactmap 8"
       SDF ラベル、画像出力（任意解像度・透過・タイル分割）、ヘッドレス描画とゴールデン画像テスト
 - [x] M4 チャットとMCP: 共通ツール定義、APIキー直結チャット（Anthropic / OpenAI 互換、ストリーミング）、`zigmol mcp`、ローカル IPC、ターン単位の undo
 - [x] M5 プラグイン: WAMR 組み込み、ホスト API v1、権限承認、plugin タブ（パネル UI）、Zig / C SDK、サンプル 2 本
-- [ ] M6 解析と保存
+- [x] M6 解析と保存: surface、距離・角度・水素結合・接触・SASA、Kabsch 重ね合わせ、セッション保存/復元、SDF/MOL2、terminal タブ（PTY/ConPTY + 自前端末エミュレータ）
 - [ ] M7 トラジェクトリ

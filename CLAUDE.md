@@ -14,7 +14,12 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - docs/commands.md の再生成: zig build docs（レジストリ src/cmd/commands.zig から生成。手で編集しない）
 - ゴールデン画像テスト: zig build golden（tests/golden/cases.txt をヘッドレスで描画し参照 PNG と比較。描画結果は zig-out/golden/）。
   描画を意図して変えたら zig build golden-update で参照を更新し、差分を報告する。
-- ヘッドレス描画: zigmol <file> --cmd "…" --render out.png --size WxH（ウィンドウ不要。CI の lavapipe でも動く）
+- ヘッドレス描画: zigmol <file> --cmd "…" --render out.png --size WxH（ウィンドウ不要。CI の lavapipe でも動く）。
+  ヘッドレスではコマンドの結果も log に出る（surface の生成完了を待ってから描画する）。
+- 解析（M6）: measure / hbonds / contacts / align は src/core/analysis.zig の純関数を src/cmd/commands.zig から呼ぶ。
+  結果表は engine.results（analysis タブ）、描画される計測は scene.measures（app.syncMeasures が破線とラベルに変換）。
+- セッション: save x.zms / open x.zms（src/io/session.zig、JSON + RLE）。terminal タブ: src/terminal/（pty / vt / terminal）。
+  端末内から `zigmol open <file>` で起動中のウィンドウに開かせる（IPC）。
 - チャット経路の確認: python3 tests/agent/fake_llm.py 8765 を起動し、zigmol 4hhb --cmd "setting agent.provider openai; setting agent.endpoint http://127.0.0.1:8765/v1" --ask "リガンド周辺をスティック表示して" --frames 2000（ターン終了後に transcript を出力して終了）。
   MCP 経路: GUI を起動したまま printf '<JSON-RPC 行>' | zigmol mcp（ZIGMOL_SOCKET でソケットを指定できる）。
 - 単体テストの絞り込み: zig build test -Dtest-filter="テスト名の一部"
@@ -53,6 +58,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - GPU呼び出しは src/render の中だけ。他モジュールからwgpuを直接呼ばない。
   描画の流れ: mol_renderer（ジオメトリ → G バッファ）→ post（AO・輪郭線・深度キュー・合成・FXAA）→ labels（SDF 文字）。
   新しい表示要素は G バッファ（色＋法線＋深度）に描けば後処理が自動で効く。
+  surface は src/render/surface.zig（CPU、ガウス密度 + surface nets）を src/render/surface_jobs.zig のワーカーで作り、
+  app.requestSurfaces/collectSurfaces が世代を照合してアップロードする。
+- terminal タブのシェルに入力できるのはユーザーのキー入力だけ（LLM・プラグイン・コマンドからは書き込まない）。
 - 依存ライブラリを追加する前に必ず確認を取る。
 
 ## テスト

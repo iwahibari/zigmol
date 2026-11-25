@@ -5,3 +5,6 @@ crn_spheres   | tests/fixtures/1crn.pdb | hide; show spheres; set lighting flat;
 f2b_preset2   | tests/fixtures/5f2b.cif | preset 2
 f2b_lowq      | tests/fixtures/5f2b.cif | set quality low; set bg #202830; turn y 60
 crn_labels    | tests/fixtures/1crn.pdb | hide; show sticks; label :1-8 residues; label :20@CA atoms; set bg white; zoom 1.6
+crn_surface   | tests/fixtures/1crn.pdb | hide; show surface; color bychain; set lighting soft
+crn_measures  | tests/fixtures/1crn.pdb | hbonds; select :10@CA; select add :20@CA; measure distance sel; select :5@N; select add :5@CA; select add :5@C; measure angle sel; select clear; zoom 1.3
+f2b_ligand_sdf| tests/fixtures/ethanol.sdf | show ballstick; color byelement; set bg white; zoom 0.8
