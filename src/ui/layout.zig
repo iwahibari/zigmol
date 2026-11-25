@@ -15,6 +15,7 @@ const Scene = @import("../core/scene.zig").Scene;
 const structure = @import("../core/structure.zig");
 const Settings = @import("../platform/settings.zig").Settings;
 const Chat = @import("../agent/chat.zig").Chat;
+const PluginManager = @import("../plugin/manager.zig").Manager;
 const Picker = @import("color_picker.zig").Picker;
 const SettingsWindow = @import("settings_window.zig").SettingsWindow;
 const sequence = @import("sequence.zig");
@@ -64,6 +65,7 @@ pub const Context = struct {
     fps: f32,
     rss_kb: ?u64,
     chat: *Chat,
+    plugins: *PluginManager,
     /// Connected `zigmol mcp` clients (null = not listening).
     mcp_connections: ?u32 = null,
     /// Output: 3D view rectangle (logical pixels) and the mouse interaction that happened in it.
@@ -704,11 +706,116 @@ fn drawAnalysisTab(ctx: *Context) void {
 
 fn drawPluginTab(ctx: *Context) void {
     const s = ctx.scale;
-    w.textColored(theme.text_muted, "No plugins installed (M5: WASM plugins from ~/.config/zigmol/plugins).");
-    c.igDummy(w.v2(0, 8 * s));
-    if (w.outlineButton("##plugin-install", "install from file…", s)) log.command(.gui, "plugin install (M5)");
+    const mgr = ctx.plugins;
+    var id_buf: [64]u8 = undefined;
+    var cb: [1100]u8 = undefined;
+    const x0 = c.igGetCursorScreenPos().x;
+    const x1 = x0 + c.igGetContentRegionAvail().x;
+    var y = c.igGetCursorScreenPos().y;
+    const row_h = (7 + 24 + 7) * s;
+    if (mgr.plugins.items.len == 0) {
+        c.igSetCursorScreenPos(w.v2(x0, y));
+        w.textColored(theme.text_muted, if (mgr.runtime_ok) "No plugins installed." else "Plugin runtime unavailable.");
+        y += row_h;
+    }
+    for (mgr.plugins.items, 0..) |p, i| {
+        const status = p.getStatus();
+        c.igSetCursorScreenPos(w.v2(x0, y + (row_h - c.igGetTextLineHeight()) / 2));
+        w.pushFont(ctx.font_mono, theme.font_mono);
+        w.textSlice(p.name());
+        w.popFont();
+        // right-aligned actions
+        const actions: []const []const u8 = switch (status) {
+            .pending_permission => &.{ "deny", "allow" },
+            .unloaded => &.{ "unload", "allow" },
+            else => &.{ "unload", "reload" },
+        };
+        var actions_w: f32 = 0;
+        for (actions) |label| actions_w += w.textSize(label).x + 26 * s;
+        c.igSetCursorScreenPos(w.v2(x0 + 120 * s, y + (row_h - c.igGetTextLineHeight()) / 2));
+        w.pushFont(ctx.font_ui, theme.font_small);
+        c.igPushClipRect(w.v2(x0, y), w.v2(x1 - actions_w, y + row_h), true);
+        var pb: [256]u8 = undefined;
+        switch (status) {
+            .pending_permission => w.textColored(theme.warn_yellow, w.fmtZ(&cb, "asks for: {s}", .{p.man.permissionText(&pb)})),
+            .failed => w.textColored(theme.err_red, w.fmtZ(&cb, "failed: {s}", .{p.errorText()})),
+            .unloaded => w.textColored(theme.text_muted, "disabled"),
+            .loading => w.textColored(theme.text_muted, "loading…"),
+            .ready => w.textColored(theme.text_muted, w.fmtZ(&cb, "{s} · {s}", .{ p.man.version, p.man.permissionText(&pb) })),
+        }
+        c.igPopClipRect();
+        w.popFont();
+        var bx = x1;
+        for (actions, 0..) |label, k| {
+            const bw = w.textSize(label).x + 20 * s;
+            bx -= bw;
+            c.igSetCursorScreenPos(w.v2(bx, y + 7 * s));
+            if (w.outlineButton(w.fmtZ(&id_buf, "##plugin-{d}-{d}", .{ i, k }), label, s)) {
+                const sub: []const u8 = if (std.mem.eql(u8, label, "allow")) "approve" else label;
+                _ = ctx.engine.run(.gui, w.fmtZ(&cb, "plugin {s} {s}", .{ sub, p.name() }));
+                return; // the list may have changed
+            }
+            bx -= 6 * s;
+        }
+        y += row_h;
+        w.hline(x0, x1, y - 1, theme.border);
+        // the plugin's panel widgets
+        if (status == .ready and p.panel.items.len > 0) {
+            y += 6 * s;
+            for (p.panel.items, 0..) |*widget, k| {
+                c.igSetCursorScreenPos(w.v2(x0 + 12 * s, y));
+                switch (widget.*) {
+                    .label => |t| {
+                        c.igPushTextWrapPos(x1);
+                        w.textSlice(t);
+                        c.igPopTextWrapPos();
+                        y = c.igGetItemRectMax().y + 6 * s;
+                    },
+                    .button => |b| {
+                        if (w.outlineButton(w.fmtZ(&id_buf, "##pw-{d}-{d}", .{ i, k }), b.label, s)) mgr.panelEvent(p, b.id, 0);
+                        y = c.igGetItemRectMax().y + 6 * s;
+                    },
+                    .slider => |*sl| {
+                        w.pushFont(ctx.font_ui, theme.font_small);
+                        w.textColored(theme.text_muted, sl.label);
+                        w.popFont();
+                        c.igSameLine(0, 8 * s);
+                        c.igSetNextItemWidth(@min(220 * s, x1 - c.igGetCursorScreenPos().x));
+                        _ = c.igSliderFloat(w.fmtZ(&id_buf, "##pw-{d}-{d}", .{ i, k }), &sl.value, sl.min, sl.max, "%.1f", c.ImGuiSliderFlags_AlwaysClamp);
+                        if (c.igIsItemDeactivatedAfterEdit()) mgr.panelEvent(p, sl.id, sl.value);
+                        y = c.igGetItemRectMax().y + 6 * s;
+                    },
+                    .table => |t| {
+                        w.pushFont(ctx.font_mono, theme.font_mono);
+                        var rows = std.mem.splitScalar(u8, t, '\n');
+                        var ry = y;
+                        while (rows.next()) |row| {
+                            var cells = std.mem.splitScalar(u8, row, '\t');
+                            var cx = x0 + 12 * s;
+                            while (cells.next()) |cell| {
+                                c.igSetCursorScreenPos(w.v2(cx, ry));
+                                w.textSlice(cell);
+                                cx += @max(w.textSize(cell).x + 16 * s, 120 * s);
+                            }
+                            ry += c.igGetTextLineHeight() + 3 * s;
+                        }
+                        w.popFont();
+                        y = ry + 6 * s;
+                    },
+                }
+            }
+            w.hline(x0, x1, y - 1, theme.border);
+        }
+    }
+    c.igSetCursorScreenPos(w.v2(x0, y + 12 * s));
+    if (w.outlineButton("##plugin-reload-all", "rescan plugins folder", s)) _ = ctx.engine.run(.gui, "plugin rescan");
     c.igSameLine(0, 8 * s);
-    if (w.outlineButton("##plugin-folder", "open plugins folder", s)) log.command(.gui, "plugin folder (M5)");
+    if (w.outlineButton("##plugin-list", "list", s)) _ = ctx.engine.run(.gui, "plugin list");
+    w.pushFont(ctx.font_ui, theme.font_small);
+    c.igPushTextWrapPos(0);
+    w.textColored(theme.text_muted, "Plugins run in a WASM sandbox and may only use the permissions they declare. Install one by copying its folder (plugin.toml + plugin.wasm) into ~/.config/zigmol/plugins/.");
+    c.igPopTextWrapPos();
+    w.popFont();
 }
 
 // ---------------------------------------------------------------- lower tabs
@@ -982,7 +1089,7 @@ fn submit(ctx: *Context) void {
         .chat => {
             var aw: std.Io.Writer.Allocating = .init(ctx.gpa);
             defer aw.deinit();
-            ctx.engine.registry.help(&aw.writer, null) catch {};
+            ctx.engine.help(&aw.writer, null) catch {};
             ctx.chat.send(trimmed, aw.written()) catch |e| log.err("chat: {s}", .{@errorName(e)});
         },
         .log, .terminal => {},

@@ -28,6 +28,10 @@
             .url = "https://github.com/floooh/sokol/archive/09558a10085705e664eed01bdaf0a6cdadd960dd.tar.gz",
             .hash = "N-V-__8AAHYrhgCnp8pmsF7sTCnqAu9kGvxMb4ROiZZqR7IC",
         },
+        .wamr = .{
+            .url = "https://github.com/bytecodealliance/wasm-micro-runtime/archive/refs/tags/WAMR-2.4.1.tar.gz",
+            .hash = "N-V-__8AAPoFMQFZBGOLQEikMv9zpLnt8ew_4OPyEfp--6Ft",
+        },
     },
     .paths = .{
         "build.zig",

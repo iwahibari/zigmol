@@ -27,6 +27,8 @@ const loader = @import("io/loader.zig");
 const math = @import("render/math.zig");
 const Engine = @import("cmd/engine.zig").Engine;
 const Bridge = @import("agent/bridge.zig").Bridge;
+const PluginManager = @import("plugin/manager.zig").Manager;
+const overlay_mod = @import("render/overlay.zig");
 const tools = @import("agent/tools.zig");
 const Chat = @import("agent/chat.zig").Chat;
 const ipc = @import("platform/ipc.zig");
@@ -58,6 +60,11 @@ pub const Options = struct {
     socket_path: ?[]const u8 = null,
     /// Test hook: send this chat message after startup, wait for the turn, print the transcript, exit.
     ask: ?[]const u8 = null,
+    /// Extra plugin directories (each holding <name>/plugin.toml); loaded with permissions pre-approved.
+    plugin_dirs: [8][]const u8 = undefined,
+    plugin_dir_count: usize = 0,
+    /// WAMR log verbosity (ZIGMOL_PLUGIN_LOG=warning|verbose).
+    plugin_log: @import("plugin/runtime.zig").LogLevel = .err,
     /// Test hook: pick the atom at this view-relative logical pixel on frame 2 and log it.
     pick_test: ?[2]f32 = null,
     /// Commands to run after the file is opened (`;`-separated).
@@ -86,6 +93,7 @@ pub const App = struct {
     engine: Engine,
     bridge: Bridge,
     chat: Chat,
+    plugins: PluginManager,
     ipc_server: ?*ipc.Server = null,
     /// Empty environment used when the caller passed none.
     empty_env: std.process.Environ.Map,
@@ -131,6 +139,7 @@ pub const App = struct {
             .engine = undefined,
             .bridge = undefined,
             .chat = undefined,
+            .plugins = undefined,
             .empty_env = std.process.Environ.Map.init(gpa),
         };
         log.global = &self.log;
@@ -142,6 +151,8 @@ pub const App = struct {
         self.bridge = Bridge.init(gpa, io);
         if (!opts.headless) self.bridge.wake = Window.postEmptyEvent;
         self.chat = Chat.init(gpa, io, &self.bridge, &self.settings, opts.environ orelse &self.empty_env);
+        self.plugins = PluginManager.init(gpa, io, &self.bridge, &self.engine, &self.scene, &self.settings, opts.plugin_log);
+        self.engine.plugin_hook = .{ .ctx = &self.plugins, .run = PluginManager.hookRun };
         self.scene.default_repr = opts.repr;
         self.applySettings(true);
 
@@ -169,12 +180,22 @@ pub const App = struct {
         }
         errdefer if (!opts.headless) self.ui.deinit();
 
+        // plugins: ~/.config/zigmol/plugins/* (asks for permissions) and --plugin-dir (pre-approved, for scripts/CI)
+        if (opts.config_dir) |dir| {
+            var pb: [std.fs.max_path_bytes]u8 = undefined;
+            if (std.fmt.bufPrint(&pb, "{s}{c}plugins", .{ dir, std.fs.path.sep })) |pdir| self.plugins.scanHome(pdir) else |_| {}
+        }
+        for (opts.plugin_dirs[0..opts.plugin_dir_count]) |dir| self.plugins.scan(dir, true);
+        // let plugins register their commands before the startup command runs (init is milliseconds)
+        _ = self.plugins.waitIdle(if (opts.headless) 30_000 else 5_000);
+
         if (opts.file) |f| {
             if (!opts.headless) self.load_started_at = Window.time();
             var cb: [1024]u8 = undefined;
             _ = self.engine.run(.cmd, std.fmt.bufPrint(&cb, "open \"{s}\"", .{f}) catch "open");
         }
         if (opts.cmd) |line| _ = self.engine.run(.cmd, line);
+        if (opts.headless) _ = self.plugins.waitIdle(120_000);
         if (!opts.headless and self.settings.getBool("agent.mcp_enabled")) {
             if (opts.socket_path) |path| {
                 self.ipc_server = ipc.Server.start(gpa, io, &self.bridge, path) catch |e| blk: {
@@ -186,7 +207,7 @@ pub const App = struct {
         if (opts.ask) |q| {
             var aw: std.Io.Writer.Allocating = .init(gpa);
             defer aw.deinit();
-            self.engine.registry.help(&aw.writer, null) catch {};
+            self.engine.help(&aw.writer, null) catch {};
             self.state.lower_tab = .chat;
             self.chat.send(q, aw.written()) catch |e| log.err("chat: {s}", .{@errorName(e)});
         }
@@ -208,6 +229,7 @@ pub const App = struct {
             std.Thread.yield() catch {};
         }
         self.chat.deinit();
+        self.plugins.deinit();
         self.bridge.deinit();
         self.empty_env.deinit();
         if (!self.headless) self.ui.deinit();
@@ -408,6 +430,7 @@ pub const App = struct {
                 if (self.settings.poll()) self.applySettings(false);
             }
             self.chat.poll();
+            if (!self.plugins.idle()) self.pending_frames = @max(self.pending_frames, 1);
             if (self.bridge.pending()) {
                 _ = self.bridge.drain(self.toolHost());
                 self.pending_frames = @max(self.pending_frames, 2);
@@ -476,6 +499,18 @@ pub const App = struct {
             for (self.scene.models.items, 0..) |m, i| try self.labels.rebuild(i, m, self.labels_scale);
             d.labels = false;
         }
+        if (self.plugins.geometry_dirty) {
+            self.plugins.geometry_dirty = false;
+            var mesh: overlay_mod.Mesh = .{};
+            defer mesh.deinit(self.gpa);
+            const Ctx = struct { gpa: std.mem.Allocator, mesh: *overlay_mod.Mesh };
+            self.plugins.eachGeometry(Ctx{ .gpa = self.gpa, .mesh = &mesh }, struct {
+                fn f(ctx: Ctx, g: @import("plugin/host.zig").GeometryBatch) void {
+                    overlay_mod.addBatch(ctx.gpa, ctx.mesh, @enumFromInt(@intFromEnum(g.kind)), g.data, g.color) catch {};
+                }
+            }.f);
+            self.renderer.setOverlay(mesh.vertices.items, mesh.indices.items);
+        }
     }
 
     fn currentScale(self: *App) f32 {
@@ -486,6 +521,10 @@ pub const App = struct {
     fn pollEngine(self: *App) void {
         const e = &self.engine;
         if (e.needs_redraw or e.models_changed or e.settings_changed or self.scene.dirty.colors or self.scene.dirty.geometry or self.scene.dirty.models) {
+            self.pending_frames = @max(self.pending_frames, 2);
+        }
+        if (self.plugins.changed or self.plugins.geometry_dirty) {
+            self.plugins.changed = false;
             self.pending_frames = @max(self.pending_frames, 2);
         }
         e.needs_redraw = false;
@@ -607,6 +646,7 @@ pub const App = struct {
             .fps = self.fps,
             .rss_kb = self.rss_kb,
             .chat = &self.chat,
+            .plugins = &self.plugins,
             .mcp_connections = if (self.ipc_server) |srv| srv.connections.load(.monotonic) else null,
         };
         layout.draw(&ctx);

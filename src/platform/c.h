@@ -5,3 +5,4 @@
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
 #include "cimgui.h"
+#include "wasm_export.h"

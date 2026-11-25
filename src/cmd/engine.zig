@@ -143,6 +143,21 @@ pub const SaveRequest = struct {
     }
 };
 
+/// A command registered at run time (by a plugin). `run` receives the rest of the line.
+pub const DynCommand = struct {
+    name: []const u8,
+    description: []const u8,
+    ctx: ?*anyopaque,
+    run: *const fn (ctx: ?*anyopaque, args: []const u8, out: *[256]u8) ?usize,
+};
+
+/// The plugin manager, reached by the `plugin` command (set by the app).
+pub const PluginHook = struct {
+    ctx: *anyopaque,
+    /// `sub` is list/load/unload/reload/approve/deny; returns an arena-owned message.
+    run: *const fn (ctx: *anyopaque, arena: std.mem.Allocator, sub: []const u8, arg: []const u8) anyerror![]const u8,
+};
+
 pub const TranscriptLine = struct {
     kind: enum { input, output, err },
     text: []const u8,
@@ -286,6 +301,9 @@ pub const Engine = struct {
     preset: u8 = 1,
     /// Nesting depth of `run` scripts.
     script_depth: u8 = 0,
+    /// Commands added by plugins (names and descriptions are owned by the registrant).
+    dynamic: std.ArrayList(DynCommand) = .empty,
+    plugin_hook: ?PluginHook = null,
     /// Set by `save <image>`; the app renders and writes the files, then clears the list.
     pending_saves: std.ArrayList(SaveRequest) = .empty,
     /// Current undo group for commands issued by an LLM turn (0 = none); see beginTurn/endTurn.
@@ -307,7 +325,42 @@ pub const Engine = struct {
         self.transcript.deinit(self.gpa);
         self.pending.deinit(self.gpa);
         self.pending_saves.deinit(self.gpa);
+        self.dynamic.deinit(self.gpa);
         self.arena_state.deinit();
+    }
+
+    pub fn addDynamic(self: *Engine, cmd: DynCommand) !void {
+        for (self.dynamic.items) |*d| if (std.mem.eql(u8, d.name, cmd.name)) {
+            d.* = cmd;
+            return;
+        };
+        try self.dynamic.append(self.gpa, cmd);
+    }
+
+    /// Remove every dynamic command registered with `ctx` (a plugin being unloaded).
+    pub fn removeDynamic(self: *Engine, ctx: ?*anyopaque) void {
+        var i: usize = 0;
+        while (i < self.dynamic.items.len) {
+            if (self.dynamic.items[i].ctx == ctx) _ = self.dynamic.orderedRemove(i) else i += 1;
+        }
+    }
+
+    /// `help` text: the registry plus plugin commands (used by the chat prompt, MCP and the help tab).
+    pub fn help(self: *Engine, w: *std.Io.Writer, name: ?[]const u8) !void {
+        if (name) |n| if (self.findDynamic(n)) |d| {
+            try w.print("{s} (plugin command)\n  {s}", .{ d.name, d.description });
+            return;
+        };
+        try self.registry.help(w, name);
+        if (name == null and self.dynamic.items.len > 0) {
+            try w.writeAll("\nplugin commands:");
+            for (self.dynamic.items) |d| try w.print("\n{s}  {s}", .{ d.name, d.description });
+        }
+    }
+
+    pub fn findDynamic(self: *Engine, name: []const u8) ?*DynCommand {
+        for (self.dynamic.items) |*d| if (std.mem.eql(u8, d.name, name)) return d;
+        return null;
     }
 
     /// Forget undo/redo history (after open/close, when model indices change).
@@ -429,7 +482,15 @@ pub const Engine = struct {
         var ctx: Context = .{ .engine = self, .arena = arena, .source = source };
         var args: Args = .{ .line = text, .i = 0 };
         const name_tok = args.next() orelse return .{};
-        const cmd = self.registry.find(name_tok.text) orelse return ctx.failUnknown(name_tok, "command", self.registry.suggest(name_tok.text));
+        const cmd = self.registry.find(name_tok.text) orelse {
+            if (self.findDynamic(name_tok.text)) |d| {
+                // plugin commands are not undoable and run outside the undo recorder
+                var out: [256]u8 = @splat(0);
+                const n = d.run(d.ctx, args.rest(), &out) orelse return ctx.fail(null, "{s}", .{std.mem.sliceTo(&out, 0)});
+                return .{ .message = try arena.dupe(u8, out[0..n]) };
+            }
+            return ctx.failUnknown(name_tok, "command", self.registry.suggest(name_tok.text));
+        };
 
         self.pending.deinit(self.gpa);
         self.recording = cmd.undoable;

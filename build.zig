@@ -21,6 +21,7 @@ pub fn build(b: *std.Build) void {
 
     const glfw_dep = b.dependency("glfw", .{});
     const imgui_dep = b.dependency("imgui", .{});
+    const wamr_dep = b.dependency("wamr", .{});
     const cimgui_dep = b.dependency("cimgui", .{});
 
     // Prebuilt wgpu-native, fetched lazily per host OS.
@@ -47,6 +48,7 @@ pub fn build(b: *std.Build) void {
     tc.addIncludePath(glfw_dep.path("include"));
     tc.addIncludePath(wgpu.path("include"));
     tc.addIncludePath(cimgui_dep.path(""));
+    tc.addIncludePath(wamr_dep.path("core/iwasm/include"));
     tc.defineCMacro("GLFW_INCLUDE_NONE", null);
     tc.defineCMacro("CIMGUI_DEFINE_ENUMS_AND_STRUCTS", null);
     const c_mod = tc.createModule();
@@ -79,6 +81,7 @@ pub fn build(b: *std.Build) void {
     exe_mod.addCSourceFiles(.{ .files = &.{"src/render/sdf_font.c"}, .flags = &.{ "-std=c11", "-fno-sanitize=undefined" } });
     exe_mod.linkLibrary(glfw);
     exe_mod.linkLibrary(imgui);
+    exe_mod.linkLibrary(buildWamr(b, target, optimize, wamr_dep));
     linkWgpu(exe_mod, wgpu, os);
     linkPlatformLibs(exe_mod, os);
 
@@ -124,6 +127,26 @@ pub fn build(b: *std.Build) void {
     golden_update_run.addArgs(&.{ "--golden", "tests/golden", "--update-golden" });
     golden_update_run.has_side_effects = true;
     golden_update.dependOn(&golden_update_run.step);
+
+    // ---- sample WASM plugins (zig build plugins → zig-out/plugins/<name>/)
+    const plugins_step = b.step("plugins", "Build the sample WASM plugins into zig-out/plugins");
+    const wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
+    const sdk_mod = b.createModule(.{ .root_source_file = b.path("sdk/zig/zigmol.zig"), .target = wasm_target, .optimize = .small });
+    for ([_][]const u8{ "hello", "contact-map" }) |name| {
+        const pmod = b.createModule(.{
+            .root_source_file = b.path(b.fmt("plugins/{s}/main.zig", .{name})),
+            .target = wasm_target,
+            .optimize = .small,
+            .imports = &.{.{ .name = "zigmol", .module = sdk_mod }},
+        });
+        const wasm = b.addExecutable(.{ .name = "plugin", .root_module = pmod });
+        wasm.entry = .disabled;
+        wasm.rdynamic = true;
+        const install_wasm = b.addInstallFile(wasm.getEmittedBin(), b.fmt("plugins/{s}/plugin.wasm", .{name}));
+        const install_toml = b.addInstallFile(b.path(b.fmt("plugins/{s}/plugin.toml", .{name})), b.fmt("plugins/{s}/plugin.toml", .{name}));
+        plugins_step.dependOn(&install_wasm.step);
+        plugins_step.dependOn(&install_toml.step);
+    }
 
     const bench_step = b.step("bench", "Run load/render benchmarks (1crn, 4hhb, 1aon, 3j3q)");
     for ([_][]const u8{ "1crn", "4hhb", "1aon", "3j3q" }) |id| {
@@ -247,6 +270,111 @@ fn buildImgui(
         .flags = if (with_demo) &flags else &(flags ++ demo_flag),
     });
     return b.addLibrary(.{ .name = "imgui", .root_module = mod, .linkage = .static });
+}
+
+/// WAMR (wasm-micro-runtime) as a static library: classic interpreter, builtin libc,
+/// no WASI/AOT/JIT, software bounds checks (no signal handlers), instruction metering
+/// so a plugin that loops forever is stopped (SPEC §9).
+fn buildWamr(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, dep: *std.Build.Dependency) *std.Build.Step.Compile {
+    const os = target.result.os.tag;
+    const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true, .link_libcpp = os == .windows });
+    const lib = b.addLibrary(.{ .name = "iwasm", .root_module = mod, .linkage = .static });
+    var flags: std.ArrayList([]const u8) = .empty;
+    flags.appendSlice(b.allocator, &.{
+        "-std=gnu99",
+        "-fno-sanitize=undefined",
+        "-DWASM_ENABLE_INTERP=1",
+        "-DWASM_ENABLE_FAST_INTERP=0",
+        "-DWASM_ENABLE_LIBC_BUILTIN=1",
+        "-DWASM_ENABLE_BULK_MEMORY=1",
+        "-DWASM_ENABLE_REF_TYPES=1",
+        "-DWASM_DISABLE_HW_BOUND_CHECK=1",
+        "-DWASM_ENABLE_INSTRUCTION_METERING=1",
+        "-DWASM_ENABLE_SIMD=0",
+        "-DWASM_ENABLE_AOT=0",
+        "-DBH_MALLOC=wasm_runtime_malloc",
+        "-DBH_FREE=wasm_runtime_free",
+        "-DWASM_HAVE_MREMAP=0",
+    }) catch @panic("oom");
+    switch (os) {
+        .linux => flags.appendSlice(b.allocator, &.{ "-DBH_PLATFORM_LINUX", "-D_GNU_SOURCE" }) catch @panic("oom"),
+        .windows => flags.appendSlice(b.allocator, &.{ "-DBH_PLATFORM_WINDOWS", "-DHAVE_STRUCT_TIMESPEC", "-D_WINSOCK_DEPRECATED_NO_WARNINGS" }) catch @panic("oom"),
+        else => unreachable,
+    }
+    inline for (.{ "core/iwasm/include", "core/shared/utils", "core/shared/utils/uncommon", "core/shared/platform/include", "core/shared/mem-alloc", "core/iwasm/common", "core/iwasm/interpreter", "core/iwasm/libraries/libc-builtin" }) |inc| mod.addIncludePath(dep.path(inc));
+    mod.addIncludePath(dep.path(if (os == .windows) "core/shared/platform/windows" else "core/shared/platform/linux"));
+    const common = [_][]const u8{
+        "core/iwasm/common/wasm_application.c",
+        "core/iwasm/common/wasm_blocking_op.c",
+        "core/iwasm/common/wasm_c_api.c",
+        "core/iwasm/common/wasm_exec_env.c",
+        "core/iwasm/common/wasm_loader_common.c",
+        "core/iwasm/common/wasm_memory.c",
+        "core/iwasm/common/wasm_native.c",
+        "core/iwasm/common/wasm_runtime_common.c",
+        "core/iwasm/common/wasm_shared_memory.c",
+        "core/iwasm/interpreter/wasm_interp_classic.c",
+        "core/iwasm/interpreter/wasm_loader.c",
+        "core/iwasm/interpreter/wasm_runtime.c",
+        "core/iwasm/libraries/libc-builtin/libc_builtin_wrapper.c",
+        "core/shared/mem-alloc/mem_alloc.c",
+        "core/shared/mem-alloc/ems/ems_alloc.c",
+        "core/shared/mem-alloc/ems/ems_gc.c",
+        "core/shared/mem-alloc/ems/ems_hmu.c",
+        "core/shared/mem-alloc/ems/ems_kfc.c",
+        "core/shared/utils/bh_assert.c",
+        "core/shared/utils/bh_bitmap.c",
+        "core/shared/utils/bh_common.c",
+        "core/shared/utils/bh_hashmap.c",
+        "core/shared/utils/bh_leb128.c",
+        "core/shared/utils/bh_list.c",
+        "core/shared/utils/bh_log.c",
+        "core/shared/utils/bh_queue.c",
+        "core/shared/utils/bh_vector.c",
+        "core/shared/utils/runtime_timer.c",
+        "core/shared/platform/common/memory/mremap.c",
+    };
+    const linux_src = [_][]const u8{
+        "core/shared/platform/linux/platform_init.c",
+        "core/shared/platform/common/posix/posix_blocking_op.c",
+        "core/shared/platform/common/posix/posix_malloc.c",
+        "core/shared/platform/common/posix/posix_memmap.c",
+        "core/shared/platform/common/posix/posix_sleep.c",
+        "core/shared/platform/common/posix/posix_thread.c",
+        "core/shared/platform/common/posix/posix_time.c",
+    };
+    const windows_src = [_][]const u8{
+        "core/shared/platform/windows/platform_init.c",
+        "core/shared/platform/windows/win_clock.c",
+        "core/shared/platform/windows/win_malloc.c",
+        "core/shared/platform/windows/win_memmap.c",
+        "core/shared/platform/windows/win_socket.c",
+        "core/shared/platform/windows/win_thread.c",
+        "core/shared/platform/windows/win_time.c",
+        "core/shared/platform/windows/win_util.c",
+    };
+    mod.addCSourceFiles(.{ .root = dep.path(""), .files = &common, .flags = flags.items });
+    // native-call trampoline: the generic C version truncates pointers on 64-bit, so use the assembly one
+    const arch = target.result.cpu.arch;
+    const invoke: []const u8 = switch (arch) {
+        .x86_64 => if (os == .windows) "core/iwasm/common/arch/invokeNative_mingw_x64.s" else "core/iwasm/common/arch/invokeNative_em64.s",
+        .aarch64 => "core/iwasm/common/arch/invokeNative_aarch64.s",
+        .x86 => "core/iwasm/common/arch/invokeNative_ia32.s",
+        else => @panic("zigmol: unsupported CPU architecture for WAMR"),
+    };
+    mod.addAssemblyFile(dep.path(invoke));
+    switch (os) {
+        .linux => mod.addCSourceFiles(.{ .root = dep.path(""), .files = &linux_src, .flags = flags.items }),
+        .windows => {
+            mod.addCSourceFiles(.{ .root = dep.path(""), .files = &windows_src, .flags = flags.items });
+            var cxx: std.ArrayList([]const u8) = .empty;
+            cxx.appendSlice(b.allocator, flags.items[1..]) catch @panic("oom");
+            cxx.append(b.allocator, "-std=c++17") catch @panic("oom");
+            mod.addCSourceFiles(.{ .root = dep.path(""), .files = &.{"core/shared/platform/windows/win_atomic.cpp"}, .flags = cxx.items });
+        },
+        else => unreachable,
+    }
+    return lib;
 }
 
 fn linkWgpu(mod: *std.Build.Module, wgpu: *std.Build.Dependency, os: std.Target.Os.Tag) void {

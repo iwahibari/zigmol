@@ -48,6 +48,7 @@ pub const schema = [_]Entry{
     .{ .key = "agent.mcp_enabled", .kind = .{ .boolean = true }, .desc = "Listen on the local socket for `zigmol mcp` (takes effect at startup)" },
     .{ .key = "startup.preset", .kind = .{ .integer = .{ .default = 1, .min = 1, .max = 4 } }, .desc = "Preset applied when a structure is opened" },
     .{ .key = "terminal.shell", .kind = .{ .string = "" }, .desc = "Shell for the terminal tab (empty = OS default)", .since = "M6" },
+    .{ .key = "plugins.approved", .kind = .{ .string = "" }, .desc = "Plugins whose permissions were approved (name@permissions entries separated by ';'); managed by the plugin tab" },
 };
 
 pub const Value = union(enum) {

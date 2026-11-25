@@ -13,6 +13,7 @@ const Structure = structure.Structure;
 const elements = @import("../core/elements.zig");
 const log = @import("../log.zig");
 const cartoon = @import("cartoon.zig");
+const overlay = @import("overlay.zig");
 
 const shader_src = @embedFile("shaders/mol.wgsl");
 
@@ -82,6 +83,10 @@ pub const MolRenderer = struct {
     pick_line: c.WGPURenderPipeline,
     pipe_mesh: c.WGPURenderPipeline,
     pick_mesh: c.WGPURenderPipeline,
+    pipe_overlay: c.WGPURenderPipeline,
+    overlay_vb: c.WGPUBuffer = null,
+    overlay_ib: c.WGPUBuffer = null,
+    overlay_index_count: u32 = 0,
     pick_tex: c.WGPUTexture = null,
     pick_view: c.WGPUTextureView = null,
     pick_w: u32 = 0,
@@ -144,6 +149,7 @@ pub const MolRenderer = struct {
             .pick_line = null,
             .pipe_mesh = null,
             .pick_mesh = null,
+            .pipe_overlay = null,
         };
         self.pipe_sphere = try self.makePipeline("vs_sphere", "fs_sphere", c.WGPUPrimitiveTopology_TriangleStrip, false, false);
         self.pipe_cyl = try self.makePipeline("vs_cylinder", "fs_cylinder", c.WGPUPrimitiveTopology_TriangleList, false, false);
@@ -153,6 +159,7 @@ pub const MolRenderer = struct {
         self.pick_line = try self.makePipeline("vs_line", "fs_line_pick", c.WGPUPrimitiveTopology_TriangleList, true, false);
         self.pipe_mesh = try self.makePipeline("vs_mesh", "fs_mesh", c.WGPUPrimitiveTopology_TriangleList, false, true);
         self.pick_mesh = try self.makePipeline("vs_mesh", "fs_mesh_pick", c.WGPUPrimitiveTopology_TriangleList, true, true);
+        self.pipe_overlay = try self.makePipeline("vs_overlay", "fs_overlay", c.WGPUPrimitiveTopology_TriangleList, false, true);
         return self;
     }
 
@@ -160,7 +167,8 @@ pub const MolRenderer = struct {
         for (self.models.items) |*m| m.release();
         self.models.deinit(self.gpa);
         self.releasePickTargets();
-        inline for (.{ "pipe_sphere", "pipe_cyl", "pipe_line", "pick_sphere", "pick_cyl", "pick_line", "pipe_mesh", "pick_mesh" }) |f| c.wgpuRenderPipelineRelease(@field(self, f));
+        self.setOverlay(&.{}, &.{});
+        inline for (.{ "pipe_sphere", "pipe_cyl", "pipe_line", "pick_sphere", "pick_cyl", "pick_line", "pipe_mesh", "pick_mesh", "pipe_overlay" }) |f| c.wgpuRenderPipelineRelease(@field(self, f));
         c.wgpuBindGroupRelease(self.uniform_group);
         c.wgpuBufferRelease(self.uniform_buf);
         c.wgpuPipelineLayoutRelease(self.pipeline_layout);
@@ -395,6 +403,23 @@ pub const MolRenderer = struct {
         }
     }
 
+    /// Upload plugin geometry (empty slices clear it). Vertex layout matches the cartoon mesh.
+    pub fn setOverlay(self: *MolRenderer, vertices: []const overlay.Vertex, indices: []const u32) void {
+        if (self.overlay_vb != null) c.wgpuBufferRelease(self.overlay_vb);
+        if (self.overlay_ib != null) c.wgpuBufferRelease(self.overlay_ib);
+        self.overlay_vb = null;
+        self.overlay_ib = null;
+        self.overlay_index_count = 0;
+        if (indices.len == 0) return;
+        const vbytes = std.mem.sliceAsBytes(vertices);
+        self.overlay_vb = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("overlay vb"), .usage = c.WGPUBufferUsage_Vertex | c.WGPUBufferUsage_CopyDst, .size = vbytes.len }) orelse return;
+        c.wgpuQueueWriteBuffer(self.gpu.queue, self.overlay_vb, 0, vbytes.ptr, vbytes.len);
+        const ibytes = std.mem.sliceAsBytes(indices);
+        self.overlay_ib = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("overlay ib"), .usage = c.WGPUBufferUsage_Index | c.WGPUBufferUsage_CopyDst, .size = ibytes.len }) orelse return;
+        c.wgpuQueueWriteBuffer(self.gpu.queue, self.overlay_ib, 0, ibytes.ptr, ibytes.len);
+        self.overlay_index_count = @intCast(indices.len);
+    }
+
     /// Record the scene into `pass` (a pass with the main depth attachment), viewport `rect` in pixels.
     pub fn draw(self: *MolRenderer, pass: c.WGPURenderPassEncoder, camera: *const Camera, rect: Rect) void {
         self.drawProj(pass, camera, rect, null);
@@ -405,6 +430,14 @@ pub const MolRenderer = struct {
         if (rect.w == 0 or rect.h == 0) return;
         self.writeUniforms(camera, rect, proj);
         self.drawModels(pass, rect, false);
+        if (self.overlay_index_count > 0 and self.models.items.len > 0) {
+            // the overlay pipeline shares the model bind group layout; any model's group satisfies it
+            c.wgpuRenderPassEncoderSetBindGroup(pass, 1, self.models.items[0].bind_group, 0, null);
+            c.wgpuRenderPassEncoderSetPipeline(pass, self.pipe_overlay);
+            c.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, self.overlay_vb, 0, c.wgpuBufferGetSize(self.overlay_vb));
+            c.wgpuRenderPassEncoderSetIndexBuffer(pass, self.overlay_ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(self.overlay_ib));
+            c.wgpuRenderPassEncoderDrawIndexed(pass, self.overlay_index_count, 1, 0, 0, 0);
+        }
     }
 
     // ------------------------------------------------------------ picking

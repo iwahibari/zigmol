@@ -32,6 +32,7 @@ const usage =
     \\  --pick <x,y>                        test hook: click the view at this point on frame 2
     \\  --ui <command|log|view|settings|picker>  test hook: initial tab / window for screenshots
     \\  --ask "<message>"                   test hook: send one chat message, print the transcript, exit
+    \\  --plugin-dir <dir>                  also load plugins from <dir>/*/plugin.toml with permissions pre-approved
     \\  --bench                             open, rotate 300 frames without vsync, print JSON
     \\  --render <file.png|.ppm>            headless: render the view at --size, write it, exit
     \\  --golden <dir> [--update-golden]    headless: run the golden image tests in <dir>
@@ -80,6 +81,7 @@ pub fn main(init: std.process.Init) !void {
     opts.socket_path = socket_path;
     if (init.environ_map.get("ZIGMOL_DEBUG_PICK")) |path| @import("render/mol_renderer.zig").MolRenderer.debug_dump_path = path;
     if (init.environ_map.get("ZIGMOL_NO_CJK") != null) @import("ui/imgui.zig").disable_cjk = true;
+    if (init.environ_map.get("ZIGMOL_PLUGIN_LOG")) |lvl| opts.plugin_log = std.meta.stringToEnum(@import("plugin/runtime.zig").LogLevel, lvl) orelse .warning;
     if (cli.golden_dir) |dir| {
         opts.headless = true;
         opts.config_dir = null; // golden renders must not depend on the user's setting.json
@@ -146,6 +148,13 @@ pub fn parseArgs(args: []const [:0]const u8) ParseError!Cli {
             i += 1;
             if (i >= args.len) return error.MissingValue;
             opts.cmd = args[i];
+        } else if (std.mem.eql(u8, a, "--plugin-dir")) {
+            i += 1;
+            if (i >= args.len) return error.MissingValue;
+            if (opts.plugin_dir_count < opts.plugin_dirs.len) {
+                opts.plugin_dirs[opts.plugin_dir_count] = args[i];
+                opts.plugin_dir_count += 1;
+            }
         } else if (std.mem.eql(u8, a, "--ask")) {
             i += 1;
             if (i >= args.len) return error.MissingValue;
@@ -250,4 +259,9 @@ test {
     _ = @import("agent/mcp.zig");
     _ = @import("agent/llm.zig");
     _ = @import("agent/chat.zig");
+    _ = @import("plugin/runtime.zig");
+    _ = @import("plugin/manifest.zig");
+    _ = @import("plugin/host.zig");
+    _ = @import("plugin/manager.zig");
+    _ = @import("render/overlay.zig");
 }

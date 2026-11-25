@@ -12,12 +12,20 @@ pub const Request = struct {
     done: bool = false,
 };
 
+/// A closure to run on the main thread (plugins' host API calls).
+pub const Job = struct {
+    func: *const fn (ctx: ?*anyopaque) void,
+    ctx: ?*anyopaque,
+    done: bool = false,
+};
+
 pub const Bridge = struct {
     io: std.Io,
     gpa: std.mem.Allocator,
     mutex: std.Io.Mutex = .init,
     cond: std.Io.Condition = .init,
     queue: std.ArrayList(*Request) = .empty,
+    jobs: std.ArrayList(*Job) = .empty,
     /// Called (from any thread) after a request is queued; the app posts an empty GLFW event.
     wake: ?*const fn () void = null,
     /// Statistics for the footer.
@@ -29,6 +37,22 @@ pub const Bridge = struct {
 
     pub fn deinit(self: *Bridge) void {
         self.queue.deinit(self.gpa);
+        self.jobs.deinit(self.gpa);
+    }
+
+    /// Worker side: run `func(ctx)` on the main thread and wait for it.
+    pub fn runOnMain(self: *Bridge, func: *const fn (ctx: ?*anyopaque) void, ctx: ?*anyopaque) void {
+        var job: Job = .{ .func = func, .ctx = ctx };
+        self.mutex.lockUncancelable(self.io);
+        self.jobs.append(self.gpa, &job) catch {
+            self.mutex.unlock(self.io);
+            return;
+        };
+        self.mutex.unlock(self.io);
+        if (self.wake) |w| w();
+        self.mutex.lockUncancelable(self.io);
+        while (!job.done) self.cond.waitUncancelable(self.io, &self.mutex);
+        self.mutex.unlock(self.io);
     }
 
     /// Worker side: run `tool` on the main thread and wait for its result (gpa-owned).
@@ -45,8 +69,26 @@ pub const Bridge = struct {
     }
 
     /// Main thread: execute every queued request. Returns the number handled.
-    pub fn drain(self: *Bridge, host: tools.Host) usize {
+    /// Main thread: run queued jobs only (plugin host calls). Returns the number handled.
+    pub fn drainJobs(self: *Bridge) usize {
         var handled: usize = 0;
+        while (true) {
+            self.mutex.lockUncancelable(self.io);
+            const job: ?*Job = if (self.jobs.items.len > 0) self.jobs.orderedRemove(0) else null;
+            self.mutex.unlock(self.io);
+            const j = job orelse break;
+            j.func(j.ctx);
+            self.mutex.lockUncancelable(self.io);
+            j.done = true;
+            self.cond.broadcast(self.io);
+            self.mutex.unlock(self.io);
+            handled += 1;
+        }
+        return handled;
+    }
+
+    pub fn drain(self: *Bridge, host: tools.Host) usize {
+        var handled: usize = self.drainJobs();
         while (true) {
             self.mutex.lockUncancelable(self.io);
             const req: ?*Request = if (self.queue.items.len > 0) self.queue.orderedRemove(0) else null;
@@ -67,7 +109,7 @@ pub const Bridge = struct {
     pub fn pending(self: *Bridge) bool {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
-        return self.queue.items.len > 0;
+        return self.queue.items.len > 0 or self.jobs.items.len > 0;
     }
 };
 

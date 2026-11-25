@@ -219,7 +219,7 @@ pub fn call(host: Host, gpa: std.mem.Allocator, name: []const u8, args_json: []c
         const cmd: ?[]const u8 = if (obj.get("command")) |c| (if (c == .string and c.string.len > 0) c.string else null) else null;
         var help: std.Io.Writer.Allocating = .init(gpa);
         defer help.deinit();
-        host.engine.registry.help(&help.writer, cmd) catch return error.OutOfMemory;
+        host.engine.help(&help.writer, cmd) catch return error.OutOfMemory;
         js.beginObject() catch return error.OutOfMemory;
         js.objectField("help") catch return error.OutOfMemory;
         js.write(help.written()) catch return error.OutOfMemory;

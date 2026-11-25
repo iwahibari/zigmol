@@ -202,6 +202,13 @@ pub const all = [_]Command{
         .run = cmdRun,
     },
     .{
+        .name = "plugin",
+        .summary = "List, load, unload, reload, approve or deny WASM plugins",
+        .usage = "plugin list | plugin rescan | plugin load <dir> | plugin unload <name> | plugin reload <name> | plugin approve <name> | plugin deny <name>",
+        .undoable = false,
+        .run = cmdPlugin,
+    },
+    .{
         .name = "quit",
         .summary = "Exit zigmol",
         .usage = "quit",
@@ -718,7 +725,7 @@ fn cmdHelp(ctx: *Context, args: *Args) RunError!Result {
     const name = if (args.next()) |t| t.text else null;
     try ctx.rejectExtra(args);
     var aw: std.Io.Writer.Allocating = .init(ctx.arena);
-    ctx.engine.registry.help(&aw.writer, name) catch return error.OutOfMemory;
+    ctx.engine.help(&aw.writer, name) catch return error.OutOfMemory;
     return .{ .message = aw.written() };
 }
 
@@ -726,6 +733,26 @@ fn cmdRun(ctx: *Context, args: *Args) RunError!Result {
     // Scripts are executed by Engine.run (it needs to re-enter the engine per line).
     _ = args;
     return ctx.fail(null, "run: internal error (script execution bypassed the engine)", .{});
+}
+
+fn cmdPlugin(ctx: *Context, args: *Args) RunError!Result {
+    const sub_tok = args.next() orelse return ctx.fail(null, "plugin: expected list, rescan, load, unload, reload, approve or deny", .{});
+    const sub = sub_tok.text;
+    const known = [_][]const u8{ "list", "rescan", "load", "unload", "reload", "approve", "deny" };
+    var ok = false;
+    for (known) |k| ok = ok or std.mem.eql(u8, k, sub);
+    if (!ok) return ctx.fail(sub_tok.pos, "plugin: unknown subcommand '{s}'", .{sub});
+    const arg: []const u8 = if (std.mem.eql(u8, sub, "list") or std.mem.eql(u8, sub, "rescan")) blk: {
+        try ctx.rejectExtra(args);
+        break :blk "";
+    } else blk: {
+        const t = args.next() orelse return ctx.fail(null, "plugin {s}: expected a {s}", .{ sub, if (std.mem.eql(u8, sub, "load")) "directory" else "plugin name" });
+        try ctx.rejectExtra(args);
+        break :blk t.text;
+    };
+    const hook = ctx.engine.plugin_hook orelse return ctx.fail(null, "plugin: plugins are not available in this session", .{});
+    const msg = hook.run(hook.ctx, ctx.arena, sub, arg) catch |e| return ctx.fail(null, "plugin {s}: {s}", .{ sub, @errorName(e) });
+    return .{ .message = msg };
 }
 
 fn cmdQuit(ctx: *Context, args: *Args) RunError!Result {
