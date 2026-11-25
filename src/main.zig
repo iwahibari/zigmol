@@ -265,5 +265,8 @@ test {
     _ = @import("plugin/manager.zig");
     _ = @import("render/overlay.zig");
     _ = @import("core/analysis.zig");
+    _ = @import("io/sdf.zig");
+    _ = @import("io/session.zig");
+    _ = @import("io/mol2.zig");
     _ = @import("render/surface.zig");
 }

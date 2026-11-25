@@ -1,0 +1,234 @@
+//! Session files (`save session.zms` / `open session.zms`, docs/SPEC.md M6):
+//! JSON with the opened sources, per-atom style arrays (run-length encoded),
+//! selection, camera, view settings and measurements. Structures are re-read
+//! from their sources on restore, so a session stays small.
+const std = @import("std");
+const scene_mod = @import("../core/scene.zig");
+const structure = @import("../core/structure.zig");
+const Scene = scene_mod.Scene;
+const Structure = structure.Structure;
+const Camera = @import("../render/camera.zig").Camera;
+
+pub const version: u32 = 1;
+
+pub const ModelState = struct {
+    source: []const u8,
+    name: []const u8,
+    atoms: usize,
+    repr: []const u8,
+    colors: []const u8,
+    labels: []const u8,
+    selected: []const u8,
+};
+
+pub const MeasureState = struct { kind: []const u8, atoms: []const [2]u32, value: f32 };
+
+pub const CameraState = struct {
+    target: [3]f32,
+    distance: f32,
+    rot: [4]f32,
+    fov_y: f32,
+    ortho: bool,
+    scene_radius: f32,
+};
+
+pub const Session = struct {
+    zigmol_session: u32 = version,
+    models: []const ModelState,
+    camera: CameraState,
+    view: scene_mod.ViewSettings,
+    measures: []const MeasureState,
+};
+
+// ---------------------------------------------------------------- run-length coding
+
+/// "n:v,n:v,…" where v is a hex word of `width` bytes.
+fn rle(w: *std.Io.Writer, bytes: []const u8, width: usize) !void {
+    var i: usize = 0;
+    var first = true;
+    while (i + width <= bytes.len) {
+        const v = bytes[i .. i + width];
+        var n: usize = 1;
+        while (i + (n + 1) * width <= bytes.len and std.mem.eql(u8, bytes[i + n * width .. i + (n + 1) * width], v)) n += 1;
+        if (!first) try w.writeByte(',');
+        first = false;
+        try w.print("{d}:", .{n});
+        for (v) |b| try w.print("{x:0>2}", .{b});
+        i += n * width;
+    }
+}
+
+fn unrle(text: []const u8, out: []u8, width: usize) !void {
+    var i: usize = 0;
+    var it = std.mem.splitScalar(u8, text, ',');
+    while (it.next()) |run| {
+        if (run.len == 0) continue;
+        const colon = std.mem.indexOfScalar(u8, run, ':') orelse return error.BadRun;
+        const n = try std.fmt.parseInt(usize, run[0..colon], 10);
+        const hex = run[colon + 1 ..];
+        if (hex.len != width * 2) return error.BadRun;
+        var v: [8]u8 = undefined;
+        for (0..width) |k| v[k] = try std.fmt.parseInt(u8, hex[k * 2 .. k * 2 + 2], 16);
+        for (0..n) |_| {
+            if (i + width > out.len) return error.TooLong;
+            @memcpy(out[i .. i + width], v[0..width]);
+            i += width;
+        }
+    }
+    if (i != out.len) return error.TooShort;
+}
+
+fn rleAlloc(arena: std.mem.Allocator, bytes: []const u8, width: usize) ![]const u8 {
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    try rle(&aw.writer, bytes, width);
+    return aw.written();
+}
+
+// ---------------------------------------------------------------- capture / apply
+
+/// Snapshot the scene into a session (strings live in `arena`).
+pub fn capture(arena: std.mem.Allocator, scene: *const Scene) !Session {
+    const models = try arena.alloc(ModelState, scene.models.items.len);
+    for (scene.models.items, 0..) |m, i| {
+        const sel = try arena.alloc(u8, m.atomCount());
+        for (sel, 0..) |*b, k| b.* = @intFromBool(m.selected.isSet(k));
+        models[i] = .{
+            .source = m.source,
+            .name = m.name,
+            .atoms = m.atomCount(),
+            .repr = try rleAlloc(arena, std.mem.sliceAsBytes(m.atom_repr), 1),
+            .colors = try rleAlloc(arena, std.mem.sliceAsBytes(m.atom_color), 4),
+            .labels = try rleAlloc(arena, std.mem.sliceAsBytes(m.atom_label), 1),
+            .selected = try rleAlloc(arena, sel, 1),
+        };
+    }
+    const measures = try arena.alloc(MeasureState, scene.measures.items.len);
+    for (scene.measures.items, 0..) |ms, i| {
+        const atoms = try arena.alloc([2]u32, ms.n);
+        for (atoms, 0..) |*a, k| a.* = .{ ms.atoms[k].model, ms.atoms[k].atom };
+        measures[i] = .{ .kind = @tagName(ms.kind), .atoms = atoms, .value = ms.value };
+    }
+    const cam = scene.camera;
+    return .{
+        .models = models,
+        .camera = .{ .target = cam.target, .distance = cam.distance, .rot = .{ cam.rot.x, cam.rot.y, cam.rot.z, cam.rot.w }, .fov_y = cam.fov_y, .ortho = cam.ortho, .scene_radius = cam.scene_radius },
+        .view = scene.view,
+        .measures = measures,
+    };
+}
+
+pub fn write(w: *std.Io.Writer, session: Session) !void {
+    var js: std.json.Stringify = .{ .writer = w, .options = .{ .whitespace = .indent_2 } };
+    try js.write(session);
+    try w.writeByte('\n');
+}
+
+pub fn parse(arena: std.mem.Allocator, text: []const u8) !Session {
+    const s = try std.json.parseFromSliceLeaky(Session, arena, text, .{ .ignore_unknown_fields = true });
+    if (s.zigmol_session != version) return error.UnsupportedSessionVersion;
+    return s;
+}
+
+/// Apply the per-atom arrays of one model state to a freshly opened structure.
+/// Returns false (and leaves the default style) when the atom count differs.
+pub fn applyModel(st: ModelState, m: *Structure) bool {
+    if (st.atoms != m.atomCount()) return false;
+    unrle(st.repr, std.mem.sliceAsBytes(m.atom_repr), 1) catch return false;
+    unrle(st.colors, std.mem.sliceAsBytes(m.atom_color), 4) catch return false;
+    unrle(st.labels, std.mem.sliceAsBytes(m.atom_label), 1) catch return false;
+    var sel_buf: [4096]u8 = undefined;
+    const n = m.atomCount();
+    var i: usize = 0;
+    // decode the selection in chunks to avoid a large temporary
+    var pos: usize = 0;
+    var it = std.mem.splitScalar(u8, st.selected, ',');
+    _ = &sel_buf;
+    while (it.next()) |run| {
+        if (run.len == 0) continue;
+        const colon = std.mem.indexOfScalar(u8, run, ':') orelse return false;
+        const count = std.fmt.parseInt(usize, run[0..colon], 10) catch return false;
+        const v = std.fmt.parseInt(u8, run[colon + 1 ..], 16) catch return false;
+        i = 0;
+        while (i < count and pos < n) : (i += 1) {
+            m.selected.setValue(pos, v != 0);
+            pos += 1;
+        }
+    }
+    return true;
+}
+
+/// Camera, view settings and measurements (models must already be open).
+pub fn applyScene(session: Session, scene: *Scene) !void {
+    const c = session.camera;
+    scene.camera = .{ .target = c.target, .distance = c.distance, .rot = .{ .x = c.rot[0], .y = c.rot[1], .z = c.rot[2], .w = c.rot[3] }, .fov_y = c.fov_y, .ortho = c.ortho, .scene_radius = c.scene_radius };
+    scene.view = session.view;
+    _ = scene.clearMeasures(null);
+    for (session.measures) |ms| {
+        const kind = std.meta.stringToEnum(scene_mod.MeasureKind, ms.kind) orelse continue;
+        if (ms.atoms.len == 0 or ms.atoms.len > 4) continue;
+        var m: scene_mod.Measure = .{ .kind = kind, .atoms = undefined, .n = @intCast(ms.atoms.len), .value = ms.value };
+        var ok = true;
+        for (ms.atoms, 0..) |a, k| {
+            if (a[0] >= scene.models.items.len or a[1] >= scene.models.items[a[0]].atomCount()) ok = false;
+            m.atoms[k] = .{ .model = a[0], .atom = a[1] };
+        }
+        if (ok) try scene.addMeasure(m);
+    }
+    scene.dirty = .{ .geometry = true, .colors = true, .labels = true, .measures = true, .models = true };
+}
+
+test "session round trip" {
+    const gpa = std.testing.allocator;
+    const fixtures = @import("fixtures");
+    const loader = @import("loader.zig");
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var scene = Scene.init(gpa);
+    defer scene.deinit();
+    var timing: loader.Timing = .{};
+    const s = try loader.parseText(gpa, std.testing.io, "1crn", .pdb, fixtures.crn_pdb, &timing);
+    s.source = try s.allocator().dupe(u8, "tests/fixtures/1crn.pdb");
+    _ = try scene.addModel(s);
+    s.atom_color[5] = .{ 1, 2, 3, 255 };
+    s.atom_repr[7] = .{ .spheres = true };
+    s.atom_label[9] = .residue;
+    s.selected.set(11);
+    scene.camera.distance = 42;
+    scene.view.bg = .{ 9, 8, 7 };
+    try scene.addMeasure(.{ .kind = .distance, .atoms = .{ .{ .model = 0, .atom = 1 }, .{ .model = 0, .atom = 2 }, undefined, undefined }, .n = 2, .value = 1.5 });
+
+    const session = try capture(arena, &scene);
+    var aw: std.Io.Writer.Allocating = .init(arena);
+    try write(&aw.writer, session);
+    const text = aw.written();
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"zigmol_session\": 1") != null);
+
+    const back = try parse(arena, text);
+    try std.testing.expectEqual(@as(usize, 1), back.models.len);
+    try std.testing.expectEqualStrings("tests/fixtures/1crn.pdb", back.models[0].source);
+    try std.testing.expectEqual(@as(f32, 42), back.camera.distance);
+    try std.testing.expectEqual(@as(u8, 9), back.view.bg[0]);
+    // apply onto a fresh copy of the structure
+    const s2 = try loader.parseText(gpa, std.testing.io, "1crn", .pdb, fixtures.crn_pdb, &timing);
+    defer {
+        s2.deinit();
+        gpa.destroy(s2);
+    }
+    try std.testing.expect(applyModel(back.models[0], s2));
+    try std.testing.expectEqual([4]u8{ 1, 2, 3, 255 }, s2.atom_color[5]);
+    try std.testing.expect(s2.atom_repr[7].spheres);
+    try std.testing.expectEqual(structure.Label.residue, s2.atom_label[9]);
+    try std.testing.expect(s2.selected.isSet(11) and !s2.selected.isSet(10));
+    var scene2 = Scene.init(gpa);
+    defer scene2.deinit();
+    const s3 = try loader.parseText(gpa, std.testing.io, "1crn", .pdb, fixtures.crn_pdb, &timing);
+    _ = try scene2.addModel(s3);
+    try applyScene(back, &scene2);
+    try std.testing.expectEqual(@as(usize, 1), scene2.measures.items.len);
+    try std.testing.expectEqual(@as(f32, 42), scene2.camera.distance);
+    // a mismatching atom count is refused
+    var bad = back.models[0];
+    bad.atoms = 3;
+    try std.testing.expect(!applyModel(bad, s2));
+}

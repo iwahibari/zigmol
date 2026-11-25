@@ -22,8 +22,8 @@
 | `zoom` | `zoom <factor>` | Zoom by a factor (> 1 zooms in) | ○ |
 | `set` | `set <key> <value>` | Change a view setting for this session (not saved; use `setting` to persist) | ○ |
 | `setting` | `setting [key [value]]` | Show or change persistent settings (setting.json); the setting screen issues this command | ○ |
-| `preset` | `preset <1-4>` | Apply a display preset: 1 cartoon + chain colors, 2 ligand site, 3 surface (spheres until M6) + electrostatic, 4 publication figure | ○ |
-| `save` | `save <file.png> [width W] [height H] [transparent] [supersample N]` | Save the 3D view as an image (.png or .ppm) at any size; sessions arrive in M6 | — |
+| `preset` | `preset <1-4>` | Apply a display preset: 1 cartoon + chain colors, 2 ligand site, 3 surface + electrostatic, 4 publication figure | ○ |
+| `save` | `save <file.png> [width W] [height H] [transparent] [supersample N]` | Save the 3D view as an image (.png or .ppm) at any size, or the session (.zms) | — |
 | `undo` | `undo` | Undo the last command | — |
 | `redo` | `redo` | Redo the last undone command | — |
 | `help` | `help [command]` | List commands, or show the syntax of one command | — |
@@ -99,7 +99,7 @@ Show atoms in a representation
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
 | `spec`（省略可） | spec | target (selection or everything when omitted) |
-| `repr`（省略可） | repr: `sticks` / `spheres` / `ballstick` / `lines` / `cartoon` / `surface` | representation (default sticks; cartoon arrives in M3, surface in M6) |
+| `repr`（省略可） | repr: `sticks` / `spheres` / `ballstick` / `lines` / `cartoon` / `surface` | representation (default sticks) |
 
 例:
 
@@ -262,7 +262,7 @@ setting render.background #1a2b3c
 
 `preset <1-4>`
 
-Apply a display preset: 1 cartoon + chain colors, 2 ligand site, 3 surface (spheres until M6) + electrostatic, 4 publication figure
+Apply a display preset: 1 cartoon + chain colors, 2 ligand site, 3 surface + electrostatic, 4 publication figure
 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
@@ -278,7 +278,7 @@ preset 2
 
 `save <file.png> [width W] [height H] [transparent] [supersample N]`
 
-Save the 3D view as an image (.png or .ppm) at any size; sessions arrive in M6
+Save the 3D view as an image (.png or .ppm) at any size, or the session (.zms)
 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |

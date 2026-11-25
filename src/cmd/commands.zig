@@ -156,7 +156,7 @@ pub const all = [_]Command{
     },
     .{
         .name = "save",
-        .summary = "Save the 3D view as an image (.png or .ppm) at any size; sessions arrive in M6",
+        .summary = "Save the 3D view as an image (.png or .ppm) at any size, or the session (.zms)",
         .usage = "save <file.png> [width W] [height H] [transparent] [supersample N]",
         .args = &.{
             .{ .name = "file", .kind = .path, .desc = "output path (.png or .ppm)" },
@@ -316,9 +316,10 @@ fn setBounds(ctx: *Context, set: spec.Set) ?struct { center: math.Vec3, radius: 
 // ---------------------------------------------------------------- commands
 
 fn cmdOpen(ctx: *Context, args: *Args) RunError!Result {
-    const tok = args.next() orelse return ctx.fail(null, "usage: open <file|PDB id>", .{});
+    const tok = args.next() orelse return ctx.fail(null, "usage: open <file|PDB id|session.zms>", .{});
     try ctx.rejectExtra(args);
     const eng = ctx.engine;
+    if (std.ascii.eqlIgnoreCase(std.fs.path.extension(tok.text), ".zms")) return openSession(ctx, tok);
     var timing: loader.Timing = .{};
     const s = loader.open(eng.gpa, eng.io, tok.text, eng.cache_dir, &timing) catch |e| {
         return ctx.fail(tok.pos, "cannot open '{s}': {s}", .{ tok.text, @errorName(e) });
@@ -341,6 +342,39 @@ fn cmdOpen(ctx: *Context, args: *Args) RunError!Result {
     return ctx.ok(s.atomCount(), "#{d} {s}: {d} atoms, {d} residues, {d} chains, {d} bonds, {d} frame(s)", .{
         index + 1, s.name, s.atomCount(), s.residues.len, s.chains.len, s.bonds.len, s.frames.len,
     });
+}
+
+const session = @import("../io/session.zig");
+
+/// `open file.zms`: replace the scene with the saved one (sources are re-read).
+fn openSession(ctx: *Context, tok: @import("engine.zig").Token) RunError!Result {
+    const eng = ctx.engine;
+    const text = std.Io.Dir.cwd().readFileAlloc(eng.io, tok.text, ctx.arena, .limited(64 << 20)) catch |e| return ctx.fail(tok.pos, "cannot read '{s}': {s}", .{ tok.text, @errorName(e) });
+    const sess = session.parse(ctx.arena, text) catch |e| return ctx.fail(tok.pos, "'{s}' is not a zigmol session: {s}", .{ tok.text, @errorName(e) });
+    eng.scene.closeAll();
+    eng.results.clear(eng.gpa);
+    var restyled: usize = 0;
+    for (sess.models) |ms| {
+        var timing: loader.Timing = .{};
+        const s = loader.open(eng.gpa, eng.io, ms.source, eng.cache_dir, &timing) catch |e| blk: {
+            // fetched entries may live in another cache: retry by name (PDB id)
+            if (ms.name.len > 0 and !std.mem.eql(u8, ms.name, ms.source)) {
+                break :blk loader.open(eng.gpa, eng.io, ms.name, eng.cache_dir, &timing) catch |e2| return ctx.fail(null, "session: cannot open '{s}': {s}", .{ ms.source, @errorName(e2) });
+            }
+            return ctx.fail(null, "session: cannot open '{s}': {s}", .{ ms.source, @errorName(e) });
+        };
+        _ = eng.scene.addModel(s) catch |e| {
+            s.deinit();
+            eng.gpa.destroy(s);
+            return ctx.fail(null, "cannot add model: {s}", .{@errorName(e)});
+        };
+        if (session.applyModel(ms, s)) restyled += 1 else log.warn("session: {s} has {d} atoms now, {d} when saved — default style applied", .{ ms.source, s.atomCount(), ms.atoms });
+    }
+    session.applyScene(sess, eng.scene) catch return error.OutOfMemory;
+    eng.clearHistory();
+    eng.models_changed = true;
+    eng.needs_redraw = true;
+    return ctx.ok(eng.scene.atomCount(), "restored session {s}: {d} model(s), {d} measurement(s)", .{ tok.text, sess.models.len, sess.measures.len });
 }
 
 fn cmdClose(ctx: *Context, args: *Args) RunError!Result {
@@ -732,7 +766,15 @@ fn applyPreset(ctx: *Context, n: usize) RunError!void {
 fn cmdSave(ctx: *Context, args: *Args) RunError!Result {
     const file = args.next() orelse return ctx.fail(null, "usage: save <file.png> [width W] [height H] [transparent] [supersample N]", .{});
     const ext = std.fs.path.extension(file.text);
-    if (std.ascii.eqlIgnoreCase(ext, ".zms")) return ctx.fail(file.pos, "session files arrive in M6", .{});
+    if (std.ascii.eqlIgnoreCase(ext, ".zms")) {
+        try ctx.rejectExtra(args);
+        try ctx.requireModels();
+        const sess = session.capture(ctx.arena, ctx.scene()) catch return error.OutOfMemory;
+        var aw: std.Io.Writer.Allocating = .init(ctx.arena);
+        session.write(&aw.writer, sess) catch return error.OutOfMemory;
+        std.Io.Dir.cwd().writeFile(ctx.engine.io, .{ .sub_path = file.text, .data = aw.written() }) catch |e| return ctx.fail(file.pos, "cannot write '{s}': {s}", .{ file.text, @errorName(e) });
+        return ctx.ok(0, "saved session {s} ({d} model(s), {d} measurement(s))", .{ file.text, sess.models.len, sess.measures.len });
+    }
     if (!std.ascii.eqlIgnoreCase(ext, ".png") and !std.ascii.eqlIgnoreCase(ext, ".ppm")) return ctx.fail(file.pos, "image format must be .png or .ppm", .{});
     if (file.text.len >= 512) return ctx.fail(file.pos, "path too long", .{});
     var req: @import("engine.zig").SaveRequest = .{};

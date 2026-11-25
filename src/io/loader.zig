@@ -4,12 +4,14 @@ const structure = @import("../core/structure.zig");
 const Structure = structure.Structure;
 const pdb = @import("pdb.zig");
 const mmcif = @import("mmcif.zig");
+const sdf = @import("sdf.zig");
+const mol2 = @import("mol2.zig");
 const bonds = @import("../core/bonds.zig");
 const ss = @import("../core/ss.zig");
 const fetch = @import("fetch.zig");
 const log = @import("../log.zig");
 
-pub const Format = enum { pdb, mmcif };
+pub const Format = enum { pdb, mmcif, sdf, mol2, session };
 
 pub const Timing = struct {
     read_ms: f64 = 0,
@@ -24,6 +26,10 @@ pub fn detectFormat(path: []const u8, text: []const u8) Format {
     const ext = std.fs.path.extension(path);
     if (std.ascii.eqlIgnoreCase(ext, ".cif") or std.ascii.eqlIgnoreCase(ext, ".mmcif")) return .mmcif;
     if (std.ascii.eqlIgnoreCase(ext, ".pdb") or std.ascii.eqlIgnoreCase(ext, ".ent")) return .pdb;
+    if (std.ascii.eqlIgnoreCase(ext, ".sdf") or std.ascii.eqlIgnoreCase(ext, ".sd") or std.ascii.eqlIgnoreCase(ext, ".mol")) return .sdf;
+    if (std.ascii.eqlIgnoreCase(ext, ".mol2")) return .mol2;
+    if (std.ascii.eqlIgnoreCase(ext, ".zms")) return .session;
+    if (std.mem.startsWith(u8, text, "@<TRIPOS>")) return .mol2;
     if (std.mem.startsWith(u8, text, "data_")) return .mmcif;
     return .pdb;
 }
@@ -50,9 +56,13 @@ pub fn parseText(gpa: std.mem.Allocator, io: std.Io, name: []const u8, format: F
     switch (format) {
         .pdb => try pdb.parse(gpa, s, text),
         .mmcif => try mmcif.parse(gpa, s, text),
+        .sdf => try sdf.parse(gpa, s, text),
+        .mol2 => try mol2.parse(gpa, s, text),
+        .session => return error.NotAStructure,
     }
     const t1 = nowMs(io);
-    try bonds.infer(gpa, s);
+    // small-molecule formats carry their own bond block
+    if (format != .sdf and format != .mol2) try bonds.infer(gpa, s);
     // secondary structure from the file wins; otherwise a DSSP-like assignment
     ss.assign(gpa, s) catch |e| log.warn("secondary structure assignment failed: {s}", .{@errorName(e)});
     const t2 = nowMs(io);
@@ -90,6 +100,9 @@ test "format detection" {
     try std.testing.expectEqual(Format.mmcif, detectFormat("x.cif", ""));
     try std.testing.expectEqual(Format.pdb, detectFormat("x.pdb", "data_"));
     try std.testing.expectEqual(Format.mmcif, detectFormat("x", "data_1ABC"));
+    try std.testing.expectEqual(Format.sdf, detectFormat("lig.sdf", ""));
+    try std.testing.expectEqual(Format.mol2, detectFormat("x", "@<TRIPOS>MOLECULE"));
+    try std.testing.expectEqual(Format.session, detectFormat("s.zms", "{"));
     try std.testing.expect(looksLikePdbId("1crn"));
     try std.testing.expect(!looksLikePdbId("crn1"));
     try std.testing.expect(!looksLikePdbId("1crn.pdb"));
