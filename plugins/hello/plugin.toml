@@ -1,0 +1,7 @@
+name = "hello"
+version = "0.1.0"
+description = "Sample plugin: a command, a panel, and deliberate failures to show the sandbox"
+entry = "plugin.wasm"
+api = 1
+permissions = ["read_atoms", "run_command", "panel"]
+memory_limit_mb = 16

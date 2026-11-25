@@ -19,12 +19,16 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   MCP 経路: GUI を起動したまま printf '<JSON-RPC 行>' | zigmol mcp（ZIGMOL_SOCKET でソケットを指定できる）。
 - 単体テストの絞り込み: zig build test -Dtest-filter="テスト名の一部"
 - GPU層スパイク（M0）: zig build spike → zig-out/bin/spike-wgpu, spike-sokol
+- プラグイン（M5）: zig build plugins でサンプル（plugins/hello, plugins/contact-map）を zig-out/plugins/ にビルド。
+  zigmol <file> --plugin-dir zig-out/plugins --cmd "contactmap 8; hello crash" で権限承認なしに試せる。仕様は docs/plugins.md。
+  WAMR 自身のログは ZIGMOL_PLUGIN_LOG=warning|verbose。
 - Windows向けクロスビルド確認: zig build check -Dtarget=x86_64-windows-gnu
 - Zigのバージョンは build.zig.zon の minimum_zig_version に固定。勝手に上げない。
   （開発機では ~/.local/opt/zig-x86_64-linux-0.17.1 を ~/.local/bin/zig にリンクしている）
 
 ## 依存ライブラリ（build.zig.zon でハッシュ固定）
-- glfw 3.4、imgui 1.93.0-docking + cimgui（C API）、wgpu-native v29.0.1.1（プリビルト、OS別に lazy 取得）、sokol（スパイク専用、lazy）
+- glfw 3.4、imgui 1.93.0-docking + cimgui（C API）、wgpu-native v29.0.1.1（プリビルト、OS別に lazy 取得）、sokol（スパイク専用、lazy）、
+  WAMR 2.4.1（ソースから静的ライブラリ化。クラシックインタプリタ、命令数メータリング、ソフトウェア境界検査。build.zig の buildWamr）
 - Linux の X11/Wayland/GL ヘッダは vendor/linux-sdk/include に同梱（-dev パッケージ不要）。
   Wayland プロトコル生成物は vendor/glfw-wayland に同梱。
 - C API は src/platform/c.h を translate-c した `@import("c")` モジュール経由で使う。@cImport は使わない（Zig 0.17 では廃止）。
@@ -42,6 +46,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - シーン状態を書くのはメインスレッドのみ。他スレッドはキューでコマンドを渡す。
 - LLM・MCP のツールは src/agent/tools.zig の表に足す（名前・説明・JSON Schema・実行）。ツールはメインスレッドでだけ実行され、
   ワーカースレッド（チャット、IPC 接続）は src/agent/bridge.zig 経由で依頼する。LLM の 1 ターンは engine.beginTurn/endTurn で 1 つの undo にまとまる。
+- プラグイン（src/plugin）: wasm_* 呼び出しは src/plugin/runtime.zig の中だけ。ホスト関数は src/plugin/host.zig の表（WAMR の
+  シグネチャ文字列 `(i*~f)i`: `*` はポインタ（WAMR が境界検査してネイティブポインタに変換して渡す）、`~` はその長さ）。
+  各プラグインは専用ワーカースレッドで動き、ホスト関数は bridge.runOnMain でメインスレッドに橋渡ししてからシーンに触る。
+  プラグインのコマンドは engine.addDynamic で登録され、undo の対象外。ホスト API を増やしたら sdk/zig, sdk/c, docs/plugins.md も更新する。
 - GPU呼び出しは src/render の中だけ。他モジュールからwgpuを直接呼ばない。
   描画の流れ: mol_renderer（ジオメトリ → G バッファ）→ post（AO・輪郭線・深度キュー・合成・FXAA）→ labels（SDF 文字）。
   新しい表示要素は G バッファ（色＋法線＋深度）に描けば後処理が自動で効く。

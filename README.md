@@ -75,6 +75,19 @@ get_command_help）を通してコマンドを発行する。ツール定義は 
 - テスト: `tests/agent/fake_llm.py` は OpenAI 互換の偽サーバーで、`zigmol 4hhb --ask "…"` と組み合わせると
   チャット経路を自動で検証できる。
 
+## プラグイン（M5）
+
+WASM モジュール + `plugin.toml` を `~/.config/zigmol/plugins/<name>/` に置くと起動時に読み込まれ、
+plugin タブで宣言された権限を **allow** すると動き出す。プラグインは WAMR のサンドボックス内の専用スレッドで動き、
+trap や無限ループ（命令数上限）を起こしても本体は落ちない。ホスト API v1（コマンド登録、原子データの読み出し、
+色・選択の書き込み、コマンド実行、線・球・メッシュの追加、パネル UI）と Zig / C の SDK、サンプル 2 本
+（`hello`、`contact-map`）は docs/plugins.md を参照。
+
+```sh
+zig build plugins                      # サンプルを zig-out/plugins/ にビルド
+zigmol 1crn --plugin-dir zig-out/plugins --cmd "contactmap 8"
+```
+
 ## 進捗
 
 - [x] M0 基盤: ウィンドウ（GLFW 3.4）、wgpu-native（Vulkan / D3D12）、Dear ImGui、モックどおりの画面枠、CI、GPU層スパイク
@@ -84,6 +97,6 @@ get_command_help）を通してコマンドを発行する。ツール定義は 
 - [x] M3 美しい描画: cartoon、二次構造（DSSP 相当）、SSAO、輪郭線、深度キュー、FXAA、配色スキーム、Preset 確定、
       SDF ラベル、画像出力（任意解像度・透過・タイル分割）、ヘッドレス描画とゴールデン画像テスト
 - [x] M4 チャットとMCP: 共通ツール定義、APIキー直結チャット（Anthropic / OpenAI 互換、ストリーミング）、`zigmol mcp`、ローカル IPC、ターン単位の undo
-- [ ] M5 プラグイン
+- [x] M5 プラグイン: WAMR 組み込み、ホスト API v1、権限承認、plugin タブ（パネル UI）、Zig / C SDK、サンプル 2 本
 - [ ] M6 解析と保存
 - [ ] M7 トラジェクトリ

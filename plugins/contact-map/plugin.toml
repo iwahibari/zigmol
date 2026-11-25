@@ -1,0 +1,7 @@
+name = "contact-map"
+version = "0.1.0"
+description = "Colors residues by how many other residues are within a cutoff and draws contact lines between CA atoms"
+entry = "plugin.wasm"
+api = 1
+permissions = ["read_atoms", "write_colors", "add_geometry", "panel", "run_command"]
+memory_limit_mb = 128

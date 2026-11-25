@@ -26,6 +26,8 @@ jobs:
         run: zig build test
       - name: zig build (release)
         run: zig build -Doptimize=ReleaseSafe
+      - name: zig build plugins (wasm samples)
+        run: zig build plugins
       - name: report binary size
         shell: bash
         run: ls -l zig-out/bin/
@@ -48,7 +50,7 @@ jobs:
       - name: install software Vulkan + X server
         run: sudo apt-get update && sudo apt-get install -y xvfb mesa-vulkan-drivers libvulkan1 libgl1
       - name: build
-        run: zig build -Doptimize=ReleaseSafe && zig build spike -Doptimize=ReleaseSafe
+        run: zig build -Doptimize=ReleaseSafe && zig build spike -Doptimize=ReleaseSafe && zig build plugins
       - name: run zigmol for 10 frames (empty scene)
         run: xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol --platform x11 --frames 10
       - name: open 1CRN, render, pick an atom
@@ -81,6 +83,22 @@ jobs:
           sleep 5
           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_commands","arguments":{"commands":["show ligand :< 5 sticks"]}}}' | ./zig-out/bin/zigmol mcp | tee mcp.log
           grep -q '"all_ok\\":true' mcp.log
+      - name: plugins (headless): custom command, colors, trap and infinite loop do not take zigmol down
+        env:
+          ZIGMOL_NO_SETTINGS: 1
+        run: |
+          ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --plugin-dir zig-out/plugins --cmd "hello; hello crash; hello hang; contactmap 8; plugin list" --size 320x240 --render plugins.png 2>&1 | tee plugins.log
+          grep -q "colored 327 atoms" plugins.log
+          grep -q "Exception: unreachable" plugins.log
+          grep -q "instruction limit exceeded" plugins.log
+          test -s plugins.png
+      - name: plugin tab screen (permission prompt, then panels)
+        env:
+          XDG_CONFIG_HOME: ${{ runner.temp }}/cfg-plugins
+        run: |
+          mkdir -p "$XDG_CONFIG_HOME/zigmol/plugins" && cp -r zig-out/plugins/hello "$XDG_CONFIG_HOME/zigmol/plugins/"
+          xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 6 --ui plugin --screenshot plugin-prompt.ppm 2>&1 | grep -q "waits for permission"
+          xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 30 --ui plugin --plugin-dir zig-out/plugins --cmd "plugin approve hello; contactmap 7" --screenshot plugin-tab.ppm 2>&1 | grep -q "contact pairs"
       - name: golden image tests (headless, lavapipe)
         run: zig build golden -Doptimize=ReleaseSafe
       - name: upload golden renders

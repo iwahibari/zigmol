@@ -28,6 +28,7 @@
 | `redo` | `redo` | Redo the last undone command | — |
 | `help` | `help [command]` | List commands, or show the syntax of one command | — |
 | `run` | `run <file>` | Run the commands in a script file, one per line (# starts a comment) | — |
+| `plugin` | `plugin list | plugin rescan | plugin load <dir> | plugin unload <name> | plugin reload <name> | plugin approve <name> | plugin deny <name>` | List, load, unload, reload, approve or deny WASM plugins | — |
 | `quit` | `quit` | Exit zigmol | — |
 
 ## 各コマンド
@@ -335,6 +336,12 @@ Run the commands in a script file, one per line (# starts a comment)
 run setup.zmol
 ```
 
+### plugin
+
+`plugin list | plugin rescan | plugin load <dir> | plugin unload <name> | plugin reload <name> | plugin approve <name> | plugin deny <name>`
+
+List, load, unload, reload, approve or deny WASM plugins
+
 ### quit
 
 `quit`
@@ -419,3 +426,4 @@ Exit zigmol
 | `agent.mcp_enabled` | bool | `true` | Listen on the local socket for `zigmol mcp` (takes effect at startup) |
 | `startup.preset` | int 1..4 | `1` | Preset applied when a structure is opened |
 | `terminal.shell` | string | `` | Shell for the terminal tab (empty = OS default)（M6 で有効） |
+| `plugins.approved` | string | `` | Plugins whose permissions were approved (name@permissions entries separated by ';'); managed by the plugin tab |
