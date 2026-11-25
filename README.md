@@ -56,6 +56,25 @@ zigmol [file|PDB-ID] [--repr spheres|sticks|ballstick|lines] [--cmd "select liga
   `zig build bench -Doptimize=ReleaseFast` で 1CRN / 4HHB / 1AON / 3J3Q を順に計測する（docs/bench.md）。
 - `zig build docs` がコマンドレジストリから docs/commands.md を再生成する。
 
+## チャットと MCP（M4）
+
+LLM は画面を直接触らず、6 つのツール（run_commands / get_scene / query / get_selection / capture_view /
+get_command_help）を通してコマンドを発行する。ツール定義は `src/agent/tools.zig` の 1 か所にあり、
+アプリ内チャットと MCP サーバーの両方が同じものを使う。LLM が実行したコマンドは chat タブと log に残り、
+1 ターン分まとめて `undo`（chat タブの「undo turn」）できる。
+
+- **chat タブ（API キー直結）**: `ANTHROPIC_API_KEY`（`agent.provider` が openai なら `OPENAI_API_KEY`）を
+  環境変数で渡すか、`setting agent.api_key_command "secret-tool lookup service zigmol"` のようにキーを出力する
+  コマンドを登録する（OS の資格情報ストア経由）。キーは setting.json やログには書かない。
+  `setting agent.endpoint http://localhost:11434/v1` のように OpenAI 互換エンドポイント（ローカル LLM）も使える。
+- **Claude Code から**: `claude mcp add zigmol -- /path/to/zigmol mcp` を一度登録すると、起動中の zigmol の
+  ウィンドウを Claude Code から操作できる（`zigmol mcp` は stdio の MCP サーバーで、ローカルソケット
+  `$XDG_RUNTIME_DIR/zigmol.sock`（Windows は `%TEMP%\zigmol-<user>.sock`）経由で GUI に中継する）。
+  `setting agent.mcp_enabled false` で受け付けを止められる。
+- 元に戻せない操作（`save` の上書き、`close`、`quit`）は LLM からは確認なしに実行できない（`confirm` 付きで再要求される）。
+- テスト: `tests/agent/fake_llm.py` は OpenAI 互換の偽サーバーで、`zigmol 4hhb --ask "…"` と組み合わせると
+  チャット経路を自動で検証できる。
+
 ## 進捗
 
 - [x] M0 基盤: ウィンドウ（GLFW 3.4）、wgpu-native（Vulkan / D3D12）、Dear ImGui、モックどおりの画面枠、CI、GPU層スパイク
@@ -64,7 +83,7 @@ zigmol [file|PDB-ID] [--repr spheres|sticks|ballstick|lines] [--cmd "select liga
       command・log タブ、sequence パネルと選択同期、クイックバー、setting.json と setting 画面の双方向同期、カラーピッカー
 - [x] M3 美しい描画: cartoon、二次構造（DSSP 相当）、SSAO、輪郭線、深度キュー、FXAA、配色スキーム、Preset 確定、
       SDF ラベル、画像出力（任意解像度・透過・タイル分割）、ヘッドレス描画とゴールデン画像テスト
-- [ ] M4 チャットとMCP
+- [x] M4 チャットとMCP: 共通ツール定義、APIキー直結チャット（Anthropic / OpenAI 互換、ストリーミング）、`zigmol mcp`、ローカル IPC、ターン単位の undo
 - [ ] M5 プラグイン
 - [ ] M6 解析と保存
 - [ ] M7 トラジェクトリ

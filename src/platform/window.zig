@@ -112,6 +112,11 @@ pub const Window = struct {
         c.glfwPollEvents();
     }
 
+    /// Wake a thread blocked in `waitEvents` (safe to call from any thread).
+    pub fn postEmptyEvent() void {
+        c.glfwPostEmptyEvent();
+    }
+
     /// Block until an event arrives or `timeout_s` elapses.
     pub fn waitEvents(timeout_s: f64) void {
         c.glfwWaitEventsTimeout(timeout_s);

@@ -412,7 +412,10 @@ Exit zigmol
 | `render.outline` | bool | `true` | Silhouette outlines |
 | `render.quality` | `low` / `medium` / `high` | `high` | Rendering quality preset |
 | `mouse.zoom_invert` | bool | `false` | Invert the wheel zoom direction |
-| `agent.provider` | `anthropic` / `openai` | `anthropic` | LLM API provider for the chat tab（M4 で有効） |
-| `agent.mcp_enabled` | bool | `true` | Accept connections from `zigmol mcp`（M4 で有効） |
+| `agent.provider` | `anthropic` / `openai` | `anthropic` | Chat API format: Anthropic Messages API, or an OpenAI-compatible chat/completions endpoint |
+| `agent.model` | string | `claude-sonnet-5-5` | Model id sent to the API |
+| `agent.endpoint` | string | `` | Base URL for an OpenAI-compatible server (empty = api.anthropic.com / api.openai.com) |
+| `agent.api_key_command` | string | `` | Shell-free command whose stdout is the API key (e.g. `secret-tool lookup service zigmol`); empty = ANTHROPIC_API_KEY / OPENAI_API_KEY |
+| `agent.mcp_enabled` | bool | `true` | Listen on the local socket for `zigmol mcp` (takes effect at startup) |
 | `startup.preset` | int 1..4 | `1` | Preset applied when a structure is opened |
 | `terminal.shell` | string | `` | Shell for the terminal tab (empty = OS default)（M6 で有効） |

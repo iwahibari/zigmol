@@ -11,6 +11,8 @@ const fetch = @import("io/fetch.zig");
 const settings_mod = @import("platform/settings.zig");
 const registry = @import("cmd/registry.zig");
 const commands = @import("cmd/commands.zig");
+const ipc = @import("platform/ipc.zig");
+const mcp = @import("agent/mcp.zig");
 
 pub const std_options: std.Options = .{
     .log_level = .info,
@@ -18,6 +20,7 @@ pub const std_options: std.Options = .{
 
 const usage =
     \\usage: zigmol [file|PDB id] [options]
+    \\       zigmol mcp                        MCP server on stdio, relayed to the running window
     \\  --repr <spheres|sticks|ballstick|lines>  initial representation
     \\  --cmd "<commands>"                  run commands after opening (';'-separated)
     \\  --platform <any|x11|wayland|win32>  window system (default: any)
@@ -28,6 +31,7 @@ const usage =
     \\  --screenshot <file.ppm>             save the last frame (with --frames) as PPM
     \\  --pick <x,y>                        test hook: click the view at this point on frame 2
     \\  --ui <command|log|view|settings|picker>  test hook: initial tab / window for screenshots
+    \\  --ask "<message>"                   test hook: send one chat message, print the transcript, exit
     \\  --bench                             open, rotate 300 frames without vsync, print JSON
     \\  --render <file.png|.ppm>            headless: render the view at --size, write it, exit
     \\  --golden <dir> [--update-golden]    headless: run the golden image tests in <dir>
@@ -60,12 +64,20 @@ pub fn main(init: std.process.Init) !void {
         try writeCommandsDoc(init.io, path);
         return;
     }
+    var socket_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const socket_path: ?[]const u8 = ipc.socketPath(&socket_buf, init.io, init.environ_map) catch null;
+    if (cli.mcp) {
+        try mcp.serve(init.gpa, init.io, socket_path orelse return error.NoSocketPath);
+        return;
+    }
 
     var opts = cli.app;
     var cache_buf: [std.fs.max_path_bytes]u8 = undefined;
     opts.cache_dir = fetch.cacheDir(&cache_buf, init.environ_map) catch ".";
     var config_buf: [std.fs.max_path_bytes]u8 = undefined;
     opts.config_dir = if (init.environ_map.get("ZIGMOL_NO_SETTINGS") != null) null else settings_mod.configDir(&config_buf, init.environ_map) catch null;
+    opts.environ = init.environ_map;
+    opts.socket_path = socket_path;
     if (init.environ_map.get("ZIGMOL_DEBUG_PICK")) |path| @import("render/mol_renderer.zig").MolRenderer.debug_dump_path = path;
     if (cli.golden_dir) |dir| {
         opts.headless = true;
@@ -103,6 +115,7 @@ pub const Cli = struct {
     app: AppOptions = .{},
     commands_doc: ?[]const u8 = null,
     golden_dir: ?[]const u8 = null,
+    mcp: bool = false,
     update_golden: bool = false,
 };
 
@@ -132,6 +145,10 @@ pub fn parseArgs(args: []const [:0]const u8) ParseError!Cli {
             i += 1;
             if (i >= args.len) return error.MissingValue;
             opts.cmd = args[i];
+        } else if (std.mem.eql(u8, a, "--ask")) {
+            i += 1;
+            if (i >= args.len) return error.MissingValue;
+            opts.ask = args[i];
         } else if (std.mem.eql(u8, a, "--ui")) {
             i += 1;
             if (i >= args.len) return error.MissingValue;
@@ -175,6 +192,8 @@ pub fn parseArgs(args: []const [:0]const u8) ParseError!Cli {
             opts.height = std.fmt.parseInt(u32, args[i][x + 1 ..], 10) catch return error.InvalidArgument;
         } else if (std.mem.startsWith(u8, a, "-")) {
             return error.InvalidArgument;
+        } else if (std.mem.eql(u8, a, "mcp") and opts.file == null) {
+            cli.mcp = true;
         } else {
             opts.file = a;
         }
@@ -224,4 +243,10 @@ test {
     _ = @import("render/cartoon.zig");
     _ = @import("render/sdf_font.zig");
     _ = @import("golden.zig");
+    _ = @import("agent/tools.zig");
+    _ = @import("agent/bridge.zig");
+    _ = @import("platform/ipc.zig");
+    _ = @import("agent/mcp.zig");
+    _ = @import("agent/llm.zig");
+    _ = @import("agent/chat.zig");
 }

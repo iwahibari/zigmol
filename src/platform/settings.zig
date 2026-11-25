@@ -41,8 +41,11 @@ pub const schema = [_]Entry{
     .{ .key = "render.outline", .kind = .{ .boolean = true }, .desc = "Silhouette outlines" },
     .{ .key = "render.quality", .kind = .{ .choice = .{ .default = "high", .options = &.{ "low", "medium", "high" } } }, .desc = "Rendering quality preset" },
     .{ .key = "mouse.zoom_invert", .kind = .{ .boolean = false }, .desc = "Invert the wheel zoom direction" },
-    .{ .key = "agent.provider", .kind = .{ .choice = .{ .default = "anthropic", .options = &.{ "anthropic", "openai" } } }, .desc = "LLM API provider for the chat tab", .since = "M4" },
-    .{ .key = "agent.mcp_enabled", .kind = .{ .boolean = true }, .desc = "Accept connections from `zigmol mcp`", .since = "M4" },
+    .{ .key = "agent.provider", .kind = .{ .choice = .{ .default = "anthropic", .options = &.{ "anthropic", "openai" } } }, .desc = "Chat API format: Anthropic Messages API, or an OpenAI-compatible chat/completions endpoint" },
+    .{ .key = "agent.model", .kind = .{ .string = "claude-sonnet-5-5" }, .desc = "Model id sent to the API" },
+    .{ .key = "agent.endpoint", .kind = .{ .string = "" }, .desc = "Base URL for an OpenAI-compatible server (empty = api.anthropic.com / api.openai.com)" },
+    .{ .key = "agent.api_key_command", .kind = .{ .string = "" }, .desc = "Shell-free command whose stdout is the API key (e.g. `secret-tool lookup service zigmol`); empty = ANTHROPIC_API_KEY / OPENAI_API_KEY" },
+    .{ .key = "agent.mcp_enabled", .kind = .{ .boolean = true }, .desc = "Listen on the local socket for `zigmol mcp` (takes effect at startup)" },
     .{ .key = "startup.preset", .kind = .{ .integer = .{ .default = 1, .min = 1, .max = 4 } }, .desc = "Preset applied when a structure is opened" },
     .{ .key = "terminal.shell", .kind = .{ .string = "" }, .desc = "Shell for the terminal tab (empty = OS default)", .since = "M6" },
 };
@@ -221,7 +224,7 @@ pub const Settings = struct {
     }
 
     pub fn deinit(self: *Settings) void {
-        for (schema, 0..) |e, i| if (e.kind == .string and self.values[i].string.len > 0) self.gpa.free(self.values[i].string);
+        for (schema, 0..) |e, i| if (e.kind == .string) self.freeString(i);
         self.gpa.free(self.last_text);
         if (self.error_text) |t| self.gpa.free(t);
         if (self.path.len > 0) self.gpa.free(self.path);
@@ -271,12 +274,20 @@ pub const Settings = struct {
         return self.values[comptime indexOf(key).?].color;
     }
 
+    /// Free a string value unless it is the schema default (a static literal).
+    fn freeString(self: *Settings, index: usize) void {
+        const v = self.values[index];
+        if (v != .string or v.string.len == 0) return;
+        if (schema[index].kind == .string and v.string.ptr == schema[index].kind.string.ptr) return;
+        self.gpa.free(v.string);
+    }
+
     fn storeValue(self: *Settings, index: usize, v: Value) bool {
         if (self.values[index].eql(v)) {
-            if (v == .string) self.gpa.free(v.string);
+            if (v == .string and v.string.len > 0 and v.string.ptr != schema[index].kind.string.ptr) self.gpa.free(v.string);
             return false;
         }
-        if (self.values[index] == .string and self.values[index].string.len > 0) self.gpa.free(self.values[index].string);
+        self.freeString(index);
         self.values[index] = v;
         self.generation +%= 1;
         return true;

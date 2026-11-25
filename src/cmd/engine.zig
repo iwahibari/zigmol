@@ -102,6 +102,8 @@ const SelSnap = struct { model: usize, bits: std.DynamicBitSetUnmanaged };
 /// What one command changed, enough to reverse it.
 const UndoEntry = struct {
     text: []u8 = &.{},
+    /// Non-zero for commands run inside one chat turn; `undo` pops the whole group.
+    group: u32 = 0,
     snapshots: std.ArrayList(Snapshot) = .empty, // arena; only while recording
     deltas: std.ArrayList(Delta) = .empty,
     selections: std.ArrayList(SelSnap) = .empty,
@@ -286,6 +288,9 @@ pub const Engine = struct {
     script_depth: u8 = 0,
     /// Set by `save <image>`; the app renders and writes the files, then clears the list.
     pending_saves: std.ArrayList(SaveRequest) = .empty,
+    /// Current undo group for commands issued by an LLM turn (0 = none); see beginTurn/endTurn.
+    turn_group: u32 = 0,
+    next_group: u32 = 1,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, scene: *Scene, settings: *Settings) Engine {
         return .{ .gpa = gpa, .io = io, .scene = scene, .settings = settings, .arena_state = std.heap.ArenaAllocator.init(gpa) };
@@ -520,6 +525,7 @@ pub const Engine = struct {
             return;
         }
         e.text = try self.gpa.dupe(u8, text);
+        e.group = self.turn_group;
         const entry = e.*;
         self.pending = .{};
         if (self.undo_stack.items.len >= self.max_undo) {
@@ -559,14 +565,41 @@ pub const Engine = struct {
         if (e.setting) |s| self.settings.setValue(s.index, s.old);
     }
 
-    /// Undo the last command; returns its text (arena) or null when nothing to undo.
+    /// Start grouping subsequent commands into one undo step (an LLM turn).
+    pub fn beginTurn(self: *Engine) void {
+        self.turn_group = self.next_group;
+        self.next_group +%= 1;
+        if (self.next_group == 0) self.next_group = 1;
+    }
+
+    pub fn endTurn(self: *Engine) void {
+        self.turn_group = 0;
+    }
+
+    /// Undo the last command (or the whole group of a chat turn); returns the text
+    /// of the last undone command (arena) or null when nothing to undo.
     pub fn undo(self: *Engine) ?[]const u8 {
         var e = self.undo_stack.pop() orelse return null;
+        const group = e.group;
+        var count: usize = 1;
         self.applyEntry(&e);
         self.redo_stack.append(self.gpa, e.text) catch self.gpa.free(e.text);
         e.text = &.{};
         e.deinit(self.gpa);
+        while (group != 0 and self.undo_stack.items.len > 0 and self.undo_stack.items[self.undo_stack.items.len - 1].group == group) {
+            var g = self.undo_stack.pop().?;
+            self.applyEntry(&g);
+            // keep redo order: the first undone (last run) command must be redone last
+            self.redo_stack.insert(self.gpa, self.redo_stack.items.len - count, g.text) catch self.gpa.free(g.text);
+            g.text = &.{};
+            g.deinit(self.gpa);
+            count += 1;
+        }
         const last = self.redo_stack.items[self.redo_stack.items.len - 1];
+        if (count > 1) {
+            const arena = self.arena_state.allocator();
+            return std.fmt.allocPrint(arena, "{s} (+{d} more in the same turn)", .{ last, count - 1 }) catch last;
+        }
         return last;
     }
 
@@ -781,6 +814,25 @@ test "show/hide/label/set/view and multiple statements" {
     o = env.run("help color");
     try std.testing.expect(o.ok);
     try std.testing.expect(std.mem.indexOf(u8, o.message, "color [spec]") != null);
+}
+
+test "a chat turn is one undo step" {
+    const gpa = std.testing.allocator;
+    var env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    const s = env.scene.models.items[0];
+    env.engine.beginTurn();
+    _ = env.run("select :1-3");
+    _ = env.run("color sel red");
+    _ = env.run("show sel spheres");
+    env.engine.endTurn();
+    try std.testing.expectEqual(@as(usize, 3), env.engine.undo_stack.items.len);
+    const o = env.run("undo");
+    try std.testing.expect(o.ok);
+    try std.testing.expect(std.mem.indexOf(u8, o.message, "+2 more") != null);
+    try std.testing.expectEqual(@as(usize, 0), env.engine.undo_stack.items.len);
+    try std.testing.expectEqual(@as(usize, 0), s.selectedCount());
+    try std.testing.expect(!s.atom_repr[0].spheres);
 }
 
 test "preview runs silently and commit logs once" {

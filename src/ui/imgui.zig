@@ -32,6 +32,38 @@ const mono_ttf = assets.font_jetbrains_mono;
 
 pub const Error = error{ ImGuiContext, GlfwBackend, WgpuBackend };
 
+/// System fonts with Japanese/CJK glyphs, merged into the embedded fonts as a fallback
+/// (the bundled Inter / JetBrains Mono cover Latin only).
+const cjk_candidates = if (@import("builtin").os.tag == .windows) [_][:0]const u8{
+    "C:\\Windows\\Fonts\\YuGothM.ttc",
+    "C:\\Windows\\Fonts\\meiryo.ttc",
+    "C:\\Windows\\Fonts\\msgothic.ttc",
+} else [_][:0]const u8{
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJKjp-Regular.otf",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/OTF/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
+    "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+    "/usr/share/fonts/truetype/vlgothic/VL-Gothic-Regular.ttf",
+    "/System/Library/Fonts/ヒラギノ角ゴシック W4.ttc",
+};
+
+fn findCjkFont() ?[:0]const u8 {
+    for (cjk_candidates) |path| {
+        std.Io.Dir.cwd().access(std.Options.debug_io, path, .{}) catch continue;
+        return path;
+    }
+    return null;
+}
+
+fn mergeFont(fonts: [*c]c.ImFontAtlas, path: [:0]const u8) void {
+    const cfg = c.ImFontConfig_ImFontConfig();
+    cfg.*.MergeMode = true;
+    _ = c.ImFontAtlas_AddFontFromFileTTF(fonts, path.ptr, 0, cfg, null);
+}
+
 pub const Ui = struct {
     ctx: *c.ImGuiContext,
     font_ui: [*c]c.ImFont,
@@ -50,8 +82,17 @@ pub const Ui = struct {
         cfg.*.FontDataOwnedByAtlas = false;
         const fonts = io_shim.zm_io_fonts();
         const font_ui = c.ImFontAtlas_AddFontFromMemoryTTF(fonts, @ptrCast(@constCast(inter_ttf.ptr)), @intCast(inter_ttf.len), 0, cfg, null);
+        if (font_ui == null) return error.ImGuiContext;
+        const cjk = findCjkFont();
+        if (cjk) |path| mergeFont(fonts, path);
         const font_mono = c.ImFontAtlas_AddFontFromMemoryTTF(fonts, @ptrCast(@constCast(mono_ttf.ptr)), @intCast(mono_ttf.len), 0, cfg, null);
-        if (font_ui == null or font_mono == null) return error.ImGuiContext;
+        if (font_mono == null) return error.ImGuiContext;
+        if (cjk) |path| {
+            mergeFont(fonts, path);
+            log.info("ui: CJK glyphs from {s}", .{path});
+        } else {
+            log.warn("ui: no CJK system font found; Japanese text shows as '?'", .{});
+        }
         io_shim.zm_io_set_font_default(font_ui);
 
         const style = c.igGetStyle();

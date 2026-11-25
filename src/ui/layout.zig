@@ -14,6 +14,7 @@ const Engine = @import("../cmd/engine.zig").Engine;
 const Scene = @import("../core/scene.zig").Scene;
 const structure = @import("../core/structure.zig");
 const Settings = @import("../platform/settings.zig").Settings;
+const Chat = @import("../agent/chat.zig").Chat;
 const Picker = @import("color_picker.zig").Picker;
 const SettingsWindow = @import("settings_window.zig").SettingsWindow;
 const sequence = @import("sequence.zig");
@@ -62,6 +63,9 @@ pub const Context = struct {
     adapter_name: []const u8,
     fps: f32,
     rss_kb: ?u64,
+    chat: *Chat,
+    /// Connected `zigmol mcp` clients (null = not listening).
+    mcp_connections: ?u32 = null,
     /// Output: 3D view rectangle (logical pixels) and the mouse interaction that happened in it.
     view_rect: Rect = .{},
     view_input: ViewInput = .{},
@@ -710,11 +714,88 @@ fn drawPluginTab(ctx: *Context) void {
 // ---------------------------------------------------------------- lower tabs
 
 fn drawChatTab(ctx: *Context) void {
+    const s = ctx.scale;
+    const chat = ctx.chat;
+    // header: provider/model, key state, actions
     w.pushFont(ctx.font_ui, theme.font_small);
-    c.igPushTextWrapPos(0);
-    w.textColored(theme.text_muted, "Chat with an LLM agent arrives in M4. Commands it runs are shown here and can be undone as one turn.");
-    c.igPopTextWrapPos();
+    const key_text: []const u8 = switch (chat.key_state) {
+        .ok => "key ok",
+        .missing => "no API key",
+        .unknown => "key not checked",
+    };
+    var hb: [160]u8 = undefined;
+    w.textColored(theme.text_muted, w.fmtZ(&hb, "{s} · {s}", .{ chat.labelText(), key_text }));
     w.popFont();
+    const btn_y = c.igGetItemRectMin().y - 4 * s;
+    var bx = c.igGetWindowPos().x + c.igGetWindowWidth() - 12 * s;
+    if (chat.isBusy()) {
+        bx -= w.textSize("stop").x + 20 * s;
+        c.igSetCursorScreenPos(w.v2(bx, btn_y));
+        if (w.outlineButton("##chat-stop", "stop", s)) chat.cancel();
+    } else {
+        bx -= w.textSize("clear").x + 20 * s;
+        c.igSetCursorScreenPos(w.v2(bx, btn_y));
+        if (w.outlineButton("##chat-clear", "clear", s)) chat.clear();
+        if (ctx.engine.canUndo()) {
+            bx -= w.textSize("undo turn").x + 20 * s + 6 * s;
+            c.igSetCursorScreenPos(w.v2(bx, btn_y));
+            if (w.outlineButton("##chat-undo", "undo turn", s)) _ = ctx.engine.run(.gui, "undo");
+        }
+    }
+    c.igDummy(w.v2(0, 6 * s));
+
+    // transcript (read under the chat mutex; the worker appends while streaming)
+    chat.mutex.lockUncancelable(chat.io);
+    defer chat.mutex.unlock(chat.io);
+    if (chat.entries.items.len == 0) {
+        w.pushFont(ctx.font_ui, theme.font_small);
+        c.igPushTextWrapPos(0);
+        w.textColored(theme.text_muted, "Ask in plain language, e.g. \"show the residues around the ligand as sticks\". The agent runs zigmol commands through tools; they are listed here and can be undone as one turn. API key: ANTHROPIC_API_KEY / OPENAI_API_KEY or `setting agent.api_key_command`.");
+        c.igPopTextWrapPos();
+        w.popFont();
+        return;
+    }
+    c.igPushTextWrapPos(0);
+    for (chat.entries.items) |e| {
+        switch (e.role) {
+            .user => {
+                w.pushFont(ctx.font_ui, theme.font_ui);
+                w.textColored(theme.text_dim, "you");
+                w.textSlice(e.text.items);
+                w.popFont();
+                c.igDummy(w.v2(0, 4 * s));
+            },
+            .assistant => {
+                w.pushFont(ctx.font_ui, theme.font_ui);
+                w.textColored(theme.accent, "agent");
+                w.textSlice(if (e.text.items.len > 0) e.text.items else "…");
+                w.popFont();
+                c.igDummy(w.v2(0, 4 * s));
+            },
+            .tool => {
+                w.pushFont(ctx.font_mono, theme.font_mono);
+                w.textColored(theme.cmd_green, e.text.items);
+                w.popFont();
+            },
+            .status => {
+                w.pushFont(ctx.font_mono, theme.font_small);
+                w.textColored(theme.text_muted, e.text.items);
+                w.popFont();
+            },
+            .err => {
+                w.pushFont(ctx.font_mono, theme.font_small);
+                w.textColored(theme.err_red, e.text.items);
+                w.popFont();
+            },
+        }
+    }
+    c.igPopTextWrapPos();
+    if (chat.isBusy()) {
+        w.pushFont(ctx.font_ui, theme.font_small);
+        w.textColored(theme.text_dim, "thinking…");
+        w.popFont();
+    }
+    if (c.igGetScrollY() >= c.igGetScrollMaxY() - 40 * s) c.igSetScrollHereY(1.0);
 }
 
 fn drawCommandTab(ctx: *Context) void {
@@ -898,7 +979,12 @@ fn submit(ctx: *Context) void {
     if (trimmed.len == 0) return;
     switch (st.lower_tab) {
         .command => _ = ctx.engine.run(.cmd, trimmed),
-        .chat => log.command(.chat, trimmed),
+        .chat => {
+            var aw: std.Io.Writer.Allocating = .init(ctx.gpa);
+            defer aw.deinit();
+            ctx.engine.registry.help(&aw.writer, null) catch {};
+            ctx.chat.send(trimmed, aw.written()) catch |e| log.err("chat: {s}", .{@errorName(e)});
+        },
         .log, .terminal => {},
     }
     st.history_pos = null;
@@ -947,10 +1033,16 @@ fn drawFooter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
 
     // right side: agent / MCP / backend
     var rx = p1.x - 12 * s;
+    var mcp_buf: [32]u8 = undefined;
+    const mcp_text: []const u8 = if (ctx.mcp_connections) |n| (if (n > 0) w.fmtZ(&mcp_buf, "MCP on ({d})", .{n}) else "MCP on") else "MCP off";
     const right = [_]struct { text: []const u8, dot: ?theme.Rgb }{
         .{ .text = ctx.backend_name, .dot = null },
-        .{ .text = "MCP off", .dot = theme.text_dim },
-        .{ .text = "agent: none", .dot = theme.text_dim },
+        .{ .text = mcp_text, .dot = if (ctx.mcp_connections) |n| (if (n > 0) theme.ok_green else theme.text_muted) else theme.text_dim },
+        .{ .text = ctx.chat.labelText(), .dot = switch (ctx.chat.key_state) {
+            .ok => theme.ok_green,
+            .missing => theme.err_red,
+            .unknown => theme.text_muted,
+        } },
     };
     for (right) |it| {
         const tw = w.textSize(it.text).x;

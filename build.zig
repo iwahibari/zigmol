@@ -93,7 +93,8 @@ pub fn build(b: *std.Build) void {
 
     // ---- unit tests
     const test_step = b.step("test", "Run unit tests");
-    const exe_tests = b.addTest(.{ .root_module = exe_mod });
+    const test_filter = b.option([]const u8, "test-filter", "Run only tests whose name contains this text");
+    const exe_tests = b.addTest(.{ .root_module = exe_mod, .filters = if (test_filter) |f| &.{f} else &.{} });
     test_step.dependOn(&b.addRunArtifact(exe_tests).step);
 
     // ---- check step: compile everything without running (CI / editor)

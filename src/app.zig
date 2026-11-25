@@ -26,6 +26,10 @@ const structure = @import("core/structure.zig");
 const loader = @import("io/loader.zig");
 const math = @import("render/math.zig");
 const Engine = @import("cmd/engine.zig").Engine;
+const Bridge = @import("agent/bridge.zig").Bridge;
+const tools = @import("agent/tools.zig");
+const Chat = @import("agent/chat.zig").Chat;
+const ipc = @import("platform/ipc.zig");
 const SaveRequest = @import("cmd/engine.zig").SaveRequest;
 const spec = @import("cmd/spec.zig");
 const png = @import("io/png.zig");
@@ -48,6 +52,12 @@ pub const Options = struct {
     cache_dir: []const u8 = ".",
     /// Config directory holding setting.json (null = in-memory settings).
     config_dir: ?[]const u8 = null,
+    /// Process environment (API keys, socket path).
+    environ: ?*const std.process.Environ.Map = null,
+    /// Listen for `zigmol mcp` on this socket path (null = off).
+    socket_path: ?[]const u8 = null,
+    /// Test hook: send this chat message after startup, wait for the turn, print the transcript, exit.
+    ask: ?[]const u8 = null,
     /// Test hook: pick the atom at this view-relative logical pixel on frame 2 and log it.
     pick_test: ?[2]f32 = null,
     /// Commands to run after the file is opened (`;`-separated).
@@ -74,6 +84,11 @@ pub const App = struct {
     scene: Scene,
     settings: Settings,
     engine: Engine,
+    bridge: Bridge,
+    chat: Chat,
+    ipc_server: ?*ipc.Server = null,
+    /// Empty environment used when the caller passed none.
+    empty_env: std.process.Environ.Map,
     state: layout.State = .{},
     headless: bool = false,
     /// Size of the 3D view in pixels as of the last frame (aspect for `save` without height).
@@ -81,6 +96,7 @@ pub const App = struct {
     view_h: u32 = 0,
     /// UI scale the label quads were built for.
     labels_scale: f32 = 0,
+    ask_shot: bool = false,
     frame_count: u64 = 0,
     /// Frames still owed after an input event (ImGui needs one extra frame to settle hover state).
     pending_frames: u32 = 3,
@@ -113,6 +129,9 @@ pub const App = struct {
             .scene = Scene.init(gpa),
             .settings = Settings.init(gpa, io),
             .engine = undefined,
+            .bridge = undefined,
+            .chat = undefined,
+            .empty_env = std.process.Environ.Map.init(gpa),
         };
         log.global = &self.log;
         log.info("zigmol {s} started", .{build_options.version});
@@ -120,6 +139,9 @@ pub const App = struct {
         if (opts.config_dir) |dir| self.settings.attach(dir) catch |e| log.err("settings: {s}", .{@errorName(e)});
         self.engine = Engine.init(gpa, io, &self.scene, &self.settings);
         self.engine.cache_dir = opts.cache_dir;
+        self.bridge = Bridge.init(gpa, io);
+        if (!opts.headless) self.bridge.wake = Window.postEmptyEvent;
+        self.chat = Chat.init(gpa, io, &self.bridge, &self.settings, opts.environ orelse &self.empty_env);
         self.scene.default_repr = opts.repr;
         self.applySettings(true);
 
@@ -153,6 +175,21 @@ pub const App = struct {
             _ = self.engine.run(.cmd, std.fmt.bufPrint(&cb, "open \"{s}\"", .{f}) catch "open");
         }
         if (opts.cmd) |line| _ = self.engine.run(.cmd, line);
+        if (!opts.headless and self.settings.getBool("agent.mcp_enabled")) {
+            if (opts.socket_path) |path| {
+                self.ipc_server = ipc.Server.start(gpa, io, &self.bridge, path) catch |e| blk: {
+                    log.err("mcp: cannot listen on {s}: {s}", .{ path, @errorName(e) });
+                    break :blk null;
+                };
+            }
+        }
+        if (opts.ask) |q| {
+            var aw: std.Io.Writer.Allocating = .init(gpa);
+            defer aw.deinit();
+            self.engine.registry.help(&aw.writer, null) catch {};
+            self.state.lower_tab = .chat;
+            self.chat.send(q, aw.written()) catch |e| log.err("chat: {s}", .{@errorName(e)});
+        }
         if (opts.ui) |ui| {
             if (std.meta.stringToEnum(layout.LowerTab, ui)) |t| self.state.lower_tab = t;
             if (std.meta.stringToEnum(layout.UpperTab, ui)) |t| self.state.upper_tab = t;
@@ -163,6 +200,16 @@ pub const App = struct {
     }
 
     pub fn deinit(self: *App) void {
+        self.chat.cancel();
+        if (self.ipc_server) |srv| srv.stop();
+        // a chat worker may be blocked waiting for the main thread: serve it until it is done
+        while (self.chat.isBusy()) {
+            _ = self.bridge.drain(self.toolHost());
+            std.Thread.yield() catch {};
+        }
+        self.chat.deinit();
+        self.bridge.deinit();
+        self.empty_env.deinit();
         if (!self.headless) self.ui.deinit();
         self.labels.deinit();
         self.post.deinit();
@@ -178,6 +225,25 @@ pub const App = struct {
     }
 
     /// Push persistent settings into the live state (startup and after changes).
+    /// `--ask`: dump the chat transcript as text (one line per entry, prefixed by role).
+    fn printChatTranscript(self: *App) void {
+        self.chat.mutex.lockUncancelable(self.io);
+        defer self.chat.mutex.unlock(self.io);
+        for (self.chat.entries.items) |e| std.debug.print("[{s}] {s}\n", .{ @tagName(e.role), e.text.items });
+    }
+
+    /// Tool execution context for the bridge (chat worker and MCP connections).
+    fn toolHost(self: *App) tools.Host {
+        return .{ .engine = &self.engine, .scene = &self.scene, .capture_ctx = self, .capture = captureForTools, .source = .chat };
+    }
+
+    fn captureForTools(ctx: ?*anyopaque, gpa: std.mem.Allocator, w: u32, h: u32) anyerror!png.Image {
+        const self: *App = @ptrCast(@alignCast(ctx));
+        const img = try self.renderImage(w, h, false, 1);
+        _ = gpa;
+        return .{ .width = img.width, .height = img.height, .rgba = img.rgba };
+    }
+
     fn applySettings(self: *App, startup: bool) void {
         const st = &self.settings;
         if (startup or st.generation != self.settings_generation) {
@@ -188,6 +254,7 @@ pub const App = struct {
             self.scene.view.outline = st.getBool("render.outline");
             self.scene.view.quality = std.meta.stringToEnum(scene_mod.Quality, st.getKey("render.quality").?.choice) orelse .high;
             self.settings_generation = st.generation;
+            if (!startup) self.chat.resetKey();
             self.pending_frames = @max(self.pending_frames, 2);
         }
     }
@@ -328,7 +395,7 @@ pub const App = struct {
             if (self.pending_frames > 0 or continuous) {
                 Window.pollEvents();
             } else {
-                Window.waitEvents(1.0);
+                Window.waitEvents(if (self.chat.isBusy()) 0.1 else 1.0);
             }
             if (self.window.dirty) {
                 self.window.dirty = false;
@@ -339,6 +406,23 @@ pub const App = struct {
                 last_heartbeat = now;
                 self.pending_frames = @max(self.pending_frames, 1);
                 if (self.settings.poll()) self.applySettings(false);
+            }
+            self.chat.poll();
+            if (self.bridge.pending()) {
+                _ = self.bridge.drain(self.toolHost());
+                self.pending_frames = @max(self.pending_frames, 2);
+            }
+            if (self.chat.isBusy()) self.pending_frames = @max(self.pending_frames, 1);
+            if (self.opts.ask != null and !self.chat.isBusy() and self.chat.turns > 0 and self.chat.worker == null) {
+                // one more frame (with the screenshot, if requested) so the transcript is visible, then exit
+                if (self.opts.screenshot != null and !self.ask_shot) {
+                    self.ask_shot = true;
+                    self.gpu.capture_next = true;
+                    try self.frame();
+                    continue;
+                }
+                self.printChatTranscript();
+                break;
             }
             if (self.engine.quit_requested) self.window.requestClose();
             if (self.pending_frames == 0 and !continuous) continue;
@@ -522,6 +606,8 @@ pub const App = struct {
             .adapter_name = self.gpu.adapterName(),
             .fps = self.fps,
             .rss_kb = self.rss_kb,
+            .chat = &self.chat,
+            .mcp_connections = if (self.ipc_server) |srv| srv.connections.load(.monotonic) else null,
         };
         layout.draw(&ctx);
         if (self.opts.pick_test) |pt| {

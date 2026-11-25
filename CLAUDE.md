@@ -15,6 +15,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - ゴールデン画像テスト: zig build golden（tests/golden/cases.txt をヘッドレスで描画し参照 PNG と比較。描画結果は zig-out/golden/）。
   描画を意図して変えたら zig build golden-update で参照を更新し、差分を報告する。
 - ヘッドレス描画: zigmol <file> --cmd "…" --render out.png --size WxH（ウィンドウ不要。CI の lavapipe でも動く）
+- チャット経路の確認: python3 tests/agent/fake_llm.py 8765 を起動し、zigmol 4hhb --cmd "setting agent.provider openai; setting agent.endpoint http://127.0.0.1:8765/v1" --ask "リガンド周辺をスティック表示して" --frames 2000（ターン終了後に transcript を出力して終了）。
+  MCP 経路: GUI を起動したまま printf '<JSON-RPC 行>' | zigmol mcp（ZIGMOL_SOCKET でソケットを指定できる）。
+- 単体テストの絞り込み: zig build test -Dtest-filter="テスト名の一部"
 - GPU層スパイク（M0）: zig build spike → zig-out/bin/spike-wgpu, spike-sokol
 - Windows向けクロスビルド確認: zig build check -Dtarget=x86_64-windows-gnu
 - Zigのバージョンは build.zig.zon の minimum_zig_version に固定。勝手に上げない。
@@ -37,6 +40,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - 原子データはSoA。原子ごとの構造体やポインタの木を作らない。
 - アロケータは引数で渡す。フレームごとのヒープ確保は禁止。構造ごとにアリーナを使う。
 - シーン状態を書くのはメインスレッドのみ。他スレッドはキューでコマンドを渡す。
+- LLM・MCP のツールは src/agent/tools.zig の表に足す（名前・説明・JSON Schema・実行）。ツールはメインスレッドでだけ実行され、
+  ワーカースレッド（チャット、IPC 接続）は src/agent/bridge.zig 経由で依頼する。LLM の 1 ターンは engine.beginTurn/endTurn で 1 つの undo にまとまる。
 - GPU呼び出しは src/render の中だけ。他モジュールからwgpuを直接呼ばない。
   描画の流れ: mol_renderer（ジオメトリ → G バッファ）→ post（AO・輪郭線・深度キュー・合成・FXAA）→ labels（SDF 文字）。
   新しい表示要素は G バッファ（色＋法線＋深度）に描けば後処理が自動で効く。
