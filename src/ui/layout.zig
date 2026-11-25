@@ -161,9 +161,8 @@ pub fn draw(ctx: *Context) void {
 
     drawPanel(ctx, w.v2(panel_x, main_y0), w.v2(W, main_y1));
     drawFooter(ctx, w.v2(0, main_y1), w.v2(W, H));
+    handleEdgeResize(ctx, W, H); // inside the root window (items after igEnd would open ImGui's "Debug" window)
     c.igEnd();
-
-    handleEdgeResize(ctx, W, H);
 
     // floating windows on top of the root
     st.settings_win.draw(ctx.engine, ctx.settings, &st.picker, ctx.font_ui, ctx.font_mono, s);
