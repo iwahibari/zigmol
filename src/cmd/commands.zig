@@ -202,6 +202,53 @@ pub const all = [_]Command{
         .run = cmdRun,
     },
     .{
+        .name = "measure",
+        .summary = "Measure a distance, angle or dihedral between atoms, per-residue SASA, or clear measurements",
+        .usage = "measure distance|angle|dihedral <spec> | measure sasa [spec] | measure clear | measure list",
+        .args = &.{
+            .{ .name = "what", .kind = .choice, .choices = &.{ "distance", "angle", "dihedral", "sasa", "clear", "list" }, .desc = "distance needs 2 atoms, angle 3, dihedral 4 (use @ specifiers); sasa reports Å² per residue" },
+            .{ .name = "spec", .kind = .spec, .optional = true, .desc = "atoms (the selection when omitted)" },
+        },
+        .examples = &.{ "measure distance :10@CA | :20@CA", "measure angle sel", "measure sasa ligand", "measure clear" },
+        .undoable = false,
+        .run = cmdMeasure,
+    },
+    .{
+        .name = "hbonds",
+        .summary = "Find hydrogen bonds (N/O donor–acceptor pairs) and draw them as dashes",
+        .usage = "hbonds [spec] [cutoff <Å>] | hbonds clear",
+        .args = &.{
+            .{ .name = "spec", .kind = .spec, .optional = true, .desc = "atoms involved (the selection, or everything when nothing is selected)" },
+            .{ .name = "cutoff", .kind = .number, .optional = true, .desc = "donor–acceptor distance limit in Å (default 3.5)" },
+        },
+        .examples = &.{ "hbonds", "hbonds ligand cutoff 3.3", "hbonds clear" },
+        .undoable = false,
+        .run = cmdHbonds,
+    },
+    .{
+        .name = "contacts",
+        .summary = "List residues in contact with the given atoms (closest atom pair per residue pair)",
+        .usage = "contacts [spec] [cutoff <Å>]",
+        .args = &.{
+            .{ .name = "spec", .kind = .spec, .optional = true, .desc = "atoms to look around (the selection, or everything when nothing is selected)" },
+            .{ .name = "cutoff", .kind = .number, .optional = true, .desc = "atom–atom distance limit in Å (default 4.0)" },
+        },
+        .examples = &.{ "contacts ligand", "contacts /A:50 cutoff 5" },
+        .undoable = false,
+        .run = cmdContacts,
+    },
+    .{
+        .name = "align",
+        .summary = "Superpose a model onto a reference model by CA atoms (Kabsch) and report the RMSD",
+        .usage = "align <model> [to] <reference>",
+        .args = &.{
+            .{ .name = "model", .kind = .spec, .desc = "the model that moves, e.g. #2" },
+            .{ .name = "reference", .kind = .spec, .desc = "the model that stays, e.g. #1" },
+        },
+        .examples = &.{ "align #2 #1", "align #2 to #1" },
+        .run = cmdAlign,
+    },
+    .{
         .name = "plugin",
         .summary = "List, load, unload, reload, approve or deny WASM plugins",
         .usage = "plugin list | plugin rescan | plugin load <dir> | plugin unload <name> | plugin reload <name> | plugin approve <name> | plugin deny <name>",
@@ -733,6 +780,334 @@ fn cmdRun(ctx: *Context, args: *Args) RunError!Result {
     // Scripts are executed by Engine.run (it needs to re-enter the engine per line).
     _ = args;
     return ctx.fail(null, "run: internal error (script execution bypassed the engine)", .{});
+}
+
+// ---------------------------------------------------------------- analysis (M6)
+
+const analysis = @import("../core/analysis.zig");
+
+/// The atoms of `set` in index order as (model, atom) refs, at most `max`.
+fn collectAtoms(ctx: *Context, set: spec.Set, max: usize) RunError![]scene_mod.AtomRef {
+    var list: std.ArrayList(scene_mod.AtomRef) = .empty;
+    for (ctx.models(), 0..) |_, mi| {
+        var it = set.masks[mi].iterator(.{});
+        while (it.next()) |i| {
+            if (list.items.len >= max) return list.toOwnedSlice(ctx.arena);
+            try list.append(ctx.arena, .{ .model = @intCast(mi), .atom = @intCast(i) });
+        }
+    }
+    return list.toOwnedSlice(ctx.arena);
+}
+
+fn refPos(ctx: *Context, r: scene_mod.AtomRef) @Vector(3, f32) {
+    const p = ctx.models()[r.model].atomPos(r.atom);
+    return .{ p[0], p[1], p[2] };
+}
+
+fn specOrSelection(ctx: *Context, args: *Args) RunError!spec.Set {
+    if (try ctx.parseSpec(args)) |set| return set;
+    if (ctx.scene().selectedCount() > 0) return spec.Set.fromSelection(ctx.arena, ctx.models());
+    return spec.Set.initFull(ctx.arena, ctx.models());
+}
+
+/// Optional `cutoff <Å>` after the specifier.
+fn parseCutoff(ctx: *Context, args: *Args, default: f32) RunError!f32 {
+    if (args.peek()) |tok| if (std.mem.eql(u8, tok.text, "cutoff")) {
+        _ = args.next();
+        const v = args.next() orelse return ctx.fail(args.i, "expected a distance after 'cutoff'", .{});
+        const f = std.fmt.parseFloat(f32, v.text) catch return ctx.fail(v.pos, "expected a distance in Å, got '{s}'", .{v.text});
+        if (!(f > 0 and f < 50)) return ctx.fail(v.pos, "cutoff must be between 0 and 50 Å", .{});
+        return f;
+    };
+    return default;
+}
+
+/// `spec` may end with `cutoff N`: parse the specifier text before it.
+fn splitCutoff(args: *Args) ?usize {
+    return std.mem.indexOf(u8, args.line[args.i..], " cutoff ");
+}
+
+fn cmdMeasure(ctx: *Context, args: *Args) RunError!Result {
+    const what_tok = args.next() orelse return ctx.fail(null, "usage: measure distance|angle|dihedral <spec> | measure sasa [spec] | measure clear", .{});
+    const what = what_tok.text;
+    const sc = ctx.scene();
+    if (std.mem.eql(u8, what, "clear")) {
+        try ctx.rejectExtra(args);
+        const n = sc.clearMeasures(null);
+        ctx.redraw();
+        return ctx.ok(0, "cleared {d} measurement(s)", .{n});
+    }
+    if (std.mem.eql(u8, what, "list")) {
+        try ctx.rejectExtra(args);
+        var aw: std.Io.Writer.Allocating = .init(ctx.arena);
+        var buf: [64]u8 = undefined;
+        for (sc.measures.items) |m| {
+            if (m.kind == .hbond) continue;
+            aw.writer.print("{s} ", .{@tagName(m.kind)}) catch return error.OutOfMemory;
+            for (m.atoms[0..m.n]) |a| aw.writer.print("{s} ", .{spec.atomSpec(&buf, a.model, ctx.models()[a.model], a.atom)}) catch return error.OutOfMemory;
+            aw.writer.print("= {d:.2}{s}\n", .{ m.value, if (m.kind == .distance) " Å" else "°" }) catch return error.OutOfMemory;
+        }
+        return .{ .message = std.mem.trimEnd(u8, aw.written(), "\n") };
+    }
+    try ctx.requireModels();
+    if (std.mem.eql(u8, what, "sasa")) return measureSasa(ctx, args);
+    const need: usize = if (std.mem.eql(u8, what, "distance")) 2 else if (std.mem.eql(u8, what, "angle")) 3 else if (std.mem.eql(u8, what, "dihedral")) 4 else return ctx.failUnknown(what_tok, "measurement", spec.closest(what, &.{ "distance", "angle", "dihedral", "sasa", "clear", "list" }, 2));
+    const set = try specOrSelection(ctx, args);
+    try ctx.rejectExtra(args);
+    const atoms = try collectAtoms(ctx, set, need + 1);
+    if (atoms.len != need) return ctx.fail(null, "measure {s} needs exactly {d} atoms, got {d} (name them with @, e.g. :10@CA | :20@CA)", .{ what, need, if (set.count() > need + 1) set.count() else atoms.len });
+    var m: scene_mod.Measure = .{ .kind = undefined, .atoms = undefined, .n = @intCast(need), .value = 0 };
+    for (atoms, 0..) |a, i| m.atoms[i] = a;
+    var sb: [4][48]u8 = undefined;
+    var names: [4][]const u8 = undefined;
+    for (atoms, 0..) |a, i| names[i] = spec.atomSpec(&sb[i], a.model, ctx.models()[a.model], a.atom);
+    switch (need) {
+        2 => {
+            m.kind = .distance;
+            m.value = analysis.distance(refPos(ctx, atoms[0]), refPos(ctx, atoms[1]));
+            try sc.addMeasure(m);
+            try ctx.engine.results.begin(ctx.engine.gpa, "distance", &.{ "atom", "atom", "distance" });
+            var vb: [24]u8 = undefined;
+            const v = std.fmt.bufPrint(&vb, "{d:.2} Å", .{m.value}) catch "";
+            try ctx.engine.results.add(ctx.engine.gpa, &.{ names[0], names[1], v }, try std.fmt.allocPrint(ctx.arena, "{s} | {s}", .{ names[0], names[1] }));
+            ctx.engine.results_version +%= 1;
+            ctx.redraw();
+            return ctx.ok(2, "{s} – {s}: {d:.2} Å", .{ names[0], names[1], m.value });
+        },
+        3 => {
+            m.kind = .angle;
+            m.value = analysis.angle(refPos(ctx, atoms[0]), refPos(ctx, atoms[1]), refPos(ctx, atoms[2]));
+            try sc.addMeasure(m);
+            ctx.redraw();
+            return ctx.ok(3, "{s} – {s} – {s}: {d:.1}°", .{ names[0], names[1], names[2], m.value });
+        },
+        else => {
+            m.kind = .dihedral;
+            m.value = analysis.dihedral(refPos(ctx, atoms[0]), refPos(ctx, atoms[1]), refPos(ctx, atoms[2]), refPos(ctx, atoms[3]));
+            try sc.addMeasure(m);
+            ctx.redraw();
+            return ctx.ok(4, "{s} – {s} – {s} – {s}: {d:.1}°", .{ names[0], names[1], names[2], names[3], m.value });
+        },
+    }
+}
+
+fn measureSasa(ctx: *Context, args: *Args) RunError!Result {
+    const set = try specOrSelection(ctx, args);
+    try ctx.rejectExtra(args);
+    const eng = ctx.engine;
+    try eng.results.begin(eng.gpa, "SASA (probe 1.4 Å)", &.{ "residue", "area Å²", "atoms" });
+    var total: f32 = 0;
+    var natoms: usize = 0;
+    for (ctx.models(), 0..) |m, mi| {
+        if (set.masks[mi].count() == 0) continue;
+        const per_atom = try ctx.arena.alloc(f32, m.atomCount());
+        total += analysis.sasa(eng.gpa, m, &set.masks[mi], 120, per_atom) catch |e| return ctx.fail(null, "sasa: {s}", .{@errorName(e)});
+        // per residue
+        var ri: usize = 0;
+        while (ri < m.residues.len) : (ri += 1) {
+            const r = m.residues[ri];
+            var area: f32 = 0;
+            var count: usize = 0;
+            for (r.atom_start..r.atom_start + r.atom_count) |i| if (set.masks[mi].isSet(i)) {
+                area += per_atom[i];
+                count += 1;
+            };
+            if (count == 0) continue;
+            natoms += count;
+            var rb: [32]u8 = undefined;
+            var nb: [48]u8 = undefined;
+            var ab: [24]u8 = undefined;
+            var cb: [16]u8 = undefined;
+            const rs = spec.residueSpec(&rb, mi, m, ri);
+            try eng.results.add(eng.gpa, &.{
+                std.fmt.bufPrint(&nb, "{s} {s}", .{ r.compId(), rs }) catch "",
+                std.fmt.bufPrint(&ab, "{d:.1}", .{area}) catch "",
+                std.fmt.bufPrint(&cb, "{d}", .{count}) catch "",
+            }, rs);
+        }
+    }
+    eng.results_version +%= 1;
+    return ctx.ok(natoms, "SASA of {d} atoms: {d:.0} Å² ({d} residues listed in the analysis tab)", .{ natoms, total, eng.results.rows.items.len });
+}
+
+fn cmdHbonds(ctx: *Context, args: *Args) RunError!Result {
+    const sc = ctx.scene();
+    if (args.peek()) |tok| if (std.mem.eql(u8, tok.text, "clear")) {
+        _ = args.next();
+        try ctx.rejectExtra(args);
+        const n = sc.clearMeasures(.hbond);
+        ctx.redraw();
+        return ctx.ok(0, "removed {d} hydrogen bond(s)", .{n});
+    };
+    try ctx.requireModels();
+    // `cutoff N` may follow the specifier: parse the spec on the text before it
+    var cutoff: f32 = 3.5;
+    var set: spec.Set = undefined;
+    if (args.peek()) |tok| if (std.mem.eql(u8, tok.text, "cutoff")) {
+        cutoff = try parseCutoff(ctx, args, 3.5);
+        try ctx.rejectExtra(args);
+        set = try specOrSelection(ctx, args);
+        return hbondsRun(ctx, set, cutoff);
+    };
+    if (splitCutoff(args)) |rel| {
+        var sub: Args = .{ .line = args.line[0 .. args.i + rel], .i = args.i };
+        set = try specOrSelection(ctx, &sub);
+        try ctx.rejectExtra(&sub);
+        args.i += rel + 1;
+        cutoff = try parseCutoff(ctx, args, 3.5);
+        try ctx.rejectExtra(args);
+    } else {
+        set = try specOrSelection(ctx, args);
+        try ctx.rejectExtra(args);
+    }
+    return hbondsRun(ctx, set, cutoff);
+}
+
+fn hbondsRun(ctx: *Context, set: spec.Set, cutoff: f32) RunError!Result {
+    const sc = ctx.scene();
+    const eng = ctx.engine;
+    _ = sc.clearMeasures(.hbond);
+    try eng.results.begin(eng.gpa, "hydrogen bonds", &.{ "donor", "acceptor", "distance" });
+    var total: usize = 0;
+    for (ctx.models(), 0..) |m, mi| {
+        if (set.masks[mi].count() == 0) continue;
+        const whole = set.masks[mi].count() == m.atomCount();
+        const list = analysis.hbonds(eng.gpa, m, if (whole) null else &set.masks[mi], cutoff) catch |e| return ctx.fail(null, "hbonds: {s}", .{@errorName(e)});
+        defer eng.gpa.free(list);
+        for (list) |hb| {
+            try sc.addMeasure(.{ .kind = .hbond, .atoms = .{ .{ .model = @intCast(mi), .atom = hb.donor }, .{ .model = @intCast(mi), .atom = hb.acceptor }, undefined, undefined }, .n = 2, .value = hb.dist });
+            var db: [48]u8 = undefined;
+            var ab: [48]u8 = undefined;
+            var vb: [24]u8 = undefined;
+            const d = spec.atomSpec(&db, mi, m, hb.donor);
+            const a = spec.atomSpec(&ab, mi, m, hb.acceptor);
+            try eng.results.add(eng.gpa, &.{ d, a, std.fmt.bufPrint(&vb, "{d:.2} Å", .{hb.dist}) catch "" }, try std.fmt.allocPrint(ctx.arena, "{s} | {s}", .{ d, a }));
+            total += 1;
+        }
+    }
+    eng.results_version +%= 1;
+    ctx.redraw();
+    return ctx.ok(total, "{d} hydrogen bond(s) within {d:.1} Å (listed in the analysis tab)", .{ total, cutoff });
+}
+
+fn cmdContacts(ctx: *Context, args: *Args) RunError!Result {
+    try ctx.requireModels();
+    var cutoff: f32 = 4.0;
+    var set: spec.Set = undefined;
+    if (args.peek()) |tok| if (std.mem.eql(u8, tok.text, "cutoff")) {
+        cutoff = try parseCutoff(ctx, args, 4.0);
+        try ctx.rejectExtra(args);
+        set = try specOrSelection(ctx, args);
+        return contactsRun(ctx, set, cutoff);
+    };
+    if (splitCutoff(args)) |rel| {
+        var sub: Args = .{ .line = args.line[0 .. args.i + rel], .i = args.i };
+        set = try specOrSelection(ctx, &sub);
+        try ctx.rejectExtra(&sub);
+        args.i += rel + 1;
+        cutoff = try parseCutoff(ctx, args, 4.0);
+        try ctx.rejectExtra(args);
+    } else {
+        set = try specOrSelection(ctx, args);
+        try ctx.rejectExtra(args);
+    }
+    return contactsRun(ctx, set, cutoff);
+}
+
+fn contactsRun(ctx: *Context, set: spec.Set, cutoff: f32) RunError!Result {
+    const eng = ctx.engine;
+    try eng.results.begin(eng.gpa, "contacts", &.{ "residue", "contact residue", "closest atoms", "distance" });
+    var total: usize = 0;
+    for (ctx.models(), 0..) |m, mi| {
+        if (set.masks[mi].count() == 0) continue;
+        const whole = set.masks[mi].count() == m.atomCount();
+        const list = analysis.contacts(eng.gpa, m, if (whole) null else &set.masks[mi], cutoff) catch |e| return ctx.fail(null, "contacts: {s}", .{@errorName(e)});
+        defer eng.gpa.free(list);
+        for (list) |ct| {
+            // list the residue inside the set first
+            const inside_a = whole or set.masks[mi].isSet(ct.atom_a);
+            const ra: usize = if (inside_a) ct.res_a else ct.res_b;
+            const rb: usize = if (inside_a) ct.res_b else ct.res_a;
+            const aa: usize = if (inside_a) ct.atom_a else ct.atom_b;
+            const ab: usize = if (inside_a) ct.atom_b else ct.atom_a;
+            var b1: [48]u8 = undefined;
+            var b2: [48]u8 = undefined;
+            var b3: [32]u8 = undefined;
+            var b4: [24]u8 = undefined;
+            var r1: [32]u8 = undefined;
+            var r2: [32]u8 = undefined;
+            const s1 = spec.residueSpec(&r1, mi, m, ra);
+            const s2 = spec.residueSpec(&r2, mi, m, rb);
+            try eng.results.add(eng.gpa, &.{
+                std.fmt.bufPrint(&b1, "{s} {s}", .{ m.residues[ra].compId(), s1 }) catch "",
+                std.fmt.bufPrint(&b2, "{s} {s}", .{ m.residues[rb].compId(), s2 }) catch "",
+                std.fmt.bufPrint(&b3, "{s}–{s}", .{ m.atomName(aa), m.atomName(ab) }) catch "",
+                std.fmt.bufPrint(&b4, "{d:.2} Å", .{ct.dist}) catch "",
+            }, try std.fmt.allocPrint(ctx.arena, "{s} | {s}", .{ s1, s2 }));
+            total += 1;
+        }
+    }
+    eng.results_version +%= 1;
+    return ctx.ok(total, "{d} residue contact(s) within {d:.1} Å (listed in the analysis tab)", .{ total, cutoff });
+}
+
+fn cmdAlign(ctx: *Context, args: *Args) RunError!Result {
+    try ctx.requireModels();
+    const mob_tok = args.next() orelse return ctx.fail(null, "usage: align <model> [to] <reference>", .{});
+    if (args.peek()) |t| if (std.mem.eql(u8, t.text, "to")) {
+        _ = args.next();
+    };
+    const ref_tok = args.next() orelse return ctx.fail(args.i, "align: expected the reference model (e.g. #1)", .{});
+    try ctx.rejectExtra(args);
+    const mob = parseModelRef(ctx, mob_tok) orelse return ctx.fail(mob_tok.pos, "align: expected a model like #2, got '{s}'", .{mob_tok.text});
+    const ref = parseModelRef(ctx, ref_tok) orelse return ctx.fail(ref_tok.pos, "align: expected a model like #1, got '{s}'", .{ref_tok.text});
+    if (mob == ref) return ctx.fail(null, "align: the two models must differ", .{});
+    const eng = ctx.engine;
+    const ms = ctx.models()[mob];
+    const rs = ctx.models()[ref];
+    const pairs = analysis.pairCA(eng.gpa, ms, rs) catch |e| return ctx.fail(null, "align: {s}", .{@errorName(e)});
+    defer eng.gpa.free(pairs.a);
+    defer eng.gpa.free(pairs.b);
+    if (pairs.a.len < 3) return ctx.fail(null, "align: fewer than 3 CA pairs match by chain and residue number", .{});
+    const pa = try ctx.arena.alloc(@Vector(3, f32), pairs.a.len);
+    const pb = try ctx.arena.alloc(@Vector(3, f32), pairs.a.len);
+    for (pairs.a, pairs.b, 0..) |ia, ib, k| {
+        const qa = ms.atomPos(ia);
+        const qb = rs.atomPos(ib);
+        pa[k] = .{ qa[0], qa[1], qa[2] };
+        pb[k] = .{ qb[0], qb[1], qb[2] };
+    }
+    const sp = analysis.kabsch(pa, pb) orelse return ctx.fail(null, "align: superposition failed", .{});
+    try ctx.beginEdit(mob, .coords);
+    const coords = ms.coords();
+    var i: usize = 0;
+    while (i + 2 < coords.len) : (i += 3) {
+        const q = sp.apply(.{ coords[i], coords[i + 1], coords[i + 2] });
+        coords[i] = q[0];
+        coords[i + 1] = q[1];
+        coords[i + 2] = q[2];
+    }
+    eng.markDirtyPublic(.coords);
+    try eng.results.begin(eng.gpa, "align", &.{ "model", "reference", "CA pairs", "RMSD" });
+    var b1: [16]u8 = undefined;
+    var b2: [16]u8 = undefined;
+    var b3: [16]u8 = undefined;
+    var b4: [24]u8 = undefined;
+    try eng.results.add(eng.gpa, &.{
+        std.fmt.bufPrint(&b1, "#{d}", .{mob + 1}) catch "",
+        std.fmt.bufPrint(&b2, "#{d}", .{ref + 1}) catch "",
+        std.fmt.bufPrint(&b3, "{d}", .{sp.pairs}) catch "",
+        std.fmt.bufPrint(&b4, "{d:.2} Å", .{sp.rmsd}) catch "",
+    }, try std.fmt.allocPrint(ctx.arena, "#{d} | #{d}", .{ mob + 1, ref + 1 }));
+    eng.results_version +%= 1;
+    return ctx.ok(ms.atomCount(), "aligned #{d} onto #{d}: {d} CA pairs, RMSD {d:.2} Å", .{ mob + 1, ref + 1, sp.pairs, sp.rmsd });
+}
+
+fn parseModelRef(ctx: *Context, tok: @import("engine.zig").Token) ?usize {
+    const t = if (tok.text.len > 0 and tok.text[0] == '#') tok.text[1..] else tok.text;
+    const n = std.fmt.parseInt(usize, t, 10) catch return null;
+    if (n == 0 or n > ctx.models().len) return null;
+    return n - 1;
 }
 
 fn cmdPlugin(ctx: *Context, args: *Args) RunError!Result {

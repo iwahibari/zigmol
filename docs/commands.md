@@ -28,6 +28,10 @@
 | `redo` | `redo` | Redo the last undone command | — |
 | `help` | `help [command]` | List commands, or show the syntax of one command | — |
 | `run` | `run <file>` | Run the commands in a script file, one per line (# starts a comment) | — |
+| `measure` | `measure distance|angle|dihedral <spec> | measure sasa [spec] | measure clear | measure list` | Measure a distance, angle or dihedral between atoms, per-residue SASA, or clear measurements | — |
+| `hbonds` | `hbonds [spec] [cutoff <Å>] | hbonds clear` | Find hydrogen bonds (N/O donor–acceptor pairs) and draw them as dashes | — |
+| `contacts` | `contacts [spec] [cutoff <Å>]` | List residues in contact with the given atoms (closest atom pair per residue pair) | — |
+| `align` | `align <model> [to] <reference>` | Superpose a model onto a reference model by CA atoms (Kabsch) and report the RMSD | ○ |
 | `plugin` | `plugin list | plugin rescan | plugin load <dir> | plugin unload <name> | plugin reload <name> | plugin approve <name> | plugin deny <name>` | List, load, unload, reload, approve or deny WASM plugins | — |
 | `quit` | `quit` | Exit zigmol | — |
 
@@ -334,6 +338,81 @@ Run the commands in a script file, one per line (# starts a comment)
 
 ```
 run setup.zmol
+```
+
+### measure
+
+`measure distance|angle|dihedral <spec> | measure sasa [spec] | measure clear | measure list`
+
+Measure a distance, angle or dihedral between atoms, per-residue SASA, or clear measurements
+
+| 引数 | 種類 | 説明 |
+| --- | --- | --- |
+| `what` | choice: `distance` / `angle` / `dihedral` / `sasa` / `clear` / `list` | distance needs 2 atoms, angle 3, dihedral 4 (use @ specifiers); sasa reports Å² per residue |
+| `spec`（省略可） | spec | atoms (the selection when omitted) |
+
+例:
+
+```
+measure distance :10@CA | :20@CA
+measure angle sel
+measure sasa ligand
+measure clear
+```
+
+### hbonds
+
+`hbonds [spec] [cutoff <Å>] | hbonds clear`
+
+Find hydrogen bonds (N/O donor–acceptor pairs) and draw them as dashes
+
+| 引数 | 種類 | 説明 |
+| --- | --- | --- |
+| `spec`（省略可） | spec | atoms involved (the selection, or everything when nothing is selected) |
+| `cutoff`（省略可） | number | donor–acceptor distance limit in Å (default 3.5) |
+
+例:
+
+```
+hbonds
+hbonds ligand cutoff 3.3
+hbonds clear
+```
+
+### contacts
+
+`contacts [spec] [cutoff <Å>]`
+
+List residues in contact with the given atoms (closest atom pair per residue pair)
+
+| 引数 | 種類 | 説明 |
+| --- | --- | --- |
+| `spec`（省略可） | spec | atoms to look around (the selection, or everything when nothing is selected) |
+| `cutoff`（省略可） | number | atom–atom distance limit in Å (default 4.0) |
+
+例:
+
+```
+contacts ligand
+contacts /A:50 cutoff 5
+```
+
+### align
+
+`align <model> [to] <reference>`
+
+Superpose a model onto a reference model by CA atoms (Kabsch) and report the RMSD
+
+| 引数 | 種類 | 説明 |
+| --- | --- | --- |
+| `model` | spec | the model that moves, e.g. #2 |
+| `reference` | spec | the model that stays, e.g. #1 |
+
+例:
+
+```
+align #2 #1
+align #2 to #1
 ```
 
 ### plugin

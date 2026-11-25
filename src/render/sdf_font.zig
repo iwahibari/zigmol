@@ -1,13 +1,14 @@
-//! Signed-distance-field glyph atlas for ASCII 32..126, built at runtime from
+//! Signed-distance-field glyph atlas for codepoints 32..255 (ASCII + Latin-1,
+//! so labels can show Å and °), built at runtime from
 //! the embedded JetBrains Mono (SPEC §7 "ラベル: SDFフォントアトラス").
 //! Rasterization is done by stb_truetype in `sdf_font.c`; this module owns the
 //! pixel buffer and exposes the glyph table to the GPU label renderer.
 const std = @import("std");
 const assets = @import("assets");
 
-pub const first_codepoint: u8 = 32;
-pub const last_codepoint: u8 = 126;
-pub const glyph_count = last_codepoint - first_codepoint + 1; // 95
+pub const first_codepoint: u21 = 32;
+pub const last_codepoint: u21 = 255;
+pub const glyph_count = last_codepoint - first_codepoint + 1; // 224
 
 /// Mirrors `zm_glyph` in sdf_font.c.
 pub const Glyph = extern struct {
@@ -47,10 +48,21 @@ pub const Atlas = struct {
     descent: f32,
     line_gap: f32,
 
-    /// Glyph for `ch`; '?' for codepoints outside 32..126.
-    pub fn glyph(self: *const Atlas, ch: u8) *const Glyph {
-        const c = if (ch >= first_codepoint and ch <= last_codepoint) ch else '?';
+    /// Glyph for codepoint `ch`; '?' for codepoints outside 32..255 (and the C1 controls).
+    pub fn glyph(self: *const Atlas, ch: u21) *const Glyph {
+        const c: u21 = if ((ch >= first_codepoint and ch < 127) or (ch >= 160 and ch <= last_codepoint)) ch else '?';
         return &self.glyphs[c - first_codepoint];
+    }
+
+    /// Call `f(ctx, glyph)` for each UTF-8 codepoint of `text` (invalid bytes count as '?').
+    pub fn eachGlyph(self: *const Atlas, text: []const u8, ctx: anytype, comptime f: fn (@TypeOf(ctx), *const Glyph) anyerror!void) !void {
+        var i: usize = 0;
+        while (i < text.len) {
+            const n = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
+            const cp: u21 = if (i + n <= text.len) (std.unicode.utf8Decode(text[i .. i + n]) catch '?') else '?';
+            i += n;
+            try f(ctx, self.glyph(cp));
+        }
     }
 
     pub fn deinit(self: *Atlas, gpa: std.mem.Allocator) void {
@@ -134,9 +146,11 @@ test "sdf atlas: JetBrains Mono at 48 px" {
     try std.testing.expectEqual(sp.x0, sp.x1);
     try std.testing.expect(sp.advance > 0);
 
-    // Out-of-range codepoints map to '?'.
+    // Out-of-range codepoints map to '?'; Latin-1 Å and ° have outlines.
     try std.testing.expectEqual(atlas.glyph('?'), atlas.glyph(0));
-    try std.testing.expectEqual(atlas.glyph('?'), atlas.glyph(200));
+    try std.testing.expectEqual(atlas.glyph('?'), atlas.glyph(0x2192));
+    try std.testing.expect(atlas.glyph(0xC5).x1 > atlas.glyph(0xC5).x0);
+    try std.testing.expect(atlas.glyph(0xB0).x1 > atlas.glyph(0xB0).x0);
 
     // All boxes lie inside the atlas, and JetBrains Mono is monospaced.
     const w: c_int = @intCast(atlas.width);

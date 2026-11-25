@@ -85,12 +85,14 @@ pub const EditKind = enum {
     colors,
     repr,
     labels,
+    coords,
 
     fn elemSize(k: EditKind) usize {
         return switch (k) {
             .colors => 4,
             .repr => 1,
             .labels => 1,
+            .coords => 12,
         };
     }
 };
@@ -149,6 +151,55 @@ pub const DynCommand = struct {
     description: []const u8,
     ctx: ?*anyopaque,
     run: *const fn (ctx: ?*anyopaque, args: []const u8, out: *[256]u8) ?usize,
+};
+
+/// A table produced by an analysis command, shown in the analysis tab
+/// (docs/SPEC.md M6). Rows carry a specifier so a click can `view` them.
+pub const Results = struct {
+    title: []u8 = &.{},
+    columns: [4][]const u8 = .{ "", "", "", "" },
+    ncols: u8 = 0,
+    rows: std.ArrayList(Row) = .empty,
+
+    pub const Row = struct {
+        cells: [4][]u8,
+        /// Specifier of what the row refers to (`view` target), may be empty.
+        spec: []u8,
+    };
+
+    pub const max_rows = 2000;
+
+    pub fn clear(r: *Results, gpa: std.mem.Allocator) void {
+        gpa.free(r.title);
+        r.title = &.{};
+        for (r.rows.items) |row| {
+            for (row.cells[0..r.ncols]) |cell| gpa.free(cell);
+            gpa.free(row.spec);
+        }
+        r.rows.clearRetainingCapacity();
+        r.ncols = 0;
+    }
+
+    pub fn deinit(r: *Results, gpa: std.mem.Allocator) void {
+        r.clear(gpa);
+        r.rows.deinit(gpa);
+    }
+
+    pub fn begin(r: *Results, gpa: std.mem.Allocator, title: []const u8, columns: []const []const u8) !void {
+        r.clear(gpa);
+        r.title = try gpa.dupe(u8, title);
+        r.ncols = @intCast(@min(columns.len, 4));
+        for (columns[0..r.ncols], 0..) |col, i| r.columns[i] = col;
+    }
+
+    /// Add a row (cells and spec are copied). Rows beyond `max_rows` are dropped.
+    pub fn add(r: *Results, gpa: std.mem.Allocator, cells: []const []const u8, spec_text: []const u8) !void {
+        if (r.rows.items.len >= max_rows) return;
+        var row: Row = .{ .cells = .{ &.{}, &.{}, &.{}, &.{} }, .spec = try gpa.dupe(u8, spec_text) };
+        errdefer gpa.free(row.spec);
+        for (cells[0..@min(cells.len, r.ncols)], 0..) |cell, i| row.cells[i] = try gpa.dupe(u8, cell);
+        try r.rows.append(gpa, row);
+    }
 };
 
 /// The plugin manager, reached by the `plugin` command (set by the app).
@@ -304,6 +355,12 @@ pub const Engine = struct {
     /// Commands added by plugins (names and descriptions are owned by the registrant).
     dynamic: std.ArrayList(DynCommand) = .empty,
     plugin_hook: ?PluginHook = null,
+    /// Log every command result (headless runs, where there is no command tab).
+    echo_results: bool = false,
+    /// Latest analysis table (analysis tab).
+    results: Results = .{},
+    /// Bumped whenever `results` changes (the UI scrolls to the top).
+    results_version: u32 = 0,
     /// Set by `save <image>`; the app renders and writes the files, then clears the list.
     pending_saves: std.ArrayList(SaveRequest) = .empty,
     /// Current undo group for commands issued by an LLM turn (0 = none); see beginTurn/endTurn.
@@ -326,6 +383,7 @@ pub const Engine = struct {
         self.pending.deinit(self.gpa);
         self.pending_saves.deinit(self.gpa);
         self.dynamic.deinit(self.gpa);
+        self.results.deinit(self.gpa);
         self.arena_state.deinit();
     }
 
@@ -413,6 +471,7 @@ pub const Engine = struct {
             outcome.count = res.count;
             outcome.message = res.message;
             if (res.message.len > 0 and source == .cmd) self.addTranscript(.output, res.message);
+            if (res.message.len > 0 and self.echo_results) log.info("{s}", .{res.message});
         }
         return outcome;
     }
@@ -516,7 +575,12 @@ pub const Engine = struct {
             .colors => std.mem.sliceAsBytes(m.atom_color),
             .repr => std.mem.sliceAsBytes(m.atom_repr),
             .labels => std.mem.sliceAsBytes(m.atom_label),
+            .coords => std.mem.sliceAsBytes(m.coords()),
         };
+    }
+
+    pub fn markDirtyPublic(self: *Engine, kind: EditKind) void {
+        self.markDirty(kind);
     }
 
     fn markDirty(self: *Engine, kind: EditKind) void {
@@ -525,6 +589,13 @@ pub const Engine = struct {
             .repr => self.scene.dirty.geometry = true,
             .labels => {
                 self.scene.dirty.labels = true;
+                self.needs_redraw = true;
+            },
+            .coords => {
+                // cartoon meshes and measurements depend on the coordinates
+                self.scene.dirty.geometry = true;
+                self.scene.dirty.coords = true;
+                self.scene.dirty.measures = true;
                 self.needs_redraw = true;
             },
         }

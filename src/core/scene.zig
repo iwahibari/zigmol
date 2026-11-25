@@ -11,6 +11,8 @@ const math = @import("../render/math.zig");
 pub const Dirty = struct {
     /// Representation or bonds changed: rebuild instance lists.
     geometry: bool = false,
+    /// Measurements (distances, hydrogen bonds) changed: rebuild their dashes and labels.
+    measures: bool = false,
     colors: bool = false,
     coords: bool = false,
     /// A model was added or removed.
@@ -47,9 +49,24 @@ pub const ViewSettings = struct {
     depth_cue_strength: f32 = 0.5,
 };
 
+pub const MeasureKind = enum { distance, angle, dihedral, hbond };
+
+/// An atom reference across models.
+pub const AtomRef = struct { model: u32, atom: u32 };
+
+/// A measurement drawn in the 3D view (docs/SPEC.md M6): dashes between the
+/// atoms and, for distances/angles, the value as a label.
+pub const Measure = struct {
+    kind: MeasureKind,
+    atoms: [4]AtomRef,
+    n: u8,
+    value: f32,
+};
+
 pub const Scene = struct {
     gpa: std.mem.Allocator,
     models: std.ArrayList(*Structure) = .empty,
+    measures: std.ArrayList(Measure) = .empty,
     camera: Camera = .{},
     view: ViewSettings = .{},
     dirty: Dirty = .{},
@@ -66,6 +83,47 @@ pub const Scene = struct {
             self.gpa.destroy(m);
         }
         self.models.deinit(self.gpa);
+        self.measures.deinit(self.gpa);
+    }
+
+    pub fn addMeasure(self: *Scene, m: Measure) !void {
+        try self.measures.append(self.gpa, m);
+        self.dirty.measures = true;
+    }
+
+    /// Remove measurements of one kind (null = all).
+    pub fn clearMeasures(self: *Scene, kind: ?MeasureKind) usize {
+        var removed: usize = 0;
+        var i: usize = 0;
+        while (i < self.measures.items.len) {
+            if (kind == null or self.measures.items[i].kind == kind.?) {
+                _ = self.measures.swapRemove(i);
+                removed += 1;
+            } else i += 1;
+        }
+        if (removed > 0) self.dirty.measures = true;
+        return removed;
+    }
+
+    /// Drop measurements that reference model `index` and renumber the rest.
+    fn dropMeasuresOf(self: *Scene, index: usize) void {
+        var i: usize = 0;
+        while (i < self.measures.items.len) {
+            const m = &self.measures.items[i];
+            var hit = false;
+            for (m.atoms[0..m.n]) |a| if (a.model == index) {
+                hit = true;
+            };
+            if (hit) {
+                _ = self.measures.orderedRemove(i);
+                continue;
+            }
+            for (m.atoms[0..m.n]) |*a| if (a.model > index) {
+                a.model -= 1;
+            };
+            i += 1;
+        }
+        self.dirty.measures = true;
     }
 
     /// Take ownership of a parsed structure and apply the default style. The
@@ -81,6 +139,7 @@ pub const Scene = struct {
     /// Close model `index`; later models shift down (`#3` becomes `#2`).
     pub fn removeModel(self: *Scene, index: usize) void {
         if (index >= self.models.items.len) return;
+        self.dropMeasuresOf(index);
         const m = self.models.orderedRemove(index);
         m.deinit();
         self.gpa.destroy(m);
@@ -104,6 +163,8 @@ pub const Scene = struct {
             self.gpa.destroy(m);
         }
         self.models.clearRetainingCapacity();
+        self.measures.clearRetainingCapacity();
+        self.dirty.measures = true;
         self.dirty.models = true;
     }
 

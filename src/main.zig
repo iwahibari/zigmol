@@ -264,4 +264,5 @@ test {
     _ = @import("plugin/host.zig");
     _ = @import("plugin/manager.zig");
     _ = @import("render/overlay.zig");
+    _ = @import("core/analysis.zig");
 }

@@ -29,6 +29,7 @@ const Engine = @import("cmd/engine.zig").Engine;
 const Bridge = @import("agent/bridge.zig").Bridge;
 const PluginManager = @import("plugin/manager.zig").Manager;
 const overlay_mod = @import("render/overlay.zig");
+const labels_mod = @import("render/labels.zig");
 const tools = @import("agent/tools.zig");
 const Chat = @import("agent/chat.zig").Chat;
 const ipc = @import("platform/ipc.zig");
@@ -148,6 +149,7 @@ pub const App = struct {
         if (opts.config_dir) |dir| self.settings.attach(dir) catch |e| log.err("settings: {s}", .{@errorName(e)});
         self.engine = Engine.init(gpa, io, &self.scene, &self.settings);
         self.engine.cache_dir = opts.cache_dir;
+        self.engine.echo_results = opts.headless;
         self.bridge = Bridge.init(gpa, io);
         if (!opts.headless) self.bridge.wake = Window.postEmptyEvent;
         self.chat = Chat.init(gpa, io, &self.bridge, &self.settings, opts.environ orelse &self.empty_env);
@@ -509,8 +511,62 @@ pub const App = struct {
                     overlay_mod.addBatch(ctx.gpa, ctx.mesh, @enumFromInt(@intFromEnum(g.kind)), g.data, g.color) catch {};
                 }
             }.f);
-            self.renderer.setOverlay(mesh.vertices.items, mesh.indices.items);
+            self.renderer.setExtra(0, mesh.vertices.items, mesh.indices.items);
         }
+        if (d.measures or (self.scene.measures.items.len > 0 and self.labels_scale != self.currentScale())) {
+            d.measures = false;
+            try self.syncMeasures();
+        }
+    }
+
+    /// Dashes and value labels for the scene's measurements.
+    fn syncMeasures(self: *App) !void {
+        var mesh: overlay_mod.Mesh = .{};
+        defer mesh.deinit(self.gpa);
+        var texts: std.ArrayList(labels_mod.Labels.FreeLabel) = .empty;
+        defer texts.deinit(self.gpa);
+        var text_arena = std.heap.ArenaAllocator.init(self.gpa);
+        defer text_arena.deinit();
+        const models = self.scene.models.items;
+        const yellow: u32 = 0xff4cc8f5; // accent (ABGR)
+        const blue: u32 = 0xffe0b060;
+        for (self.scene.measures.items) |m| {
+            var p: [4]math.Vec3 = undefined;
+            var valid = true;
+            for (m.atoms[0..m.n], 0..) |a, i| {
+                if (a.model >= models.len or a.atom >= models[a.model].atomCount()) {
+                    valid = false;
+                    break;
+                }
+                const q = models[a.model].atomPos(a.atom);
+                p[i] = .{ q[0], q[1], q[2] };
+            }
+            if (!valid) continue;
+            switch (m.kind) {
+                .distance => {
+                    try overlay_mod.addDashes(self.gpa, &mesh, p[0], p[1], 0.07, 0.3, 0.2, yellow);
+                    const mid = math.scale(p[0] + p[1], 0.5);
+                    const text = try std.fmt.allocPrint(text_arena.allocator(), "{d:.2} \xc3\x85", .{m.value});
+                    try texts.append(self.gpa, .{ .pos = .{ mid[0], mid[1], mid[2] }, .text = text });
+                },
+                .angle => {
+                    try overlay_mod.addDashes(self.gpa, &mesh, p[0], p[1], 0.07, 0.3, 0.2, yellow);
+                    try overlay_mod.addDashes(self.gpa, &mesh, p[1], p[2], 0.07, 0.3, 0.2, yellow);
+                    const text = try std.fmt.allocPrint(text_arena.allocator(), "{d:.1}\xc2\xb0", .{m.value});
+                    const q = p[1];
+                    try texts.append(self.gpa, .{ .pos = .{ q[0], q[1], q[2] }, .text = text });
+                },
+                .dihedral => {
+                    for (0..3) |i| try overlay_mod.addDashes(self.gpa, &mesh, p[i], p[i + 1], 0.07, 0.3, 0.2, yellow);
+                    const text = try std.fmt.allocPrint(text_arena.allocator(), "{d:.1}\xc2\xb0", .{m.value});
+                    const mid = math.scale(p[1] + p[2], 0.5);
+                    try texts.append(self.gpa, .{ .pos = .{ mid[0], mid[1], mid[2] }, .text = text });
+                },
+                .hbond => try overlay_mod.addDashes(self.gpa, &mesh, p[0], p[1], 0.05, 0.25, 0.2, blue),
+            }
+        }
+        self.renderer.setExtra(1, mesh.vertices.items, mesh.indices.items);
+        try self.labels.setFree(texts.items, self.currentScale());
     }
 
     fn currentScale(self: *App) f32 {

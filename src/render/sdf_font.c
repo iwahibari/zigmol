@@ -16,12 +16,12 @@ typedef struct {
 } zm_glyph;
 
 #define ZM_FIRST_CP 32
-#define ZM_LAST_CP 126
+#define ZM_LAST_CP 255
 #define ZM_GUTTER 1
 
-/* Rasterize SDF glyphs for codepoints 32..126 at `pixel_height` px with `padding` px of distance range
+/* Rasterize SDF glyphs for codepoints 32..255 (ASCII + Latin-1: Å, °, µ…) at `pixel_height` px with `padding` px of distance range
  * into an atlas of atlas_w x atlas_h (8-bit, 128 = on the outline, >128 inside) using row packing.
- * Fills glyphs[95]. Returns 0 on success, -1 if the font fails to load, -2 if the atlas is too small. */
+ * Fills glyphs[224] (the C1 control range 127..159 gets empty boxes). Returns 0 on success, -1 if the font fails to load, -2 if the atlas is too small. */
 int zm_sdf_atlas_build(const unsigned char* ttf, int ttf_len, float pixel_height, int padding,
                        unsigned char* atlas, int atlas_w, int atlas_h, zm_glyph* glyphs,
                        float* ascent_px, float* descent_px, float* line_gap_px) {

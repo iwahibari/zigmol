@@ -40,6 +40,18 @@ const Uniforms = extern struct {
 const bind_count = 7;
 
 /// GPU resources for one structure.
+pub const ExtraMesh = struct {
+    vb: c.WGPUBuffer = null,
+    ib: c.WGPUBuffer = null,
+    index_count: u32 = 0,
+
+    fn release(m: *ExtraMesh) void {
+        if (m.vb != null) c.wgpuBufferRelease(m.vb);
+        if (m.ib != null) c.wgpuBufferRelease(m.ib);
+        m.* = .{};
+    }
+};
+
 pub const Model = struct {
     atom_count: u32 = 0,
     positions: c.WGPUBuffer = null,
@@ -84,9 +96,8 @@ pub const MolRenderer = struct {
     pipe_mesh: c.WGPURenderPipeline,
     pick_mesh: c.WGPURenderPipeline,
     pipe_overlay: c.WGPURenderPipeline,
-    overlay_vb: c.WGPUBuffer = null,
-    overlay_ib: c.WGPUBuffer = null,
-    overlay_index_count: u32 = 0,
+    /// Colored triangle meshes drawn after the models: 0 = plugin geometry, 1 = measurements.
+    extras: [2]ExtraMesh = .{ .{}, .{} },
     pick_tex: c.WGPUTexture = null,
     pick_view: c.WGPUTextureView = null,
     pick_w: u32 = 0,
@@ -167,7 +178,7 @@ pub const MolRenderer = struct {
         for (self.models.items) |*m| m.release();
         self.models.deinit(self.gpa);
         self.releasePickTargets();
-        self.setOverlay(&.{}, &.{});
+        for (&self.extras) |*e| e.release();
         inline for (.{ "pipe_sphere", "pipe_cyl", "pipe_line", "pick_sphere", "pick_cyl", "pick_line", "pipe_mesh", "pick_mesh", "pipe_overlay" }) |f| c.wgpuRenderPipelineRelease(@field(self, f));
         c.wgpuBindGroupRelease(self.uniform_group);
         c.wgpuBufferRelease(self.uniform_buf);
@@ -403,21 +414,18 @@ pub const MolRenderer = struct {
         }
     }
 
-    /// Upload plugin geometry (empty slices clear it). Vertex layout matches the cartoon mesh.
-    pub fn setOverlay(self: *MolRenderer, vertices: []const overlay.Vertex, indices: []const u32) void {
-        if (self.overlay_vb != null) c.wgpuBufferRelease(self.overlay_vb);
-        if (self.overlay_ib != null) c.wgpuBufferRelease(self.overlay_ib);
-        self.overlay_vb = null;
-        self.overlay_ib = null;
-        self.overlay_index_count = 0;
+    /// Upload an extra mesh (plugin geometry, measurement dashes); empty slices clear it.
+    pub fn setExtra(self: *MolRenderer, slot: usize, vertices: []const overlay.Vertex, indices: []const u32) void {
+        const e = &self.extras[slot];
+        e.release();
         if (indices.len == 0) return;
         const vbytes = std.mem.sliceAsBytes(vertices);
-        self.overlay_vb = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("overlay vb"), .usage = c.WGPUBufferUsage_Vertex | c.WGPUBufferUsage_CopyDst, .size = vbytes.len }) orelse return;
-        c.wgpuQueueWriteBuffer(self.gpu.queue, self.overlay_vb, 0, vbytes.ptr, vbytes.len);
+        e.vb = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("extra vb"), .usage = c.WGPUBufferUsage_Vertex | c.WGPUBufferUsage_CopyDst, .size = vbytes.len }) orelse return;
+        c.wgpuQueueWriteBuffer(self.gpu.queue, e.vb, 0, vbytes.ptr, vbytes.len);
         const ibytes = std.mem.sliceAsBytes(indices);
-        self.overlay_ib = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("overlay ib"), .usage = c.WGPUBufferUsage_Index | c.WGPUBufferUsage_CopyDst, .size = ibytes.len }) orelse return;
-        c.wgpuQueueWriteBuffer(self.gpu.queue, self.overlay_ib, 0, ibytes.ptr, ibytes.len);
-        self.overlay_index_count = @intCast(indices.len);
+        e.ib = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("extra ib"), .usage = c.WGPUBufferUsage_Index | c.WGPUBufferUsage_CopyDst, .size = ibytes.len }) orelse return;
+        c.wgpuQueueWriteBuffer(self.gpu.queue, e.ib, 0, ibytes.ptr, ibytes.len);
+        e.index_count = @intCast(indices.len);
     }
 
     /// Record the scene into `pass` (a pass with the main depth attachment), viewport `rect` in pixels.
@@ -430,13 +438,15 @@ pub const MolRenderer = struct {
         if (rect.w == 0 or rect.h == 0) return;
         self.writeUniforms(camera, rect, proj);
         self.drawModels(pass, rect, false);
-        if (self.overlay_index_count > 0 and self.models.items.len > 0) {
+        if (self.models.items.len == 0) return;
+        for (self.extras) |e| {
+            if (e.index_count == 0) continue;
             // the overlay pipeline shares the model bind group layout; any model's group satisfies it
             c.wgpuRenderPassEncoderSetBindGroup(pass, 1, self.models.items[0].bind_group, 0, null);
             c.wgpuRenderPassEncoderSetPipeline(pass, self.pipe_overlay);
-            c.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, self.overlay_vb, 0, c.wgpuBufferGetSize(self.overlay_vb));
-            c.wgpuRenderPassEncoderSetIndexBuffer(pass, self.overlay_ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(self.overlay_ib));
-            c.wgpuRenderPassEncoderDrawIndexed(pass, self.overlay_index_count, 1, 0, 0, 0);
+            c.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, e.vb, 0, c.wgpuBufferGetSize(e.vb));
+            c.wgpuRenderPassEncoderSetIndexBuffer(pass, e.ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(e.ib));
+            c.wgpuRenderPassEncoderDrawIndexed(pass, e.index_count, 1, 0, 0, 0);
         }
     }
 

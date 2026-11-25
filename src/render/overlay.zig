@@ -54,8 +54,20 @@ pub fn addBatch(gpa: std.mem.Allocator, mesh: *Mesh, kind: Kind, data: []const f
     }
 }
 
+/// Dashed line from `a` to `b` (dash/gap lengths in Å).
+pub fn addDashes(gpa: std.mem.Allocator, mesh: *Mesh, a: Vec3, b: Vec3, r: f32, dash: f32, gap: f32, color: u32) !void {
+    const total = math.length(b - a);
+    if (total < 1e-4) return;
+    const dir = (b - a) / @as(Vec3, @splat(total));
+    var t: f32 = 0;
+    while (t < total) : (t += dash + gap) {
+        const t1 = @min(t + dash, total);
+        try addCylinder(gpa, mesh, a + math.scale(dir, t), a + math.scale(dir, t1), r, color);
+    }
+}
+
 /// Six-sided prism from `a` to `b`.
-fn addCylinder(gpa: std.mem.Allocator, mesh: *Mesh, a: Vec3, b: Vec3, r: f32, color: u32) !void {
+pub fn addCylinder(gpa: std.mem.Allocator, mesh: *Mesh, a: Vec3, b: Vec3, r: f32, color: u32) !void {
     const axis = b - a;
     if (math.dot(axis, axis) < 1e-10) return;
     const t = math.normalize(axis);

@@ -170,13 +170,15 @@ const menus = [_]struct { label: []const u8, items: []const MenuEntry }{
         .{ .label = "view all", .cmd = "view" },
     } },
     .{ .label = "save", .items = &.{
-        .{ .label = "image… (M3)", .cmd = "", .enabled = false },
-        .{ .label = "session… (M6)", .cmd = "", .enabled = false },
+        .{ .label = "image → zigmol.png", .cmd = "save zigmol.png" },
+        .{ .label = "session → zigmol.zms", .cmd = "save zigmol.zms" },
     } },
     .{ .label = "tools", .items = &.{
-        .{ .label = "measure distance (M6)", .cmd = "", .enabled = false },
-        .{ .label = "hydrogen bonds (M6)", .cmd = "", .enabled = false },
-        .{ .label = "plugins (M5)", .cmd = "", .enabled = false },
+        .{ .label = "measure distance (2 selected atoms)", .cmd = "measure distance sel" },
+        .{ .label = "hydrogen bonds", .cmd = "hbonds" },
+        .{ .label = "contacts of selection", .cmd = "contacts" },
+        .{ .label = "clear measurements", .cmd = "measure clear; hbonds clear" },
+        .{ .label = "plugins", .cmd = "@plugin" },
     } },
     .{ .label = "setting", .items = &.{} },
     .{ .label = "help", .items = &.{
@@ -246,6 +248,10 @@ fn menuAction(ctx: *Context, cmd: []const u8) void {
     if (std.mem.eql(u8, cmd, "@help")) {
         st.lower_tab = .command;
         _ = ctx.engine.run(.cmd, "help");
+        return;
+    }
+    if (std.mem.eql(u8, cmd, "@plugin")) {
+        st.upper_tab = .plugin;
         return;
     }
     if (std.mem.eql(u8, cmd, "@about")) {
@@ -690,18 +696,72 @@ fn drawListRows(ctx: *Context, rows: []const [3][]const u8, name_w: f32, action:
 }
 
 fn drawAnalysisTab(ctx: *Context) void {
+    const s = ctx.scale;
     drawListRows(ctx, &.{
         .{ "distance", "distance between two selected atoms", "measure distance sel" },
-        .{ "hbonds", "hydrogen bonds in the selection, drawn as dashes", "hbonds sel" },
-        .{ "contacts", "residues in contact within a cutoff", "contacts sel" },
-        .{ "align", "superpose two models and report RMSD", "align #1 #2" },
-        .{ "sasa", "solvent accessible surface area", "measure sasa sel" },
+        .{ "hbonds", "hydrogen bonds in the selection, drawn as dashes", "hbonds" },
+        .{ "contacts", "residues in contact within 4 Å of the selection", "contacts" },
+        .{ "align", "superpose #2 onto #1 by CA atoms and report RMSD", "align #2 #1" },
+        .{ "sasa", "solvent accessible surface area per residue", "measure sasa" },
     }, 96, "run");
+    const res = &ctx.engine.results;
+    if (res.ncols == 0) {
+        w.pushFont(ctx.font_ui, theme.font_small);
+        c.igPushTextWrapPos(0);
+        w.textColored(theme.text_muted, "Results are listed here as a table; clicking a row moves the 3D view to it. Commands: measure, hbonds, contacts, align.");
+        c.igPopTextWrapPos();
+        w.popFont();
+        return;
+    }
+    const x0 = c.igGetCursorScreenPos().x;
+    const x1 = x0 + c.igGetContentRegionAvail().x;
+    var y = c.igGetCursorScreenPos().y;
+    var hb: [64]u8 = undefined;
+    w.textSlice(w.fmtZ(&hb, "{s} — {d} row(s)", .{ res.title, res.rows.items.len }));
+    c.igSameLine(0, 12 * s);
+    if (w.outlineButton("##results-clear", "clear", s)) {
+        res.clear(ctx.gpa);
+        _ = ctx.engine.run(.gui, "measure clear; hbonds clear");
+        return;
+    }
+    y = c.igGetItemRectMax().y + 6 * s;
+    // column widths: share the row, last column narrower
+    const ncols: usize = res.ncols;
+    const avail = x1 - x0;
+    var col_x: [5]f32 = undefined;
+    col_x[0] = x0;
+    for (1..ncols + 1) |k| col_x[k] = x0 + avail * @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(ncols));
     w.pushFont(ctx.font_ui, theme.font_small);
-    c.igPushTextWrapPos(0);
-    w.textColored(theme.text_muted, "Results are listed here as a table; clicking a row moves the 3D view to it (M6).");
-    c.igPopTextWrapPos();
+    for (0..ncols) |k| {
+        c.igSetCursorScreenPos(w.v2(col_x[k], y));
+        w.textColored(theme.text_muted, res.columns[k]);
+    }
     w.popFont();
+    y += c.igGetTextLineHeight() + 4 * s;
+    w.hline(x0, x1, y, theme.border);
+    y += 3 * s;
+    w.pushFont(ctx.font_mono, theme.font_small);
+    const row_h = c.igGetTextLineHeight() + 6 * s;
+    var id_buf: [32]u8 = undefined;
+    for (res.rows.items, 0..) |row, i| {
+        c.igSetCursorScreenPos(w.v2(x0, y));
+        const clicked = c.igInvisibleButton(w.fmtZ(&id_buf, "##res-{d}", .{i}), w.v2(avail, row_h), 0);
+        if (c.igIsItemHovered(0)) w.rect(w.v2(x0, y), w.v2(x1, y + row_h), theme.btn_hover_bg, 255, 4 * s);
+        for (0..ncols) |k| {
+            c.igSetCursorScreenPos(w.v2(col_x[k] + 2 * s, y + 3 * s));
+            c.igPushClipRect(w.v2(col_x[k], y), w.v2(col_x[k + 1] - 4 * s, y + row_h), true);
+            w.textSlice(row.cells[k]);
+            c.igPopClipRect();
+        }
+        if (clicked and row.spec.len > 0) {
+            var cb: [160]u8 = undefined;
+            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "view {s}", .{row.spec}));
+        }
+        y += row_h;
+    }
+    w.popFont();
+    c.igSetCursorScreenPos(w.v2(x0, y));
+    c.igDummy(w.v2(0, 4 * s));
 }
 
 fn drawPluginTab(ctx: *Context) void {

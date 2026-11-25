@@ -70,6 +70,8 @@ pub const Labels = struct {
     layout: c.WGPUBindGroupLayout,
     pipeline_layout: c.WGPUPipelineLayout,
     models: std.ArrayList(ModelLabels) = .empty,
+    /// Measurement texts (not tied to a model).
+    free: ModelLabels = .{},
     style: Style = .{},
 
     pub fn init(gpa: std.mem.Allocator, gpu: *Gpu) !Labels {
@@ -180,6 +182,7 @@ pub const Labels = struct {
     }
 
     pub fn deinit(self: *Labels) void {
+        self.free.release();
         for (self.models.items) |*m| m.release();
         self.models.deinit(self.gpa);
         c.wgpuRenderPipelineRelease(self.pipeline);
@@ -213,6 +216,68 @@ pub const Labels = struct {
         };
     }
 
+    /// Append the quads of one text anchored at `p` (offset in logical px, scaled).
+    fn appendText(self: *Labels, verts: *std.ArrayList(Vertex), idx: *std.ArrayList(u32), p: [3]f32, text: []const u8, scale: f32, centered: bool) !void {
+        const k = self.style.px_height * scale / atlas_px;
+        const Pen = struct {
+            labels: *Labels,
+            verts: *std.ArrayList(Vertex),
+            idx: *std.ArrayList(u32),
+            p: [3]f32,
+            k: f32,
+            x: f32,
+            y: f32,
+            width: f32 = 0,
+            fn measure(pen: *@This(), g: *const sdf_font.Glyph) anyerror!void {
+                pen.width += g.advance * pen.k;
+            }
+            fn emit(pen: *@This(), g: *const sdf_font.Glyph) anyerror!void {
+                const self2 = pen.labels;
+                const aw: f32 = @floatFromInt(self2.atlas.width);
+                const ah: f32 = @floatFromInt(self2.atlas.height);
+                if (g.x1 > g.x0 and g.y1 > g.y0) {
+                    const gw = @as(f32, @floatFromInt(g.x1 - g.x0));
+                    const gh = @as(f32, @floatFromInt(g.y1 - g.y0));
+                    const x0 = pen.x + g.xoff * pen.k;
+                    const x1 = x0 + gw * pen.k;
+                    const y_top = pen.y - g.yoff * pen.k;
+                    const y_bot = y_top - gh * pen.k;
+                    const ua = @as(f32, @floatFromInt(g.x0)) / aw;
+                    const ub = @as(f32, @floatFromInt(g.x1)) / aw;
+                    const va = @as(f32, @floatFromInt(g.y0)) / ah;
+                    const vb = @as(f32, @floatFromInt(g.y1)) / ah;
+                    const base: u32 = @intCast(pen.verts.items.len);
+                    try pen.verts.appendSlice(self2.gpa, &.{
+                        .{ .anchor = pen.p, .offset = .{ x0, y_top }, .uv = .{ ua, va } },
+                        .{ .anchor = pen.p, .offset = .{ x1, y_top }, .uv = .{ ub, va } },
+                        .{ .anchor = pen.p, .offset = .{ x1, y_bot }, .uv = .{ ub, vb } },
+                        .{ .anchor = pen.p, .offset = .{ x0, y_bot }, .uv = .{ ua, vb } },
+                    });
+                    try pen.idx.appendSlice(self2.gpa, &.{ base, base + 2, base + 1, base, base + 3, base + 2 });
+                }
+                pen.x += g.advance * pen.k;
+            }
+        };
+        var pen: Pen = .{ .labels = self, .verts = verts, .idx = idx, .p = p, .k = k, .x = self.style.offset[0] * scale, .y = self.style.offset[1] * scale };
+        if (centered) {
+            try self.atlas.eachGlyph(text, &pen, Pen.measure);
+            pen.x = -pen.width / 2;
+            pen.y = self.style.px_height * scale * 0.6;
+        }
+        try self.atlas.eachGlyph(text, &pen, Pen.emit);
+    }
+
+    fn uploadQuads(self: *Labels, m: *ModelLabels, verts: []const Vertex, idx: []const u32) !void {
+        if (idx.len == 0) return;
+        const vbytes = std.mem.sliceAsBytes(verts);
+        m.vb = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("label vb"), .usage = c.WGPUBufferUsage_Vertex | c.WGPUBufferUsage_CopyDst, .size = vbytes.len }) orelse return error.Buffer;
+        c.wgpuQueueWriteBuffer(self.gpu.queue, m.vb, 0, vbytes.ptr, vbytes.len);
+        const ibytes = std.mem.sliceAsBytes(idx);
+        m.ib = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("label ib"), .usage = c.WGPUBufferUsage_Index | c.WGPUBufferUsage_CopyDst, .size = ibytes.len }) orelse return error.Buffer;
+        c.wgpuQueueWriteBuffer(self.gpu.queue, m.ib, 0, ibytes.ptr, ibytes.len);
+        m.index_count = @intCast(idx.len);
+    }
+
     /// Rebuild the quads of model `index` from its label flags. `scale` = UI scale (px per logical px).
     pub fn rebuild(self: *Labels, index: usize, s: *const Structure, scale: f32) !void {
         while (self.models.items.len <= index) try self.models.append(self.gpa, .{});
@@ -222,54 +287,32 @@ pub const Labels = struct {
         defer verts.deinit(self.gpa);
         var idx: std.ArrayList(u32) = .empty;
         defer idx.deinit(self.gpa);
-        const k = self.style.px_height * scale / atlas_px;
-        const aw: f32 = @floatFromInt(self.atlas.width);
-        const ah: f32 = @floatFromInt(self.atlas.height);
         var tb: [48]u8 = undefined;
         for (s.atom_label, 0..) |lab, i| {
             if (lab == .none) continue;
             m.total += 1;
             if (m.total > self.style.max_labels) continue;
-            const text = labelText(&tb, s, i, lab);
-            const p = s.atomPos(i);
-            var pen_x = self.style.offset[0] * scale;
-            const pen_y = self.style.offset[1] * scale;
-            for (text) |ch| {
-                const g = self.atlas.glyph(ch);
-                if (g.x1 > g.x0 and g.y1 > g.y0) {
-                    const gw = @as(f32, @floatFromInt(g.x1 - g.x0));
-                    const gh = @as(f32, @floatFromInt(g.y1 - g.y0));
-                    const x0 = pen_x + g.xoff * k;
-                    const x1 = x0 + gw * k;
-                    const y_top = pen_y - g.yoff * k;
-                    const y_bot = y_top - gh * k;
-                    const ua = @as(f32, @floatFromInt(g.x0)) / aw;
-                    const ub = @as(f32, @floatFromInt(g.x1)) / aw;
-                    const va = @as(f32, @floatFromInt(g.y0)) / ah;
-                    const vb = @as(f32, @floatFromInt(g.y1)) / ah;
-                    const base: u32 = @intCast(verts.items.len);
-                    try verts.appendSlice(self.gpa, &.{
-                        .{ .anchor = p, .offset = .{ x0, y_top }, .uv = .{ ua, va } },
-                        .{ .anchor = p, .offset = .{ x1, y_top }, .uv = .{ ub, va } },
-                        .{ .anchor = p, .offset = .{ x1, y_bot }, .uv = .{ ub, vb } },
-                        .{ .anchor = p, .offset = .{ x0, y_bot }, .uv = .{ ua, vb } },
-                    });
-                    try idx.appendSlice(self.gpa, &.{ base, base + 2, base + 1, base, base + 3, base + 2 });
-                }
-                pen_x += g.advance * k;
-            }
+            try self.appendText(&verts, &idx, s.atomPos(i), labelText(&tb, s, i, lab), scale, false);
         }
-        if (idx.items.len == 0) return;
-        const vbytes = std.mem.sliceAsBytes(verts.items);
-        m.vb = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("label vb"), .usage = c.WGPUBufferUsage_Vertex | c.WGPUBufferUsage_CopyDst, .size = vbytes.len }) orelse return error.Buffer;
-        c.wgpuQueueWriteBuffer(self.gpu.queue, m.vb, 0, vbytes.ptr, vbytes.len);
-        const ibytes = std.mem.sliceAsBytes(idx.items);
-        m.ib = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("label ib"), .usage = c.WGPUBufferUsage_Index | c.WGPUBufferUsage_CopyDst, .size = ibytes.len }) orelse return error.Buffer;
-        c.wgpuQueueWriteBuffer(self.gpu.queue, m.ib, 0, ibytes.ptr, ibytes.len);
-        m.index_count = @intCast(idx.items.len);
+        try self.uploadQuads(m, verts.items, idx.items);
+    }
+
+    /// Free-floating texts (measurement values), centered on their anchors.
+    pub const FreeLabel = struct { pos: [3]f32, text: []const u8 };
+
+    pub fn setFree(self: *Labels, items: []const FreeLabel, scale: f32) !void {
+        self.free.release();
+        var verts: std.ArrayList(Vertex) = .empty;
+        defer verts.deinit(self.gpa);
+        var idx: std.ArrayList(u32) = .empty;
+        defer idx.deinit(self.gpa);
+        for (items) |it| try self.appendText(&verts, &idx, it.pos, it.text, scale, true);
+        self.free.total = items.len;
+        try self.uploadQuads(&self.free, verts.items, idx.items);
     }
 
     pub fn anyLabels(self: *const Labels) bool {
+        if (self.free.index_count > 0) return true;
         for (self.models.items) |m| if (m.index_count > 0) return true;
         return false;
     }
@@ -291,11 +334,14 @@ pub const Labels = struct {
         c.wgpuRenderPassEncoderSetViewport(pass, 0, 0, @floatFromInt(width), @floatFromInt(height), 0, 1);
         c.wgpuRenderPassEncoderSetPipeline(pass, self.pipeline);
         c.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.bind_group, 0, null);
-        for (self.models.items) |m| {
-            if (m.index_count == 0) continue;
-            c.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, m.vb, 0, c.wgpuBufferGetSize(m.vb));
-            c.wgpuRenderPassEncoderSetIndexBuffer(pass, m.ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(m.ib));
-            c.wgpuRenderPassEncoderDrawIndexed(pass, m.index_count, 1, 0, 0, 0);
-        }
+        for (self.models.items) |m| self.drawSet(pass, m);
+        self.drawSet(pass, self.free);
+    }
+
+    fn drawSet(_: *Labels, pass: c.WGPURenderPassEncoder, m: ModelLabels) void {
+        if (m.index_count == 0) return;
+        c.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, m.vb, 0, c.wgpuBufferGetSize(m.vb));
+        c.wgpuRenderPassEncoderSetIndexBuffer(pass, m.ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(m.ib));
+        c.wgpuRenderPassEncoderDrawIndexed(pass, m.index_count, 1, 0, 0, 0);
     }
 };
