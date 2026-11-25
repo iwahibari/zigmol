@@ -180,6 +180,7 @@ test {
     _ = @import("core/elements.zig");
     _ = @import("core/structure.zig");
     _ = @import("core/bonds.zig");
+    _ = @import("core/ss.zig");
     _ = @import("io/pdb.zig");
     _ = @import("io/mmcif.zig");
     _ = @import("io/loader.zig");
@@ -191,4 +192,5 @@ test {
     _ = @import("core/schemes.zig");
     _ = @import("platform/settings.zig");
     _ = @import("cmd/engine.zig");
+    _ = @import("io/png.zig");
 }

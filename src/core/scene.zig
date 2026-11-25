@@ -32,6 +32,10 @@ pub const ViewSettings = struct {
     depth_cue: bool = true,
     shadows: bool = false,
     quality: Quality = .high,
+    ao_radius: f32 = 5.0,
+    ao_strength: f32 = 1.0,
+    outline_width: f32 = 1.0,
+    depth_cue_strength: f32 = 0.5,
 };
 
 pub const Scene = struct {

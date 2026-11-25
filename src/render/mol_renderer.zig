@@ -5,6 +5,7 @@ const std = @import("std");
 const c = @import("c");
 const gpu_mod = @import("gpu.zig");
 const Gpu = gpu_mod.Gpu;
+const post = @import("post.zig");
 const math = @import("math.zig");
 const Camera = @import("camera.zig").Camera;
 const structure = @import("../core/structure.zig");
@@ -161,16 +162,16 @@ pub const MolRenderer = struct {
             .color = .{ .operation = c.WGPUBlendOperation_Add, .srcFactor = c.WGPUBlendFactor_One, .dstFactor = c.WGPUBlendFactor_Zero },
             .alpha = .{ .operation = c.WGPUBlendOperation_Add, .srcFactor = c.WGPUBlendFactor_One, .dstFactor = c.WGPUBlendFactor_Zero },
         };
-        const target: c.WGPUColorTargetState = .{
-            .format = if (for_pick) c.WGPUTextureFormat_R32Uint else self.gpu.format,
-            .blend = if (for_pick) null else &blend,
-            .writeMask = c.WGPUColorWriteMask_All,
+        // Geometry renders into the G-buffer (color + normal); picking into R32Uint.
+        const targets = [_]c.WGPUColorTargetState{
+            .{ .format = if (for_pick) c.WGPUTextureFormat_R32Uint else post.color_format, .blend = if (for_pick) null else &blend, .writeMask = c.WGPUColorWriteMask_All },
+            .{ .format = post.normal_format, .blend = null, .writeMask = c.WGPUColorWriteMask_All },
         };
         const fragment: c.WGPUFragmentState = .{
             .module = self.shader,
             .entryPoint = gpu_mod.str(fs),
-            .targetCount = 1,
-            .targets = &target,
+            .targetCount = if (for_pick) 1 else 2,
+            .targets = &targets,
         };
         const stencil: c.WGPUStencilFaceState = .{ .compare = c.WGPUCompareFunction_Always, .failOp = c.WGPUStencilOperation_Keep, .depthFailOp = c.WGPUStencilOperation_Keep, .passOp = c.WGPUStencilOperation_Keep };
         const depth: c.WGPUDepthStencilState = .{

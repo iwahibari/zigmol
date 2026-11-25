@@ -14,6 +14,8 @@ const gpu_mod = @import("render/gpu.zig");
 const Gpu = gpu_mod.Gpu;
 const MolRenderer = @import("render/mol_renderer.zig").MolRenderer;
 const RenderRect = @import("render/mol_renderer.zig").Rect;
+const Post = @import("render/post.zig").Post;
+const post_mod = @import("render/post.zig");
 const Ui = @import("ui/imgui.zig").Ui;
 const layout = @import("ui/layout.zig");
 const theme = @import("ui/theme.zig");
@@ -60,6 +62,7 @@ pub const App = struct {
     gpu: Gpu,
     ui: Ui,
     renderer: MolRenderer,
+    post: Post,
     scene: Scene,
     settings: Settings,
     engine: Engine,
@@ -91,6 +94,7 @@ pub const App = struct {
             .gpu = undefined,
             .ui = undefined,
             .renderer = undefined,
+            .post = undefined,
             .scene = Scene.init(gpa),
             .settings = Settings.init(gpa, io),
             .engine = undefined,
@@ -112,6 +116,8 @@ pub const App = struct {
 
         self.renderer = try MolRenderer.init(gpa, &self.gpu);
         errdefer self.renderer.deinit();
+        self.post = try Post.init(gpa, &self.gpu);
+        errdefer self.post.deinit();
 
         self.window.installCallbacks(); // before ImGui, which chains to these
         const scale = self.window.contentScale();
@@ -135,6 +141,7 @@ pub const App = struct {
 
     pub fn deinit(self: *App) void {
         self.ui.deinit();
+        self.post.deinit();
         self.renderer.deinit();
         self.engine.deinit();
         self.scene.deinit();
@@ -354,11 +361,16 @@ pub const App = struct {
         self.pollEngine();
         try self.syncRenderer();
 
-        // --- scene pass
+        // --- scene: geometry into the G-buffer, post passes, present into the view rect
         const bg = self.scene.view.bg;
-        const scene_pass = self.gpu.beginScenePass(fr, .{ .r = toLinear(bg[0]), .g = toLinear(bg[1]), .b = toLinear(bg[2]) });
-        self.renderer.draw(scene_pass, &self.scene.camera, self.viewRectPx(&ctx, fb_scale));
-        self.gpu.endPass(scene_pass);
+        const bgf = [4]f32{ toLinear(bg[0]), toLinear(bg[1]), toLinear(bg[2]), 1 };
+        const rect = self.viewRectPx(&ctx, fb_scale);
+        try self.post.ensure(rect.w, rect.h);
+        const geo_pass = self.post.beginGeometryPass(fr.encoder, bgf);
+        self.renderer.draw(geo_pass, &self.scene.camera, .{ .x = 0, .y = 0, .w = rect.w, .h = rect.h });
+        self.gpu.endPass(geo_pass);
+        self.post.process(fr.encoder, self.postParams(rect, bgf));
+        self.post.present(fr.encoder, fr.view, true, .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h }, .{ bgf[0], bgf[1], bgf[2], 1 });
 
         // --- UI pass
         const ui_pass = self.gpu.beginUiPass(fr);
@@ -374,6 +386,29 @@ pub const App = struct {
         }
         self.frame_count += 1;
         if (self.pending_frames > 0) self.pending_frames -= 1;
+    }
+
+    /// Post-processing parameters from the session view settings and the quality level.
+    fn postParams(self: *App, rect: RenderRect, bg: [4]f32) post_mod.Params {
+        const v = self.scene.view;
+        const cam = &self.scene.camera;
+        const aspect = @as(f32, @floatFromInt(@max(rect.w, 1))) / @as(f32, @floatFromInt(@max(rect.h, 1)));
+        const hq = v.quality != .low;
+        return .{
+            .proj = cam.projMatrix(aspect),
+            .near = cam.near(),
+            .far = cam.far(),
+            .ortho = cam.ortho,
+            .bg = bg,
+            .ao = v.ambient_occlusion and hq,
+            .ao_samples = if (v.quality == .high) 16 else 8,
+            .ao_radius = v.ao_radius,
+            .ao_strength = v.ao_strength,
+            .outline = v.outline,
+            .outline_width = v.outline_width,
+            .depth_cue = if (v.depth_cue) v.depth_cue_strength else 0,
+            .fxaa = hq,
+        };
     }
 
     fn screenshotFrame(self: *const App) u64 {
@@ -442,6 +477,6 @@ pub fn writePpm(io: std.Io, gpa: std.mem.Allocator, path: []const u8, img: gpu_m
 
 /// The swapchain format is non-sRGB (ImGui draws display-referred colors), so the
 /// clear color is written as-is; kept as a function so a linear pipeline can switch later.
-fn toLinear(v: u8) f64 {
-    return @as(f64, @floatFromInt(v)) / 255.0;
+fn toLinear(v: u8) f32 {
+    return @as(f32, @floatFromInt(v)) / 255.0;
 }

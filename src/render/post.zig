@@ -1,0 +1,310 @@
+//! Offscreen G-buffer and post-processing passes (docs/SPEC.md §7 M3):
+//! geometry renders into color + view-space normal + depth textures of the
+//! view's size; then SSAO, blur, composite (AO, outline, depth cue) and a
+//! present pass (FXAA) write the result into the window or a capture target.
+const std = @import("std");
+const c = @import("c");
+const gpu_mod = @import("gpu.zig");
+const Gpu = gpu_mod.Gpu;
+const math = @import("math.zig");
+const log = @import("../log.zig");
+
+const shader_src = @embedFile("shaders/post.wgsl");
+
+pub const color_format: c.WGPUTextureFormat = c.WGPUTextureFormat_RGBA8Unorm;
+pub const normal_format: c.WGPUTextureFormat = c.WGPUTextureFormat_RGBA8Unorm;
+pub const ao_format: c.WGPUTextureFormat = c.WGPUTextureFormat_R8Unorm;
+
+pub const Rect = struct { x: u32, y: u32, w: u32, h: u32 };
+
+/// Per-frame parameters of the post passes.
+pub const Params = struct {
+    proj: math.Mat4,
+    near: f32,
+    far: f32,
+    ortho: bool,
+    bg: [4]f32,
+    ao: bool = true,
+    ao_samples: u32 = 16,
+    ao_radius: f32 = 5.0,
+    ao_strength: f32 = 1.0,
+    outline: bool = true,
+    outline_width: f32 = 1.0,
+    outline_depth_threshold: f32 = 1.2,
+    depth_cue: f32 = 0.0,
+    fxaa: bool = true,
+};
+
+/// std140 mirror of PostUniforms.
+const Uniforms = extern struct {
+    proj: [16]f32,
+    inv_proj: [16]f32,
+    size: [4]f32,
+    params: [4]f32,
+    bg: [4]f32,
+    flags: [4]f32,
+    cam: [4]f32,
+};
+
+const Target = struct {
+    tex: c.WGPUTexture = null,
+    view: c.WGPUTextureView = null,
+
+    fn release(t: *Target) void {
+        if (t.view != null) c.wgpuTextureViewRelease(t.view);
+        if (t.tex != null) c.wgpuTextureRelease(t.tex);
+        t.* = .{};
+    }
+};
+
+pub const Post = struct {
+    gpa: std.mem.Allocator,
+    gpu: *Gpu,
+    width: u32 = 0,
+    height: u32 = 0,
+    shader: c.WGPUShaderModule,
+    layout: c.WGPUBindGroupLayout,
+    pipeline_layout: c.WGPUPipelineLayout,
+    sampler: c.WGPUSampler,
+    uniform_buf: c.WGPUBuffer,
+    pipe_ao: c.WGPURenderPipeline,
+    pipe_blur: c.WGPURenderPipeline,
+    pipe_composite: c.WGPURenderPipeline,
+    /// Present into the swapchain format and into RGBA8 capture targets.
+    pipe_present_swap: c.WGPURenderPipeline,
+    pipe_present_rgba: c.WGPURenderPipeline,
+    color: Target = .{},
+    normal: Target = .{},
+    depth: Target = .{},
+    ao: Target = .{},
+    ao_blur: Target = .{},
+    final: Target = .{},
+    bg_ao: c.WGPUBindGroup = null,
+    bg_blur: c.WGPUBindGroup = null,
+    bg_composite: c.WGPUBindGroup = null,
+    bg_present: c.WGPUBindGroup = null,
+
+    pub const depth_format: c.WGPUTextureFormat = c.WGPUTextureFormat_Depth32Float;
+
+    pub fn init(gpa: std.mem.Allocator, gpu: *Gpu) !Post {
+        const dev = gpu.device;
+        var wgsl: c.WGPUShaderSourceWGSL = .{ .chain = .{ .sType = c.WGPUSType_ShaderSourceWGSL }, .code = gpu_mod.str(shader_src) };
+        const shader = c.wgpuDeviceCreateShaderModule(dev, &.{ .nextInChain = &wgsl.chain, .label = gpu_mod.str("post") }) orelse return error.Shader;
+        errdefer c.wgpuShaderModuleRelease(shader);
+
+        const entries = [_]c.WGPUBindGroupLayoutEntry{
+            .{ .binding = 0, .visibility = c.WGPUShaderStage_Fragment, .buffer = .{ .type = c.WGPUBufferBindingType_Uniform, .minBindingSize = @sizeOf(Uniforms) } },
+            .{ .binding = 1, .visibility = c.WGPUShaderStage_Fragment, .sampler = .{ .type = c.WGPUSamplerBindingType_Filtering } },
+            .{ .binding = 2, .visibility = c.WGPUShaderStage_Fragment, .texture = .{ .sampleType = c.WGPUTextureSampleType_Float, .viewDimension = c.WGPUTextureViewDimension_2D } },
+            .{ .binding = 3, .visibility = c.WGPUShaderStage_Fragment, .texture = .{ .sampleType = c.WGPUTextureSampleType_Float, .viewDimension = c.WGPUTextureViewDimension_2D } },
+            .{ .binding = 4, .visibility = c.WGPUShaderStage_Fragment, .texture = .{ .sampleType = c.WGPUTextureSampleType_Depth, .viewDimension = c.WGPUTextureViewDimension_2D } },
+            .{ .binding = 5, .visibility = c.WGPUShaderStage_Fragment, .texture = .{ .sampleType = c.WGPUTextureSampleType_Float, .viewDimension = c.WGPUTextureViewDimension_2D } },
+        };
+        const layout = c.wgpuDeviceCreateBindGroupLayout(dev, &.{ .label = gpu_mod.str("post"), .entryCount = entries.len, .entries = &entries }) orelse return error.Layout;
+        errdefer c.wgpuBindGroupLayoutRelease(layout);
+        const layouts = [_]c.WGPUBindGroupLayout{layout};
+        const pipeline_layout = c.wgpuDeviceCreatePipelineLayout(dev, &.{ .label = gpu_mod.str("post"), .bindGroupLayoutCount = 1, .bindGroupLayouts = &layouts }) orelse return error.Layout;
+        errdefer c.wgpuPipelineLayoutRelease(pipeline_layout);
+
+        const sampler = c.wgpuDeviceCreateSampler(dev, &.{
+            .label = gpu_mod.str("post linear"),
+            .addressModeU = c.WGPUAddressMode_ClampToEdge,
+            .addressModeV = c.WGPUAddressMode_ClampToEdge,
+            .addressModeW = c.WGPUAddressMode_ClampToEdge,
+            .magFilter = c.WGPUFilterMode_Linear,
+            .minFilter = c.WGPUFilterMode_Linear,
+            .mipmapFilter = c.WGPUMipmapFilterMode_Nearest,
+            .lodMinClamp = 0,
+            .lodMaxClamp = 1,
+            .maxAnisotropy = 1,
+        }) orelse return error.Layout;
+        errdefer c.wgpuSamplerRelease(sampler);
+
+        const uniform_buf = c.wgpuDeviceCreateBuffer(dev, &.{ .label = gpu_mod.str("post uniforms"), .usage = c.WGPUBufferUsage_Uniform | c.WGPUBufferUsage_CopyDst, .size = @sizeOf(Uniforms) }) orelse return error.Buffer;
+        errdefer c.wgpuBufferRelease(uniform_buf);
+
+        var self: Post = .{
+            .gpa = gpa,
+            .gpu = gpu,
+            .shader = shader,
+            .layout = layout,
+            .pipeline_layout = pipeline_layout,
+            .sampler = sampler,
+            .uniform_buf = uniform_buf,
+            .pipe_ao = null,
+            .pipe_blur = null,
+            .pipe_composite = null,
+            .pipe_present_swap = null,
+            .pipe_present_rgba = null,
+        };
+        self.pipe_ao = try self.makePipeline("fs_ao", ao_format);
+        self.pipe_blur = try self.makePipeline("fs_blur", ao_format);
+        self.pipe_composite = try self.makePipeline("fs_composite", color_format);
+        self.pipe_present_swap = try self.makePipeline("fs_present", gpu.format);
+        self.pipe_present_rgba = try self.makePipeline("fs_present", color_format);
+        return self;
+    }
+
+    pub fn deinit(self: *Post) void {
+        self.releaseTargets();
+        inline for (.{ "pipe_ao", "pipe_blur", "pipe_composite", "pipe_present_swap", "pipe_present_rgba" }) |f| c.wgpuRenderPipelineRelease(@field(self, f));
+        c.wgpuBufferRelease(self.uniform_buf);
+        c.wgpuSamplerRelease(self.sampler);
+        c.wgpuPipelineLayoutRelease(self.pipeline_layout);
+        c.wgpuBindGroupLayoutRelease(self.layout);
+        c.wgpuShaderModuleRelease(self.shader);
+        self.* = undefined;
+    }
+
+    fn makePipeline(self: *Post, fs: [:0]const u8, format: c.WGPUTextureFormat) !c.WGPURenderPipeline {
+        const target: c.WGPUColorTargetState = .{ .format = format, .blend = null, .writeMask = c.WGPUColorWriteMask_All };
+        const fragment: c.WGPUFragmentState = .{ .module = self.shader, .entryPoint = gpu_mod.str(fs), .targetCount = 1, .targets = &target };
+        const desc: c.WGPURenderPipelineDescriptor = .{
+            .label = gpu_mod.str(fs),
+            .layout = self.pipeline_layout,
+            .vertex = .{ .module = self.shader, .entryPoint = gpu_mod.str("vs_fullscreen") },
+            .primitive = .{ .topology = c.WGPUPrimitiveTopology_TriangleList, .stripIndexFormat = c.WGPUIndexFormat_Undefined, .frontFace = c.WGPUFrontFace_CCW, .cullMode = c.WGPUCullMode_None },
+            .depthStencil = null,
+            .multisample = .{ .count = 1, .mask = 0xFFFF_FFFF, .alphaToCoverageEnabled = 0 },
+            .fragment = &fragment,
+        };
+        return c.wgpuDeviceCreateRenderPipeline(self.gpu.device, &desc) orelse error.Pipeline;
+    }
+
+    fn releaseTargets(self: *Post) void {
+        inline for (.{ "bg_ao", "bg_blur", "bg_composite", "bg_present" }) |f| {
+            if (@field(self, f) != null) c.wgpuBindGroupRelease(@field(self, f));
+            @field(self, f) = null;
+        }
+        inline for (.{ "color", "normal", "depth", "ao", "ao_blur", "final" }) |f| @field(self, f).release();
+        self.width = 0;
+        self.height = 0;
+    }
+
+    fn makeTarget(self: *Post, label: [:0]const u8, format: c.WGPUTextureFormat, extra_usage: c.WGPUTextureUsage) !Target {
+        const tex = c.wgpuDeviceCreateTexture(self.gpu.device, &.{
+            .label = gpu_mod.str(label),
+            .usage = c.WGPUTextureUsage_RenderAttachment | c.WGPUTextureUsage_TextureBinding | extra_usage,
+            .dimension = c.WGPUTextureDimension_2D,
+            .size = .{ .width = self.width, .height = self.height, .depthOrArrayLayers = 1 },
+            .format = format,
+            .mipLevelCount = 1,
+            .sampleCount = 1,
+        }) orelse return error.Texture;
+        return .{ .tex = tex, .view = c.wgpuTextureCreateView(tex, null) };
+    }
+
+    fn makeBindGroup(self: *Post, label: [:0]const u8, color: c.WGPUTextureView, normal: c.WGPUTextureView, depth: c.WGPUTextureView, ao: c.WGPUTextureView) !c.WGPUBindGroup {
+        const entries = [_]c.WGPUBindGroupEntry{
+            .{ .binding = 0, .buffer = self.uniform_buf, .offset = 0, .size = @sizeOf(Uniforms) },
+            .{ .binding = 1, .sampler = self.sampler },
+            .{ .binding = 2, .textureView = color },
+            .{ .binding = 3, .textureView = normal },
+            .{ .binding = 4, .textureView = depth },
+            .{ .binding = 5, .textureView = ao },
+        };
+        return c.wgpuDeviceCreateBindGroup(self.gpu.device, &.{ .label = gpu_mod.str(label), .layout = self.layout, .entryCount = entries.len, .entries = &entries }) orelse error.Layout;
+    }
+
+    /// (Re)create the offscreen targets for a view of `w`×`h` pixels.
+    pub fn ensure(self: *Post, w: u32, h: u32) !void {
+        if (w == 0 or h == 0) return;
+        if (self.width == w and self.height == h) return;
+        self.releaseTargets();
+        self.width = w;
+        self.height = h;
+        self.color = try self.makeTarget("gbuffer color", color_format, 0);
+        self.normal = try self.makeTarget("gbuffer normal", normal_format, 0);
+        self.depth = try self.makeTarget("gbuffer depth", depth_format, 0);
+        self.ao = try self.makeTarget("ao", ao_format, 0);
+        self.ao_blur = try self.makeTarget("ao blur", ao_format, 0);
+        self.final = try self.makeTarget("final", color_format, c.WGPUTextureUsage_CopySrc);
+        self.bg_ao = try self.makeBindGroup("post ao", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view);
+        self.bg_blur = try self.makeBindGroup("post blur", self.color.view, self.normal.view, self.depth.view, self.ao.view);
+        self.bg_composite = try self.makeBindGroup("post composite", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view);
+        self.bg_present = try self.makeBindGroup("post present", self.final.view, self.normal.view, self.depth.view, self.ao_blur.view);
+    }
+
+    /// Open the geometry pass: color (cleared to bg, alpha 0), normal and depth cleared.
+    pub fn beginGeometryPass(self: *Post, encoder: c.WGPUCommandEncoder, bg: [4]f32) c.WGPURenderPassEncoder {
+        const attachments = [_]c.WGPURenderPassColorAttachment{
+            .{ .view = self.color.view, .depthSlice = c.WGPU_DEPTH_SLICE_UNDEFINED, .loadOp = c.WGPULoadOp_Clear, .storeOp = c.WGPUStoreOp_Store, .clearValue = .{ .r = bg[0], .g = bg[1], .b = bg[2], .a = 0 } },
+            .{ .view = self.normal.view, .depthSlice = c.WGPU_DEPTH_SLICE_UNDEFINED, .loadOp = c.WGPULoadOp_Clear, .storeOp = c.WGPUStoreOp_Store, .clearValue = .{ .r = 0.5, .g = 0.5, .b = 1, .a = 1 } },
+        };
+        const depth: c.WGPURenderPassDepthStencilAttachment = .{
+            .view = self.depth.view,
+            .depthLoadOp = c.WGPULoadOp_Clear,
+            .depthStoreOp = c.WGPUStoreOp_Store,
+            .depthClearValue = 1.0,
+            .stencilLoadOp = c.WGPULoadOp_Undefined,
+            .stencilStoreOp = c.WGPUStoreOp_Undefined,
+        };
+        const desc: c.WGPURenderPassDescriptor = .{ .label = gpu_mod.str("geometry"), .colorAttachmentCount = attachments.len, .colorAttachments = &attachments, .depthStencilAttachment = &depth };
+        return c.wgpuCommandEncoderBeginRenderPass(encoder, &desc);
+    }
+
+    /// A pass that draws on top of the final image with the scene depth (labels).
+    pub fn beginOverlayPass(self: *Post, encoder: c.WGPUCommandEncoder) c.WGPURenderPassEncoder {
+        const attachment: c.WGPURenderPassColorAttachment = .{ .view = self.final.view, .depthSlice = c.WGPU_DEPTH_SLICE_UNDEFINED, .loadOp = c.WGPULoadOp_Load, .storeOp = c.WGPUStoreOp_Store };
+        const depth: c.WGPURenderPassDepthStencilAttachment = .{
+            .view = self.depth.view,
+            .depthLoadOp = c.WGPULoadOp_Load,
+            .depthStoreOp = c.WGPUStoreOp_Store,
+            .stencilLoadOp = c.WGPULoadOp_Undefined,
+            .stencilStoreOp = c.WGPUStoreOp_Undefined,
+        };
+        const desc: c.WGPURenderPassDescriptor = .{ .label = gpu_mod.str("overlay"), .colorAttachmentCount = 1, .colorAttachments = &attachment, .depthStencilAttachment = &depth };
+        return c.wgpuCommandEncoderBeginRenderPass(encoder, &desc);
+    }
+
+    fn writeUniforms(self: *Post, p: Params) void {
+        const u: Uniforms = .{
+            .proj = p.proj,
+            .inv_proj = math.inverse(p.proj),
+            .size = .{ @floatFromInt(self.width), @floatFromInt(self.height), 1.0 / @as(f32, @floatFromInt(self.width)), 1.0 / @as(f32, @floatFromInt(self.height)) },
+            .params = .{ p.ao_radius, p.ao_strength, p.outline_width, p.depth_cue },
+            .bg = p.bg,
+            .flags = .{ if (p.ao) 1 else 0, if (p.outline) 1 else 0, if (p.fxaa) 1 else 0, if (p.ortho) 1 else 0 },
+            .cam = .{ p.near, p.far, @floatFromInt(@max(p.ao_samples, 1)), p.outline_depth_threshold },
+        };
+        c.wgpuQueueWriteBuffer(self.gpu.queue, self.uniform_buf, 0, &u, @sizeOf(Uniforms));
+    }
+
+    fn fullscreen(encoder: c.WGPUCommandEncoder, label: [:0]const u8, target: c.WGPUTextureView, pipeline: c.WGPURenderPipeline, group: c.WGPUBindGroup, clear: ?[4]f64, viewport: ?Rect) void {
+        const attachment: c.WGPURenderPassColorAttachment = .{
+            .view = target,
+            .depthSlice = c.WGPU_DEPTH_SLICE_UNDEFINED,
+            .loadOp = if (clear != null) c.WGPULoadOp_Clear else c.WGPULoadOp_Load,
+            .storeOp = c.WGPUStoreOp_Store,
+            .clearValue = if (clear) |cl| .{ .r = cl[0], .g = cl[1], .b = cl[2], .a = cl[3] } else .{},
+        };
+        const desc: c.WGPURenderPassDescriptor = .{ .label = gpu_mod.str(label), .colorAttachmentCount = 1, .colorAttachments = &attachment };
+        const pass = c.wgpuCommandEncoderBeginRenderPass(encoder, &desc);
+        if (viewport) |r| {
+            c.wgpuRenderPassEncoderSetViewport(pass, @floatFromInt(r.x), @floatFromInt(r.y), @floatFromInt(r.w), @floatFromInt(r.h), 0, 1);
+            c.wgpuRenderPassEncoderSetScissorRect(pass, r.x, r.y, r.w, r.h);
+        }
+        c.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+        c.wgpuRenderPassEncoderSetBindGroup(pass, 0, group, 0, null);
+        c.wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
+        c.wgpuRenderPassEncoderEnd(pass);
+        c.wgpuRenderPassEncoderRelease(pass);
+    }
+
+    /// AO → blur → composite into `final`.
+    pub fn process(self: *Post, encoder: c.WGPUCommandEncoder, p: Params) void {
+        if (self.width == 0) return;
+        self.writeUniforms(p);
+        if (p.ao) {
+            fullscreen(encoder, "ao", self.ao.view, self.pipe_ao, self.bg_ao, null, null);
+            fullscreen(encoder, "ao blur", self.ao_blur.view, self.pipe_blur, self.bg_blur, null, null);
+        }
+        fullscreen(encoder, "composite", self.final.view, self.pipe_composite, self.bg_composite, null, null);
+    }
+
+    /// FXAA/copy `final` into `target` at `rect`. `clear` clears the whole target first.
+    pub fn present(self: *Post, encoder: c.WGPUCommandEncoder, target: c.WGPUTextureView, swapchain_format: bool, rect: Rect, clear: ?[4]f64) void {
+        if (self.width == 0) return;
+        fullscreen(encoder, "present", target, if (swapchain_format) self.pipe_present_swap else self.pipe_present_rgba, self.bg_present, clear, rect);
+    }
+};

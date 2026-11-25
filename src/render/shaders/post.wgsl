@@ -1,0 +1,242 @@
+// zigmol post-processing: screen-space ambient occlusion, outline, depth cue, FXAA.
+// Every pass draws one fullscreen triangle over the offscreen G-buffer
+// (color, view-space normal, depth) produced by mol.wgsl.
+
+struct PostUniforms {
+    proj: mat4x4<f32>,
+    inv_proj: mat4x4<f32>,
+    size: vec4<f32>,    // w, h, 1/w, 1/h
+    params: vec4<f32>,  // x = AO radius (Å), y = AO strength, z = outline width (px), w = depth cue strength
+    bg: vec4<f32>,      // background color; a = 0 for a transparent image
+    flags: vec4<f32>,   // x = AO on, y = outline on, z = FXAA on, w = orthographic
+    cam: vec4<f32>,     // x = near, y = far, z = AO sample count, w = outline depth threshold (Å)
+};
+
+@group(0) @binding(0) var<uniform> u: PostUniforms;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var tex_color: texture_2d<f32>;
+@group(0) @binding(3) var tex_normal: texture_2d<f32>;
+@group(0) @binding(4) var tex_depth: texture_depth_2d;
+@group(0) @binding(5) var tex_ao: texture_2d<f32>;
+
+struct Vary {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_fullscreen(@builtin(vertex_index) vi: u32) -> Vary {
+    var o: Vary;
+    let x = f32(i32(vi & 1u) * 4 - 1);
+    let y = f32(i32(vi >> 1u) * 4 - 1);
+    o.pos = vec4<f32>(x, y, 0.0, 1.0);
+    o.uv = vec2<f32>((x + 1.0) * 0.5, 1.0 - (y + 1.0) * 0.5);
+    return o;
+}
+
+fn pixel_of(uv: vec2<f32>) -> vec2<i32> {
+    return vec2<i32>(clamp(uv * u.size.xy, vec2<f32>(0.0), u.size.xy - 1.0));
+}
+
+fn load_depth(p: vec2<i32>) -> f32 {
+    let q = clamp(p, vec2<i32>(0), vec2<i32>(u.size.xy) - 1);
+    return textureLoad(tex_depth, q, 0);
+}
+
+fn load_normal(p: vec2<i32>) -> vec3<f32> {
+    let q = clamp(p, vec2<i32>(0), vec2<i32>(u.size.xy) - 1);
+    return normalize(textureLoad(tex_normal, q, 0).xyz * 2.0 - 1.0);
+}
+
+// View-space position of pixel `p` with depth `d` (0..1, reverse of u.proj).
+fn view_pos(p: vec2<i32>, d: f32) -> vec3<f32> {
+    let uv = (vec2<f32>(p) + 0.5) * u.size.zw;
+    let ndc = vec3<f32>(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0, d);
+    let h = u.inv_proj * vec4<f32>(ndc, 1.0);
+    return h.xyz / h.w;
+}
+
+fn hash12(p: vec2<f32>) -> f32 {
+    var p3 = fract(vec3<f32>(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+// ---------------------------------------------------------------- SSAO
+
+const KERNEL = array<vec3<f32>, 16>(
+    vec3<f32>( 0.5381, 0.1856, 0.4319), vec3<f32>( 0.1379, 0.2486, 0.4430),
+    vec3<f32>( 0.3371, 0.5679, 0.0057), vec3<f32>(-0.6999,-0.0451, 0.0019),
+    vec3<f32>( 0.0689,-0.1598, 0.8547), vec3<f32>( 0.0560, 0.0069, 0.1843),
+    vec3<f32>(-0.0146, 0.1402, 0.0762), vec3<f32>( 0.0100,-0.1924, 0.0344),
+    vec3<f32>(-0.3577,-0.5301, 0.4358), vec3<f32>(-0.3169, 0.1063, 0.0158),
+    vec3<f32>( 0.0103,-0.5869, 0.0046), vec3<f32>(-0.0897,-0.4940, 0.3287),
+    vec3<f32>( 0.7119,-0.0154, 0.0918), vec3<f32>(-0.0533, 0.0596, 0.5411),
+    vec3<f32>( 0.0352,-0.0631, 0.5460), vec3<f32>(-0.4776, 0.2847, 0.0271),
+);
+
+@fragment
+fn fs_ao(in: Vary) -> @location(0) vec4<f32> {
+    let p = pixel_of(in.uv);
+    let d = load_depth(p);
+    if (d >= 1.0) {
+        return vec4<f32>(1.0);
+    }
+    let pos = view_pos(p, d);
+    let n = load_normal(p);
+    let radius = u.params.x;
+    // per-pixel random rotation (4x4 pattern, blurred away by fs_blur)
+    let a = hash12(vec2<f32>(f32(p.x & 3), f32(p.y & 3)) + vec2<f32>(0.37, 0.91)) * 6.2831853;
+    let rvec = vec3<f32>(cos(a), sin(a), 0.0);
+    let t = normalize(rvec - n * dot(rvec, n));
+    let b = cross(n, t);
+    let count = u32(u.cam.z);
+    var occlusion = 0.0;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let k = KERNEL[i % 16u];
+        // more samples near the origin
+        let scale = mix(0.1, 1.0, f32(i + 1u) / f32(count));
+        let s = (t * k.x + b * k.y + n * k.z) * radius * scale;
+        let sp = pos + s;
+        let clip = u.proj * vec4<f32>(sp, 1.0);
+        let ndc = clip.xyz / clip.w;
+        let suv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) { continue; }
+        let sp_pix = pixel_of(suv);
+        let sd = load_depth(sp_pix);
+        if (sd >= 1.0) { continue; }
+        let scene_z = view_pos(sp_pix, sd).z;
+        let range = smoothstep(0.0, 1.0, radius / max(abs(pos.z - scene_z), 1e-3));
+        if (scene_z >= sp.z + 0.05) {
+            occlusion += range;
+        }
+    }
+    let ao = 1.0 - occlusion / f32(count);
+    return vec4<f32>(ao, ao, ao, 1.0);
+}
+
+// 4x4 box blur of the AO term (removes the rotation pattern).
+@fragment
+fn fs_blur(in: Vary) -> @location(0) vec4<f32> {
+    let p = pixel_of(in.uv);
+    let d = load_depth(p);
+    if (d >= 1.0) {
+        return vec4<f32>(1.0);
+    }
+    let z = view_pos(p, d).z;
+    var sum = 0.0;
+    var wsum = 0.0;
+    for (var y = -2; y <= 1; y = y + 1) {
+        for (var x = -2; x <= 1; x = x + 1) {
+            let q = clamp(p + vec2<i32>(x, y), vec2<i32>(0), vec2<i32>(u.size.xy) - 1);
+            let qd = load_depth(q);
+            if (qd >= 1.0) { continue; }
+            // depth-aware: do not blur across silhouettes
+            let qz = view_pos(q, qd).z;
+            let w = select(0.0, 1.0, abs(qz - z) < u.params.x);
+            sum += textureLoad(tex_ao, q, 0).r * w;
+            wsum += w;
+        }
+    }
+    let ao = select(sum / wsum, 1.0, wsum == 0.0);
+    return vec4<f32>(ao, ao, ao, 1.0);
+}
+
+// ---------------------------------------------------------------- composite
+
+fn linear_z(p: vec2<i32>) -> f32 {
+    let d = load_depth(p);
+    if (d >= 1.0) { return -1e9; }
+    return view_pos(p, d).z;
+}
+
+@fragment
+fn fs_composite(in: Vary) -> @location(0) vec4<f32> {
+    let p = pixel_of(in.uv);
+    let d = load_depth(p);
+    if (d >= 1.0) {
+        return u.bg;
+    }
+    var col = textureLoad(tex_color, p, 0).rgb;
+    let z = view_pos(p, d).z;
+
+    if (u.flags.x > 0.5) {
+        let ao = textureLoad(tex_ao, p, 0).r;
+        col = col * mix(1.0, ao, u.params.y);
+    }
+
+    if (u.flags.y > 0.5) {
+        // silhouette: depth jump to any neighbour; crease: normal change
+        let w = i32(max(u.params.z, 1.0));
+        let n = load_normal(p);
+        var edge = 0.0;
+        let thresh = u.cam.w;
+        let offs = array<vec2<i32>, 4>(vec2<i32>(w, 0), vec2<i32>(-w, 0), vec2<i32>(0, w), vec2<i32>(0, -w));
+        for (var i = 0; i < 4; i = i + 1) {
+            let q = p + offs[i];
+            let qz = linear_z(q);
+            // only the nearer surface draws the line (keeps lines one-sided)
+            if (qz < z - thresh) {
+                edge = 1.0;
+            } else if (qz > -1e8) {
+                let qn = load_normal(q);
+                if (dot(n, qn) < 0.35 && qz > z - thresh && qz <= z) {
+                    edge = max(edge, 0.6);
+                }
+            }
+        }
+        let line = vec3<f32>(0.04, 0.045, 0.05);
+        col = mix(col, line, edge * 0.9);
+    }
+
+    if (u.params.w > 0.0) {
+        let near = u.cam.x;
+        let far = u.cam.y;
+        let t = clamp((-z - near) / max(far - near, 1e-3), 0.0, 1.0);
+        col = mix(col, u.bg.rgb, t * t * u.params.w);
+    }
+    return vec4<f32>(col, 1.0);
+}
+
+// ---------------------------------------------------------------- FXAA (present)
+
+fn luma(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.299, 0.587, 0.114));
+}
+
+@fragment
+fn fs_present(in: Vary) -> @location(0) vec4<f32> {
+    let p = pixel_of(in.uv);
+    let center = textureLoad(tex_color, p, 0);
+    if (u.flags.z < 0.5) {
+        return center;
+    }
+    let FXAA_SPAN_MAX = 8.0;
+    let FXAA_REDUCE_MUL = 1.0 / 8.0;
+    let FXAA_REDUCE_MIN = 1.0 / 128.0;
+    let rgbNW = textureLoad(tex_color, clamp(p + vec2<i32>(-1, -1), vec2<i32>(0), vec2<i32>(u.size.xy) - 1), 0).rgb;
+    let rgbNE = textureLoad(tex_color, clamp(p + vec2<i32>(1, -1), vec2<i32>(0), vec2<i32>(u.size.xy) - 1), 0).rgb;
+    let rgbSW = textureLoad(tex_color, clamp(p + vec2<i32>(-1, 1), vec2<i32>(0), vec2<i32>(u.size.xy) - 1), 0).rgb;
+    let rgbSE = textureLoad(tex_color, clamp(p + vec2<i32>(1, 1), vec2<i32>(0), vec2<i32>(u.size.xy) - 1), 0).rgb;
+    let rgbM = center.rgb;
+    let lumaNW = luma(rgbNW);
+    let lumaNE = luma(rgbNE);
+    let lumaSW = luma(rgbSW);
+    let lumaSE = luma(rgbSE);
+    let lumaM = luma(rgbM);
+    let lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
+    let lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
+    var dir = vec2<f32>(-((lumaNW + lumaNE) - (lumaSW + lumaSE)), ((lumaNW + lumaSW) - (lumaNE + lumaSE)));
+    let dirReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * (0.25 * FXAA_REDUCE_MUL), FXAA_REDUCE_MIN);
+    let rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+    dir = min(vec2<f32>(FXAA_SPAN_MAX), max(vec2<f32>(-FXAA_SPAN_MAX), dir * rcpDirMin)) * u.size.zw;
+    let uv = in.uv;
+    let rgbA = 0.5 * (textureSample(tex_color, samp, uv + dir * (1.0 / 3.0 - 0.5)).rgb + textureSample(tex_color, samp, uv + dir * (2.0 / 3.0 - 0.5)).rgb);
+    let rgbB = rgbA * 0.5 + 0.25 * (textureSample(tex_color, samp, uv + dir * -0.5).rgb + textureSample(tex_color, samp, uv + dir * 0.5).rgb);
+    let lumaB = luma(rgbB);
+    var rgb = rgbB;
+    if (lumaB < lumaMin || lumaB > lumaMax) {
+        rgb = rgbA;
+    }
+    return vec4<f32>(rgb, center.a);
+}

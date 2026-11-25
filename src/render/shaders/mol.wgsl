@@ -52,8 +52,13 @@ fn depth_of(hit_v: vec3<f32>) -> f32 {
 
 struct FragOut {
     @location(0) color: vec4<f32>,
+    @location(1) normal: vec4<f32>,  // view-space normal * 0.5 + 0.5 (G-buffer for post.wgsl)
     @builtin(frag_depth) depth: f32,
 };
+
+fn encode_normal(n: vec3<f32>) -> vec4<f32> {
+    return vec4<f32>(n * 0.5 + 0.5, 1.0);
+}
 
 struct PickOut {
     @location(0) id: u32,
@@ -117,6 +122,7 @@ fn fs_sphere(in: SphereVary) -> FragOut {
     let n = (h.xyz - in.center) / in.radius;
     var o: FragOut;
     o.color = vec4<f32>(shade(in.color.rgb, n), 1.0);
+    o.normal = encode_normal(n);
     o.depth = depth_of(h.xyz);
     return o;
 }
@@ -230,6 +236,7 @@ fn fs_cylinder(in: CylVary) -> FragOut {
     let col = select(in.color_b, in.color_a, h.w < 0.5);
     var o: FragOut;
     o.color = vec4<f32>(shade(col.rgb, n), 1.0);
+    o.normal = encode_normal(n);
     o.depth = depth_of(h.xyz);
     return o;
 }
@@ -295,9 +302,17 @@ fn vs_line(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     return o;
 }
 
+struct LineOut {
+    @location(0) color: vec4<f32>,
+    @location(1) normal: vec4<f32>,
+};
+
 @fragment
-fn fs_line(in: LineVary) -> @location(0) vec4<f32> {
-    return vec4<f32>(in.color.rgb * 0.95, 1.0);
+fn fs_line(in: LineVary) -> LineOut {
+    var o: LineOut;
+    o.color = vec4<f32>(in.color.rgb * 0.95, 1.0);
+    o.normal = encode_normal(vec3<f32>(0.0, 0.0, 1.0));
+    return o;
 }
 
 @fragment
