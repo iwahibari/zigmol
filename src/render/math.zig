@@ -26,6 +26,10 @@ pub fn normalize(a: Vec3) Vec3 {
     return if (l > 0) a / @as(Vec3, @splat(l)) else a;
 }
 
+pub fn lerp3(a: Vec3, b: Vec3, t: f32) Vec3 {
+    return a + scale(b - a, t);
+}
+
 pub fn scale(a: Vec3, s: f32) Vec3 {
     return a * @as(Vec3, @splat(s));
 }

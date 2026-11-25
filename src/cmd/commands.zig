@@ -208,7 +208,6 @@ fn parseRepr(name: []const u8) ?Repr {
 }
 
 fn reprNote(name: []const u8) []const u8 {
-    if (std.mem.eql(u8, name, "cartoon")) return " (cartoon rendering arrives in M3; shown as sticks until then)";
     if (std.mem.eql(u8, name, "surface")) return " (surface rendering arrives in M6)";
     return "";
 }
@@ -366,8 +365,7 @@ fn cmdShow(ctx: *Context, args: *Args) RunError!Result {
         name = tok.text;
     }
     try ctx.rejectExtra(args);
-    var repr = parseRepr(name).?;
-    if (repr.cartoon) repr.sticks = true; // until M3 draws cartoons
+    const repr = parseRepr(name).?;
     const n = try applyRepr(ctx, set, repr, true);
     return ctx.ok(n, "{d} atoms shown as {s}{s}", .{ n, name, reprNote(name) });
 }

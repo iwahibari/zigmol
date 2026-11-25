@@ -193,4 +193,5 @@ test {
     _ = @import("platform/settings.zig");
     _ = @import("cmd/engine.zig");
     _ = @import("io/png.zig");
+    _ = @import("render/cartoon.zig");
 }

@@ -12,6 +12,7 @@ const structure = @import("../core/structure.zig");
 const Structure = structure.Structure;
 const elements = @import("../core/elements.zig");
 const log = @import("../log.zig");
+const cartoon = @import("cartoon.zig");
 
 const shader_src = @embedFile("shaders/mol.wgsl");
 
@@ -46,13 +47,16 @@ pub const Model = struct {
     bond_atoms: c.WGPUBuffer = null,
     line_atoms: c.WGPUBuffer = null,
     info: c.WGPUBuffer = null,
+    mesh_vb: c.WGPUBuffer = null,
+    mesh_ib: c.WGPUBuffer = null,
     bind_group: c.WGPUBindGroup = null,
     sphere_count: u32 = 0,
     bond_count: u32 = 0,
     line_count: u32 = 0,
+    mesh_index_count: u32 = 0,
 
     fn release(m: *Model) void {
-        inline for (.{ "positions", "colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms", "info" }) |f| {
+        inline for (.{ "positions", "colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms", "info", "mesh_vb", "mesh_ib" }) |f| {
             if (@field(m, f) != null) c.wgpuBufferRelease(@field(m, f));
         }
         if (m.bind_group != null) c.wgpuBindGroupRelease(m.bind_group);
@@ -75,6 +79,8 @@ pub const MolRenderer = struct {
     pick_sphere: c.WGPURenderPipeline,
     pick_cyl: c.WGPURenderPipeline,
     pick_line: c.WGPURenderPipeline,
+    pipe_mesh: c.WGPURenderPipeline,
+    pick_mesh: c.WGPURenderPipeline,
     pick_tex: c.WGPUTexture = null,
     pick_view: c.WGPUTextureView = null,
     pick_w: u32 = 0,
@@ -133,13 +139,17 @@ pub const MolRenderer = struct {
             .pick_sphere = null,
             .pick_cyl = null,
             .pick_line = null,
+            .pipe_mesh = null,
+            .pick_mesh = null,
         };
-        self.pipe_sphere = try self.makePipeline("vs_sphere", "fs_sphere", c.WGPUPrimitiveTopology_TriangleStrip, false);
-        self.pipe_cyl = try self.makePipeline("vs_cylinder", "fs_cylinder", c.WGPUPrimitiveTopology_TriangleList, false);
-        self.pipe_line = try self.makePipeline("vs_line", "fs_line", c.WGPUPrimitiveTopology_TriangleList, false);
-        self.pick_sphere = try self.makePipeline("vs_sphere", "fs_sphere_pick", c.WGPUPrimitiveTopology_TriangleStrip, true);
-        self.pick_cyl = try self.makePipeline("vs_cylinder", "fs_cylinder_pick", c.WGPUPrimitiveTopology_TriangleList, true);
-        self.pick_line = try self.makePipeline("vs_line", "fs_line_pick", c.WGPUPrimitiveTopology_TriangleList, true);
+        self.pipe_sphere = try self.makePipeline("vs_sphere", "fs_sphere", c.WGPUPrimitiveTopology_TriangleStrip, false, false);
+        self.pipe_cyl = try self.makePipeline("vs_cylinder", "fs_cylinder", c.WGPUPrimitiveTopology_TriangleList, false, false);
+        self.pipe_line = try self.makePipeline("vs_line", "fs_line", c.WGPUPrimitiveTopology_TriangleList, false, false);
+        self.pick_sphere = try self.makePipeline("vs_sphere", "fs_sphere_pick", c.WGPUPrimitiveTopology_TriangleStrip, true, false);
+        self.pick_cyl = try self.makePipeline("vs_cylinder", "fs_cylinder_pick", c.WGPUPrimitiveTopology_TriangleList, true, false);
+        self.pick_line = try self.makePipeline("vs_line", "fs_line_pick", c.WGPUPrimitiveTopology_TriangleList, true, false);
+        self.pipe_mesh = try self.makePipeline("vs_mesh", "fs_mesh", c.WGPUPrimitiveTopology_TriangleList, false, true);
+        self.pick_mesh = try self.makePipeline("vs_mesh", "fs_mesh_pick", c.WGPUPrimitiveTopology_TriangleList, true, true);
         return self;
     }
 
@@ -147,7 +157,7 @@ pub const MolRenderer = struct {
         for (self.models.items) |*m| m.release();
         self.models.deinit(self.gpa);
         self.releasePickTargets();
-        inline for (.{ "pipe_sphere", "pipe_cyl", "pipe_line", "pick_sphere", "pick_cyl", "pick_line" }) |f| c.wgpuRenderPipelineRelease(@field(self, f));
+        inline for (.{ "pipe_sphere", "pipe_cyl", "pipe_line", "pick_sphere", "pick_cyl", "pick_line", "pipe_mesh", "pick_mesh" }) |f| c.wgpuRenderPipelineRelease(@field(self, f));
         c.wgpuBindGroupRelease(self.uniform_group);
         c.wgpuBufferRelease(self.uniform_buf);
         c.wgpuPipelineLayoutRelease(self.pipeline_layout);
@@ -157,7 +167,13 @@ pub const MolRenderer = struct {
         self.* = undefined;
     }
 
-    fn makePipeline(self: *MolRenderer, vs: [:0]const u8, fs: [:0]const u8, topology: c.WGPUPrimitiveTopology, for_pick: bool) !c.WGPURenderPipeline {
+    fn makePipeline(self: *MolRenderer, vs: [:0]const u8, fs: [:0]const u8, topology: c.WGPUPrimitiveTopology, for_pick: bool, mesh: bool) !c.WGPURenderPipeline {
+        const attrs = [_]c.WGPUVertexAttribute{
+            .{ .format = c.WGPUVertexFormat_Float32x3, .offset = 0, .shaderLocation = 0 },
+            .{ .format = c.WGPUVertexFormat_Float32x3, .offset = 12, .shaderLocation = 1 },
+            .{ .format = c.WGPUVertexFormat_Uint32, .offset = 24, .shaderLocation = 2 },
+        };
+        const vb_layout: c.WGPUVertexBufferLayout = .{ .arrayStride = @sizeOf(cartoon.Vertex), .stepMode = c.WGPUVertexStepMode_Vertex, .attributeCount = attrs.len, .attributes = &attrs };
         const blend: c.WGPUBlendState = .{
             .color = .{ .operation = c.WGPUBlendOperation_Add, .srcFactor = c.WGPUBlendFactor_One, .dstFactor = c.WGPUBlendFactor_Zero },
             .alpha = .{ .operation = c.WGPUBlendOperation_Add, .srcFactor = c.WGPUBlendFactor_One, .dstFactor = c.WGPUBlendFactor_Zero },
@@ -186,7 +202,7 @@ pub const MolRenderer = struct {
         const desc: c.WGPURenderPipelineDescriptor = .{
             .label = gpu_mod.str(vs),
             .layout = self.pipeline_layout,
-            .vertex = .{ .module = self.shader, .entryPoint = gpu_mod.str(vs) },
+            .vertex = .{ .module = self.shader, .entryPoint = gpu_mod.str(vs), .bufferCount = if (mesh) 1 else 0, .buffers = if (mesh) &vb_layout else null },
             .primitive = .{ .topology = topology, .stripIndexFormat = c.WGPUIndexFormat_Undefined, .frontFace = c.WGPUFrontFace_CCW, .cullMode = c.WGPUCullMode_None },
             .depthStencil = &depth,
             .multisample = .{ .count = 1, .mask = 0xFFFF_FFFF, .alphaToCoverageEnabled = 0 },
@@ -266,6 +282,25 @@ pub const MolRenderer = struct {
         m.sphere_atoms = try self.makeStorage("sphere_atoms", std.mem.sliceAsBytes(sphere_atoms.items));
         m.bond_atoms = try self.makeStorage("bond_atoms", std.mem.sliceAsBytes(bond_atoms.items));
         m.line_atoms = try self.makeStorage("line_atoms", std.mem.sliceAsBytes(line_atoms.items));
+        // cartoon mesh (CPU spline extrusion) when any atom asks for it
+        var any_cartoon = false;
+        for (s.atom_repr) |r| if (r.cartoon) {
+            any_cartoon = true;
+            break;
+        };
+        if (any_cartoon) {
+            var mesh = try cartoon.build(self.gpa, s, cartoon.Options.forResidueCount(s.residues.len));
+            defer mesh.deinit(self.gpa);
+            if (mesh.indices.items.len > 0) {
+                const vbytes = std.mem.sliceAsBytes(mesh.vertices.items);
+                m.mesh_vb = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("cartoon vb"), .usage = c.WGPUBufferUsage_Vertex | c.WGPUBufferUsage_CopyDst, .size = vbytes.len }) orelse return error.Buffer;
+                c.wgpuQueueWriteBuffer(self.gpu.queue, m.mesh_vb, 0, vbytes.ptr, vbytes.len);
+                const ibytes = std.mem.sliceAsBytes(mesh.indices.items);
+                m.mesh_ib = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("cartoon ib"), .usage = c.WGPUBufferUsage_Index | c.WGPUBufferUsage_CopyDst, .size = ibytes.len }) orelse return error.Buffer;
+                c.wgpuQueueWriteBuffer(self.gpu.queue, m.mesh_ib, 0, ibytes.ptr, ibytes.len);
+                m.mesh_index_count = @intCast(mesh.indices.items.len);
+            }
+        }
         const info = [4]u32{ id_base, 0, 0, 0 };
         m.info = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("model_info"), .usage = c.WGPUBufferUsage_Uniform | c.WGPUBufferUsage_CopyDst, .size = 16 }) orelse return error.Buffer;
         c.wgpuQueueWriteBuffer(self.gpu.queue, m.info, 0, &info, 16);
@@ -340,6 +375,12 @@ pub const MolRenderer = struct {
             if (m.line_count > 0) {
                 c.wgpuRenderPassEncoderSetPipeline(pass, if (for_pick) self.pick_line else self.pipe_line);
                 c.wgpuRenderPassEncoderDraw(pass, 6, m.line_count * 2, 0, 0);
+            }
+            if (m.mesh_index_count > 0) {
+                c.wgpuRenderPassEncoderSetPipeline(pass, if (for_pick) self.pick_mesh else self.pipe_mesh);
+                c.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, m.mesh_vb, 0, c.wgpuBufferGetSize(m.mesh_vb));
+                c.wgpuRenderPassEncoderSetIndexBuffer(pass, m.mesh_ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(m.mesh_ib));
+                c.wgpuRenderPassEncoderDrawIndexed(pass, m.mesh_index_count, 1, 0, 0, 0);
             }
         }
     }

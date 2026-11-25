@@ -5,6 +5,7 @@ const Structure = structure.Structure;
 const pdb = @import("pdb.zig");
 const mmcif = @import("mmcif.zig");
 const bonds = @import("../core/bonds.zig");
+const ss = @import("../core/ss.zig");
 const fetch = @import("fetch.zig");
 const log = @import("../log.zig");
 
@@ -52,6 +53,8 @@ pub fn parseText(gpa: std.mem.Allocator, io: std.Io, name: []const u8, format: F
     }
     const t1 = nowMs(io);
     try bonds.infer(gpa, s);
+    // secondary structure from the file wins; otherwise a DSSP-like assignment
+    ss.assign(gpa, s) catch |e| log.warn("secondary structure assignment failed: {s}", .{@errorName(e)});
     const t2 = nowMs(io);
     timing.parse_ms = t1 - t0;
     timing.bonds_ms = t2 - t1;

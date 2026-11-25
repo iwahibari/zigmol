@@ -319,3 +319,48 @@ fn fs_line(in: LineVary) -> LineOut {
 fn fs_line_pick(in: LineVary) -> @location(0) u32 {
     return in.atom_id;
 }
+
+// ---------------------------------------------------------------- cartoon mesh
+
+struct MeshIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) atom: u32,
+};
+
+struct MeshVary {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) n: vec3<f32>,
+    @location(1) vpos: vec3<f32>,
+    @location(2) @interpolate(flat) color: vec4<f32>,
+    @location(3) @interpolate(flat) atom_id: u32,
+};
+
+@vertex
+fn vs_mesh(in: MeshIn) -> MeshVary {
+    let v = u.view * vec4<f32>(in.pos, 1.0);
+    var o: MeshVary;
+    o.pos = u.proj * v;
+    o.vpos = v.xyz;
+    o.n = (u.view * vec4<f32>(in.normal, 0.0)).xyz;
+    o.color = unpack4x8unorm(colors[in.atom]);
+    o.atom_id = in.atom + 1u + model_info.x;
+    return o;
+}
+
+@fragment
+fn fs_mesh(in: MeshVary) -> LineOut {
+    var n = normalize(in.n);
+    // ribbons are two-sided: light the face that looks at the camera
+    let to_eye = select(normalize(-in.vpos), vec3<f32>(0.0, 0.0, 1.0), is_ortho());
+    if (dot(n, to_eye) < 0.0) { n = -n; }
+    var o: LineOut;
+    o.color = vec4<f32>(shade(in.color.rgb, n), 1.0);
+    o.normal = encode_normal(n);
+    return o;
+}
+
+@fragment
+fn fs_mesh_pick(in: MeshVary) -> @location(0) u32 {
+    return in.atom_id;
+}
