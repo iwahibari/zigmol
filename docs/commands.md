@@ -221,8 +221,8 @@ Change a view setting for this session (not saved; use `setting` to persist)
 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
-| `key` | choice: `bg` / `projection` / `outline` / `ao` / `depthcue` / `shadows` / `quality` / `lighting` | see the `set` key table |
-| `value` | text | color, on/off, perspective/orthographic, low/medium/high, full/soft/flat |
+| `key` | choice: `bg` / `projection` / `outline` / `ao` / `depthcue` / `shadows` / `quality` / `lighting` / `cartoon` | see the `set` key table |
+| `value` | text | color, on/off, perspective/orthographic, low/medium/high, full/soft/flat; cartoon: xsection|width|thickness|pipe <value> |
 
 例:
 
@@ -230,6 +230,8 @@ Change a view setting for this session (not saved; use `setting` to persist)
 set bg white
 set projection orthographic
 set outline on
+set cartoon xsection oval
+set cartoon width 1.3
 ```
 
 ### setting
@@ -397,6 +399,7 @@ Exit zigmol
 | `shadows` | `on|off` | shadows (stored; not rendered yet) |
 | `quality` | `low|medium|high` | rendering quality: low = no AO/FXAA, medium = 8 AO samples, high = 16 |
 | `lighting` | `full|soft|flat` | lighting model (flat suits publication figures) |
+| `cartoon` | `xsection barbell|oval|rectangle, width F, thickness F, pipe F` | cartoon cross-section style and scale factors (1 = default) |
 
 ## `setting` のキー（setting.json に保存）
 

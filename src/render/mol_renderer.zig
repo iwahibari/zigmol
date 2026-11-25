@@ -88,6 +88,8 @@ pub const MolRenderer = struct {
     pick_h: u32 = 0,
     pick_buf: c.WGPUBuffer = null,
     style: Style = .{},
+    /// Cartoon generation options (set by the app from the view settings before uploads).
+    cartoon_opts: cartoon.Options = .{},
     models: std.ArrayList(Model) = .empty,
 
     pub fn init(gpa: std.mem.Allocator, gpu: *Gpu) !MolRenderer {
@@ -290,7 +292,14 @@ pub const MolRenderer = struct {
             break;
         };
         if (any_cartoon) {
-            var mesh = try cartoon.build(self.gpa, s, cartoon.Options.forResidueCount(s.residues.len));
+            var copts = cartoon.Options.forResidueCount(s.residues.len);
+            copts.xsection = self.cartoon_opts.xsection;
+            copts.helix_width = self.cartoon_opts.helix_width;
+            copts.strand_width = self.cartoon_opts.strand_width;
+            copts.arrow_width = self.cartoon_opts.arrow_width;
+            copts.thickness = self.cartoon_opts.thickness;
+            copts.pipe_radius = self.cartoon_opts.pipe_radius;
+            var mesh = try cartoon.build(self.gpa, s, copts);
             defer mesh.deinit(self.gpa);
             if (mesh.indices.items.len > 0) {
                 const vbytes = std.mem.sliceAsBytes(mesh.vertices.items);

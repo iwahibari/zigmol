@@ -36,6 +36,11 @@ pub const ViewSettings = struct {
     shadows: bool = false,
     quality: Quality = .high,
     lighting: Lighting = .full,
+    /// Cartoon cross-section style and scale (see `set cartoon`).
+    cartoon_xsection: @import("../render/cartoon.zig").Xsection = .barbell,
+    cartoon_width: f32 = 1.0,
+    cartoon_thickness: f32 = 1.0,
+    cartoon_pipe: f32 = 1.0,
     ao_radius: f32 = 5.0,
     ao_strength: f32 = 1.0,
     outline_width: f32 = 1.0,

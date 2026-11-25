@@ -353,6 +353,16 @@ pub const App = struct {
     /// Upload scene changes to the renderer.
     fn syncRenderer(self: *App) !void {
         const d = &self.scene.dirty;
+        const v = self.scene.view;
+        const base: @import("render/cartoon.zig").Options = .{};
+        self.renderer.cartoon_opts = .{
+            .xsection = v.cartoon_xsection,
+            .helix_width = base.helix_width * v.cartoon_width,
+            .strand_width = base.strand_width * v.cartoon_width,
+            .arrow_width = base.arrow_width * v.cartoon_width,
+            .thickness = base.thickness * v.cartoon_thickness,
+            .pipe_radius = base.pipe_radius * v.cartoon_pipe,
+        };
         if (d.models or d.geometry) {
             while (self.renderer.models.items.len > self.scene.models.items.len) self.renderer.removeModel(self.renderer.models.items.len - 1);
             const t0 = Window.time();

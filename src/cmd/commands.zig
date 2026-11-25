@@ -129,10 +129,10 @@ pub const all = [_]Command{
         .summary = "Change a view setting for this session (not saved; use `setting` to persist)",
         .usage = "set <key> <value>",
         .args = &.{
-            .{ .name = "key", .kind = .choice, .choices = &.{ "bg", "projection", "outline", "ao", "depthcue", "shadows", "quality", "lighting" }, .desc = "see the `set` key table" },
-            .{ .name = "value", .kind = .text, .desc = "color, on/off, perspective/orthographic, low/medium/high, full/soft/flat" },
+            .{ .name = "key", .kind = .choice, .choices = &.{ "bg", "projection", "outline", "ao", "depthcue", "shadows", "quality", "lighting", "cartoon" }, .desc = "see the `set` key table" },
+            .{ .name = "value", .kind = .text, .desc = "color, on/off, perspective/orthographic, low/medium/high, full/soft/flat; cartoon: xsection|width|thickness|pipe <value>" },
         },
-        .examples = &.{ "set bg white", "set projection orthographic", "set outline on" },
+        .examples = &.{ "set bg white", "set projection orthographic", "set outline on", "set cartoon xsection oval", "set cartoon width 1.3" },
         .run = cmdSet,
     },
     .{
@@ -545,9 +545,9 @@ fn cmdZoom(ctx: *Context, args: *Args) RunError!Result {
 fn cmdSet(ctx: *Context, args: *Args) RunError!Result {
     const key = args.next() orelse return ctx.fail(null, "usage: set <key> <value>", .{});
     const val = args.next() orelse return ctx.fail(args.i, "expected a value for '{s}'", .{key.text});
-    try ctx.rejectExtra(args);
     const sc = ctx.scene();
     const k = key.text;
+    if (!std.mem.eql(u8, k, "cartoon")) try ctx.rejectExtra(args);
     if (std.mem.eql(u8, k, "bg") or std.mem.eql(u8, k, "background")) {
         const rgb = color.parse(val.text) orelse return ctx.failUnknown(val, "color", color.suggest(val.text));
         ctx.beginView();
@@ -562,6 +562,23 @@ fn cmdSet(ctx: *Context, args: *Args) RunError!Result {
         sc.camera.ortho = ortho;
         ctx.redraw();
         return ctx.ok(0, "projection {s}", .{val.text});
+    }
+    if (std.mem.eql(u8, k, "cartoon")) {
+        // set cartoon xsection barbell|oval|rectangle | width F | thickness F | pipe F
+        const what = val;
+        const v2 = args.next() orelse return ctx.fail(args.i, "usage: set cartoon xsection|width|thickness|pipe <value>", .{});
+        try ctx.rejectExtra(args);
+        ctx.beginView();
+        if (std.mem.eql(u8, what.text, "xsection")) {
+            sc.view.cartoon_xsection = std.meta.stringToEnum(@import("../render/cartoon.zig").Xsection, v2.text) orelse return ctx.fail(v2.pos, "xsection must be barbell, oval or rectangle", .{});
+        } else {
+            const f = std.fmt.parseFloat(f32, v2.text) catch return ctx.fail(v2.pos, "expected a number, got '{s}'", .{v2.text});
+            if (!(f > 0.05 and f < 10)) return ctx.fail(v2.pos, "value must be between 0.05 and 10", .{});
+            if (std.mem.eql(u8, what.text, "width")) sc.view.cartoon_width = f else if (std.mem.eql(u8, what.text, "thickness")) sc.view.cartoon_thickness = f else if (std.mem.eql(u8, what.text, "pipe")) sc.view.cartoon_pipe = f else return ctx.fail(what.pos, "cartoon option must be xsection, width, thickness or pipe", .{});
+        }
+        sc.dirty.geometry = true;
+        ctx.redraw();
+        return ctx.ok(0, "cartoon {s} {s}", .{ what.text, v2.text });
     }
     if (std.mem.eql(u8, k, "lighting")) {
         const l = std.meta.stringToEnum(scene_mod.Lighting, val.text) orelse return ctx.fail(val.pos, "lighting must be full, soft or flat", .{});
