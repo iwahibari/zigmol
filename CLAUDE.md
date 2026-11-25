@@ -39,6 +39,11 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - C API は src/platform/c.h を translate-c した `@import("c")` モジュール経由で使う。@cImport は使わない（Zig 0.17 では廃止）。
 - ImGuiIO と ImGuiInputTextCallbackData は ImGuiContext* を含むため Zig から直接触れない。src/ui/imgui_io.c の zm_* 関数経由で読む。
 - ImGui で SetCursorScreenPos を使って領域を広げた後は必ず Dummy() などのアイテムを置く（デバッグビルドで assert）。
+- ボタン類（w.button / chip / menuItem / outlineButton / tab）のラベルは widgets.zig が先頭を大文字にして描く。
+  ラベルは小文字で書いてよい（"OpenAI" のように固有の大文字はそのまま）。
+- ファイル選択は src/ui/file_dialog.zig（自前の ImGui ブラウザ）。--ui open で表示できる。
+- chat の API キーは chat タブの Log in から入力し、記憶する場合は設定ディレクトリの credentials.json（0600）に書く。
+  setting.json とログには決して書かない。
 
 ## 設計ルール
 - 状態変更は必ずコマンド層(src/cmd)を通す。UI・チャット・プラグインからシーン状態を直接書き換えない。

@@ -1,0 +1,370 @@
+//! In-app file dialog (file > Open…, save > Image… / Session…). zigmol has no
+//! native-dialog dependency, so this is a small ImGui browser: path bar, folder
+//! list, extension filter, filename field for saving. Confirming issues an
+//! `open "<path>"` or `save "<path>"` command through the engine.
+const std = @import("std");
+const c = @import("c");
+const w = @import("widgets.zig");
+const theme = @import("theme.zig");
+const Engine = @import("../cmd/engine.zig").Engine;
+const log = @import("../log.zig");
+
+pub const Mode = enum { open, save_image, save_session };
+
+const Entry = struct { name: []u8, is_dir: bool, size: u64 };
+
+pub const FileDialog = struct {
+    open: bool = false,
+    mode: Mode = .open,
+    dir: [std.fs.max_path_bytes]u8 = undefined,
+    dir_len: usize = 0,
+    /// Editable path bar (Enter navigates / opens).
+    path_buf: [std.fs.max_path_bytes]u8 = @splat(0),
+    name_buf: [256]u8 = @splat(0),
+    entries: std.ArrayList(Entry) = .empty,
+    selected: ?usize = null,
+    all_files: bool = false,
+    error_buf: [256]u8 = @splat(0),
+    needs_refresh: bool = true,
+    focus_path: bool = false,
+
+    const structure_exts = [_][]const u8{ ".pdb", ".ent", ".cif", ".mmcif", ".sdf", ".sd", ".mol", ".mol2", ".zms", ".gz" };
+
+    pub fn deinit(d: *FileDialog, gpa: std.mem.Allocator) void {
+        d.clearEntries(gpa);
+        d.entries.deinit(gpa);
+    }
+
+    fn clearEntries(d: *FileDialog, gpa: std.mem.Allocator) void {
+        for (d.entries.items) |e| gpa.free(e.name);
+        d.entries.clearRetainingCapacity();
+        d.selected = null;
+    }
+
+    pub fn dirText(d: *const FileDialog) []const u8 {
+        return d.dir[0..d.dir_len];
+    }
+
+    /// Open the dialog in `start_dir` (null = keep the last folder, else the current directory).
+    pub fn show(d: *FileDialog, mode: Mode, start_dir: ?[]const u8) void {
+        d.open = true;
+        d.mode = mode;
+        d.focus_path = mode != .open;
+        @memset(&d.error_buf, 0);
+        if (start_dir) |sd| d.setDir(sd) else if (d.dir_len == 0) d.setDir(".");
+        const default_name: []const u8 = switch (mode) {
+            .open => "",
+            .save_image => "zigmol.png",
+            .save_session => "zigmol.zms",
+        };
+        @memset(&d.name_buf, 0);
+        @memcpy(d.name_buf[0..default_name.len], default_name);
+        d.needs_refresh = true;
+    }
+
+    fn setDir(d: *FileDialog, path: []const u8) void {
+        d.dir_len = @min(path.len, d.dir.len - 1);
+        @memcpy(d.dir[0..d.dir_len], path[0..d.dir_len]);
+        @memset(&d.path_buf, 0);
+        @memcpy(d.path_buf[0..d.dir_len], d.dir[0..d.dir_len]);
+        d.needs_refresh = true;
+    }
+
+    fn setError(d: *FileDialog, comptime fmt: []const u8, args: anytype) void {
+        @memset(&d.error_buf, 0);
+        _ = std.fmt.bufPrint(d.error_buf[0 .. d.error_buf.len - 1], fmt, args) catch {};
+    }
+
+    fn showsFile(d: *const FileDialog, name: []const u8) bool {
+        if (d.all_files) return true;
+        const ext = std.fs.path.extension(name);
+        switch (d.mode) {
+            .save_image => return std.ascii.eqlIgnoreCase(ext, ".png") or std.ascii.eqlIgnoreCase(ext, ".ppm"),
+            .save_session => return std.ascii.eqlIgnoreCase(ext, ".zms"),
+            .open => {
+                for (structure_exts) |e| if (std.ascii.eqlIgnoreCase(ext, e)) return true;
+                return false;
+            },
+        }
+    }
+
+    fn refresh(d: *FileDialog, gpa: std.mem.Allocator, io: std.Io) void {
+        d.needs_refresh = false;
+        d.clearEntries(gpa);
+        const cwd = std.Io.Dir.cwd();
+        // resolve to an absolute path so the bar shows where we are
+        var abs: [std.fs.max_path_bytes]u8 = undefined;
+        var dir = cwd.openDir(io, d.dirText(), .{ .iterate = true }) catch |e| {
+            d.setError("cannot open folder: {s}", .{@errorName(e)});
+            return;
+        };
+        defer dir.close(io);
+        if (dir.realPath(io, &abs)) |n| d.setDir(abs[0..n]) else |_| {}
+        d.needs_refresh = false;
+        var it = dir.iterate();
+        while (it.next(io) catch null) |entry| {
+            if (entry.name.len == 0 or entry.name[0] == '.') continue;
+            const is_dir = entry.kind == .directory;
+            if (!is_dir and entry.kind != .file and entry.kind != .sym_link) continue;
+            if (!is_dir and !d.showsFile(entry.name)) continue;
+            var size: u64 = 0;
+            if (!is_dir) {
+                if (dir.statFile(io, entry.name, .{})) |st| size = st.size else |_| {}
+            }
+            const name = gpa.dupe(u8, entry.name) catch continue;
+            d.entries.append(gpa, .{ .name = name, .is_dir = is_dir, .size = size }) catch {
+                gpa.free(name);
+                continue;
+            };
+        }
+        std.mem.sort(Entry, d.entries.items, {}, struct {
+            fn lt(_: void, a: Entry, b: Entry) bool {
+                if (a.is_dir != b.is_dir) return a.is_dir;
+                return std.ascii.lessThanIgnoreCase(a.name, b.name);
+            }
+        }.lt);
+    }
+
+    fn navigate(d: *FileDialog, gpa: std.mem.Allocator, io: std.Io, sub: []const u8) void {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const joined = std.fmt.bufPrint(&buf, "{s}{c}{s}", .{ d.dirText(), std.fs.path.sep, sub }) catch return;
+        d.setDir(joined);
+        d.refresh(gpa, io);
+    }
+
+    fn parent(d: *FileDialog, gpa: std.mem.Allocator, io: std.Io) void {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const joined = std.fmt.bufPrint(&buf, "{s}{c}..", .{ d.dirText(), std.fs.path.sep }) catch return;
+        d.setDir(joined);
+        d.refresh(gpa, io);
+    }
+
+    /// Confirm with `path` (absolute or relative to the dialog folder).
+    fn confirm(d: *FileDialog, engine: *Engine, path: []const u8) void {
+        var cb: [std.fs.max_path_bytes + 32]u8 = undefined;
+        const cmd = switch (d.mode) {
+            .open => std.fmt.bufPrint(&cb, "open \"{s}\"", .{path}) catch return,
+            .save_image, .save_session => std.fmt.bufPrint(&cb, "save \"{s}\"", .{path}) catch return,
+        };
+        const out = engine.run(.gui, cmd);
+        if (out.ok) {
+            d.open = false;
+        } else {
+            d.setError("{s}", .{out.message});
+        }
+    }
+
+    fn fullPath(d: *const FileDialog, buf: []u8, name: []const u8) []const u8 {
+        if (std.fs.path.isAbsolute(name)) return name;
+        return std.fmt.bufPrint(buf, "{s}{c}{s}", .{ d.dirText(), std.fs.path.sep, name }) catch name;
+    }
+
+    pub fn draw(d: *FileDialog, gpa: std.mem.Allocator, engine: *Engine, font_ui: [*c]c.ImFont, font_mono: [*c]c.ImFont, s: f32) void {
+        if (!d.open) return;
+        const io = engine.io;
+        if (d.needs_refresh) d.refresh(gpa, io);
+        const vp = c.igGetMainViewport();
+        const win_w = @min(620 * s, vp.*.WorkSize.x - 40 * s);
+        const win_h = @min(460 * s, vp.*.WorkSize.y - 40 * s);
+        c.igSetNextWindowPos(w.v2(vp.*.WorkPos.x + (vp.*.WorkSize.x - win_w) / 2, vp.*.WorkPos.y + (vp.*.WorkSize.y - win_h) / 2), c.ImGuiCond_Appearing, w.v2(0, 0));
+        c.igSetNextWindowSize(w.v2(win_w, win_h), c.ImGuiCond_Appearing);
+        c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(14 * s, 12 * s));
+        c.igPushStyleVar_Float(c.ImGuiStyleVar_WindowRounding, 10 * s);
+        c.igPushStyleVar_Float(c.ImGuiStyleVar_WindowBorderSize, 1);
+        c.igPushStyleColor_Vec4(c.ImGuiCol_WindowBg, theme.vec4(theme.panel_bg, 1));
+        c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.field_border, 1));
+        const flags: c.ImGuiWindowFlags = c.ImGuiWindowFlags_NoTitleBar | c.ImGuiWindowFlags_NoCollapse | c.ImGuiWindowFlags_NoSavedSettings;
+        var keep_open = true;
+        _ = c.igBegin("##file-dialog", &keep_open, flags);
+        defer {
+            c.igEnd();
+            c.igPopStyleColor(2);
+            c.igPopStyleVar(3);
+        }
+        if (!keep_open or c.igIsKeyPressed_Bool(c.ImGuiKey_Escape, false)) d.open = false;
+
+        // header
+        const title: []const u8 = switch (d.mode) {
+            .open => "Open structure or session",
+            .save_image => "Save image",
+            .save_session => "Save session",
+        };
+        w.pushFont(font_ui, theme.font_ui);
+        w.textSlice(title);
+        w.popFont();
+        c.igSameLine(0, 12 * s);
+        w.pushFont(font_ui, theme.font_small);
+        w.textColored(theme.text_muted, switch (d.mode) {
+            .open => "PDB / mmCIF / SDF / MOL2 / .zms — or type a PDB id",
+            .save_image => ".png or .ppm",
+            .save_session => ".zms",
+        });
+        w.popFont();
+
+        // path bar: [up] [home] [path field]
+        c.igDummy(w.v2(0, 4 * s));
+        if (w.outlineButton("##fd-up", "up", s)) d.parent(gpa, io);
+        c.igSameLine(0, 6 * s);
+        if (w.outlineButton("##fd-home", "home", s)) {
+            if (engine.home_dir) |h| {
+                d.setDir(h);
+                d.refresh(gpa, io);
+            }
+        }
+        c.igSameLine(0, 6 * s);
+        if (w.chip("##fd-all", "all files", d.all_files, s)) {
+            d.all_files = !d.all_files;
+            d.needs_refresh = true;
+        }
+        c.igSameLine(0, 10 * s);
+        w.pushFont(font_mono, theme.font_mono);
+        c.igSetNextItemWidth(-1);
+        c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBg, theme.vec4(theme.field_bg, 1));
+        if (d.focus_path) {
+            c.igSetKeyboardFocusHere(0);
+            d.focus_path = false;
+        }
+        if (c.igInputText("##fd-path", &d.path_buf, d.path_buf.len, c.ImGuiInputTextFlags_EnterReturnsTrue, null, null)) {
+            const typed = std.mem.trim(u8, std.mem.sliceTo(&d.path_buf, 0), " ");
+            if (std.Io.Dir.cwd().openDir(io, typed, .{})) |dir_handle| {
+                var dh = dir_handle;
+                dh.close(io);
+                d.setDir(typed);
+                d.refresh(gpa, io);
+            } else |_| {
+                // a file path or a PDB id: open it (save modes treat it as the file name)
+                if (d.mode == .open) d.confirm(engine, typed) else {
+                    @memset(&d.name_buf, 0);
+                    const base = std.fs.path.basename(typed);
+                    @memcpy(d.name_buf[0..@min(base.len, d.name_buf.len - 1)], base[0..@min(base.len, d.name_buf.len - 1)]);
+                }
+            }
+        }
+        c.igPopStyleColor(1);
+        w.popFont();
+
+        // entries
+        const foot_h = 44 * s;
+        const list_h = c.igGetContentRegionAvail().y - foot_h;
+        c.igPushStyleColor_Vec4(c.ImGuiCol_ChildBg, theme.vec4(theme.field_bg, 1));
+        if (c.igBeginChild_Str("##fd-list", w.v2(-1, list_h), c.ImGuiChildFlags_AlwaysUseWindowPadding | c.ImGuiChildFlags_Borders, c.ImGuiWindowFlags_NoSavedSettings)) {
+            w.pushFont(font_mono, theme.font_mono);
+            var id_buf: [32]u8 = undefined;
+            var activate: ?usize = null;
+            for (d.entries.items, 0..) |e, i| {
+                const sel = d.selected == i;
+                var lb: [300]u8 = undefined;
+                const label = if (e.is_dir) std.fmt.bufPrint(&lb, "{s}/", .{e.name}) catch e.name else e.name;
+                if (c.igSelectable_Bool(w.fmtZ(&id_buf, "##fd-{d}", .{i}), sel, c.ImGuiSelectableFlags_AllowDoubleClick, w.v2(0, 0))) {
+                    d.selected = i;
+                    if (!e.is_dir) {
+                        @memset(&d.name_buf, 0);
+                        @memcpy(d.name_buf[0..@min(e.name.len, d.name_buf.len - 1)], e.name[0..@min(e.name.len, d.name_buf.len - 1)]);
+                    }
+                    if (c.igIsMouseDoubleClicked_Nil(0)) activate = i;
+                }
+                const rmin = c.igGetItemRectMin();
+                const rmax = c.igGetItemRectMax();
+                const dl = c.igGetWindowDrawList();
+                const col = if (e.is_dir) theme.col32(theme.accent, 255) else theme.col32(theme.text, 255);
+                c.ImDrawList_AddText_Vec2(dl, w.v2(rmin.x + 4 * s, rmin.y + 1 * s), col, label.ptr, label.ptr + label.len);
+                if (!e.is_dir) {
+                    var sb: [24]u8 = undefined;
+                    const size_text = fmtSize(&sb, e.size);
+                    const ts = w.textSize(size_text);
+                    c.ImDrawList_AddText_Vec2(dl, w.v2(rmax.x - ts.x - 8 * s, rmin.y + 1 * s), theme.col32(theme.text_muted, 255), size_text.ptr, size_text.ptr + size_text.len);
+                }
+            }
+            w.popFont();
+            if (activate) |i| {
+                const e = d.entries.items[i];
+                if (e.is_dir) {
+                    const name_copy = gpa.dupe(u8, e.name) catch null;
+                    if (name_copy) |nc| {
+                        defer gpa.free(nc);
+                        d.navigate(gpa, io, nc);
+                    }
+                } else if (d.mode == .open) {
+                    var pb: [std.fs.max_path_bytes]u8 = undefined;
+                    d.confirm(engine, d.fullPath(&pb, e.name));
+                }
+            }
+            if (d.entries.items.len == 0) {
+                w.pushFont(font_ui, theme.font_small);
+                w.textColored(theme.text_muted, if (d.all_files) "Empty folder" else "No matching files here (toggle 'all files')");
+                w.popFont();
+            }
+        }
+        c.igEndChild();
+        c.igPopStyleColor(1);
+
+        // footer: name field (save) / selection, error, buttons
+        c.igDummy(w.v2(0, 4 * s));
+        const err = std.mem.sliceTo(&d.error_buf, 0);
+        if (d.mode != .open) {
+            w.pushFont(font_ui, theme.font_small);
+            w.textColored(theme.text_muted, "Name");
+            w.popFont();
+            c.igSameLine(0, 8 * s);
+            w.pushFont(font_mono, theme.font_mono);
+            c.igSetNextItemWidth(260 * s);
+            c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBg, theme.vec4(theme.field_bg, 1));
+            const enter = c.igInputText("##fd-name", &d.name_buf, d.name_buf.len, c.ImGuiInputTextFlags_EnterReturnsTrue, null, null);
+            c.igPopStyleColor(1);
+            w.popFont();
+            if (enter) d.confirmName(engine);
+            c.igSameLine(0, 10 * s);
+        }
+        if (err.len > 0) {
+            w.pushFont(font_ui, theme.font_small);
+            w.textColored(theme.err_red, err);
+            w.popFont();
+            c.igSameLine(0, 10 * s);
+        }
+        const action: []const u8 = if (d.mode == .open) "open" else "save";
+        const bw = w.textSize(action).x + 20 * s;
+        const cancel_w = w.textSize("cancel").x + 20 * s;
+        const x1 = c.igGetWindowPos().x + c.igGetWindowWidth() - 14 * s;
+        const y = c.igGetCursorScreenPos().y;
+        c.igSetCursorScreenPos(w.v2(x1 - bw, y));
+        if (w.outlineButton("##fd-ok", action, s)) {
+            if (d.mode == .open) {
+                if (d.selected) |i| {
+                    const e = d.entries.items[i];
+                    if (e.is_dir) {
+                        const name_copy = gpa.dupe(u8, e.name) catch null;
+                        if (name_copy) |nc| {
+                            defer gpa.free(nc);
+                            d.navigate(gpa, io, nc);
+                        }
+                    } else {
+                        var pb: [std.fs.max_path_bytes]u8 = undefined;
+                        d.confirm(engine, d.fullPath(&pb, e.name));
+                    }
+                } else {
+                    const typed = std.mem.trim(u8, std.mem.sliceTo(&d.path_buf, 0), " ");
+                    if (!std.mem.eql(u8, typed, d.dirText()) and typed.len > 0) d.confirm(engine, typed) else d.setError("Select a file or type a path / PDB id", .{});
+                }
+            } else d.confirmName(engine);
+        }
+        c.igSetCursorScreenPos(w.v2(x1 - bw - 8 * s - cancel_w, y));
+        if (w.outlineButton("##fd-cancel", "cancel", s)) d.open = false;
+        c.igDummy(w.v2(0, 2 * s));
+    }
+
+    fn confirmName(d: *FileDialog, engine: *Engine) void {
+        const name = std.mem.trim(u8, std.mem.sliceTo(&d.name_buf, 0), " ");
+        if (name.len == 0) {
+            d.setError("Type a file name", .{});
+            return;
+        }
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        d.confirm(engine, d.fullPath(&pb, name));
+    }
+};
+
+fn fmtSize(buf: []u8, n: u64) []const u8 {
+    if (n < 1024) return std.fmt.bufPrint(buf, "{d} B", .{n}) catch "";
+    if (n < 1024 * 1024) return std.fmt.bufPrint(buf, "{d} KB", .{n / 1024}) catch "";
+    return std.fmt.bufPrint(buf, "{d:.1} MB", .{@as(f64, @floatFromInt(n)) / (1024.0 * 1024.0)}) catch "";
+}

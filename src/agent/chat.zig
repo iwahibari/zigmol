@@ -38,6 +38,11 @@ pub const Chat = struct {
     finished: std.atomic.Value(bool) = .init(false),
     key: ?[]u8 = null,
     key_state: KeyState = .unknown,
+    /// Keys entered in the chat tab (or loaded from the credentials file), per provider.
+    cred_anthropic: ?[]u8 = null,
+    cred_openai: ?[]u8 = null,
+    /// Feedback line for the chat tab's login box (static text).
+    login_message: []const u8 = "",
     /// Provider/model shown in the footer (copied from settings at init / turn start).
     label: [96]u8 = @splat(0),
     label_len: usize = 0,
@@ -46,6 +51,8 @@ pub const Chat = struct {
     pub fn init(gpa: std.mem.Allocator, io: std.Io, bridge: *Bridge, settings: *Settings, env: *const std.process.Environ.Map) Chat {
         var c: Chat = .{ .gpa = gpa, .io = io, .bridge = bridge, .settings = settings, .env = env, .hist_arena = std.heap.ArenaAllocator.init(gpa) };
         c.refreshLabel();
+        c.loadCredentials();
+        c.probeKey();
         return c;
     }
 
@@ -57,7 +64,127 @@ pub const Chat = struct {
         self.history.deinit(self.gpa);
         self.hist_arena.deinit();
         if (self.key) |k| self.gpa.free(k);
+        if (self.cred_anthropic) |k| self.gpa.free(k);
+        if (self.cred_openai) |k| self.gpa.free(k);
         self.gpa.free(self.system_prompt);
+    }
+
+    // ---- credentials (chat tab login)
+
+    fn credentialsPath(self: *Chat, buf: []u8) ?[]const u8 {
+        if (self.settings.path.len == 0) return null;
+        const dir = std.fs.path.dirname(self.settings.path) orelse return null;
+        return std.fmt.bufPrint(buf, "{s}{c}credentials.json", .{ dir, std.fs.path.sep }) catch null;
+    }
+
+    fn credSlot(self: *Chat, provider: []const u8) *?[]u8 {
+        return if (std.mem.eql(u8, provider, "openai")) &self.cred_openai else &self.cred_anthropic;
+    }
+
+    fn setCred(self: *Chat, provider: []const u8, key: ?[]const u8) void {
+        const slot = self.credSlot(provider);
+        if (slot.*) |old| self.gpa.free(old);
+        slot.* = if (key) |k| (self.gpa.dupe(u8, k) catch null) else null;
+    }
+
+    /// `credentials.json` next to setting.json: {"anthropic": "...", "openai": "..."} (mode 0600).
+    fn loadCredentials(self: *Chat) void {
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        const path = self.credentialsPath(&pb) orelse return;
+        const text = std.Io.Dir.cwd().readFileAlloc(self.io, path, self.gpa, .limited(64 * 1024)) catch return;
+        defer self.gpa.free(text);
+        var arena_state = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena_state.deinit();
+        const root = std.json.parseFromSliceLeaky(std.json.Value, arena_state.allocator(), text, .{}) catch return;
+        if (root != .object) return;
+        for ([_][]const u8{ "anthropic", "openai" }) |prov| {
+            if (root.object.get(prov)) |v| if (v == .string and v.string.len > 0) self.setCred(prov, v.string);
+        }
+    }
+
+    fn saveCredentials(self: *Chat) !void {
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        const path = self.credentialsPath(&pb) orelse return error.NoConfigDir;
+        var aw: std.Io.Writer.Allocating = .init(self.gpa);
+        defer aw.deinit();
+        var js: std.json.Stringify = .{ .writer = &aw.writer, .options = .{ .whitespace = .indent_2 } };
+        try js.beginObject();
+        if (self.cred_anthropic) |k| {
+            try js.objectField("anthropic");
+            try js.write(k);
+        }
+        if (self.cred_openai) |k| {
+            try js.objectField("openai");
+            try js.write(k);
+        }
+        try js.endObject();
+        try aw.writer.writeByte('\n');
+        const cwd = std.Io.Dir.cwd();
+        if (self.cred_anthropic == null and self.cred_openai == null) {
+            cwd.deleteFile(self.io, path) catch {};
+            return;
+        }
+        var file = try cwd.createFile(self.io, path, .{ .permissions = @enumFromInt(0o600) });
+        defer file.close(self.io);
+        try file.writeStreamingAll(self.io, aw.written());
+        file.setPermissions(self.io, @enumFromInt(0o600)) catch {};
+    }
+
+    /// Chat tab: use `key` for the current provider from now on (and remember it on disk when asked).
+    pub fn login(self: *Chat, key: []const u8, remember: bool) void {
+        if (self.isBusy()) {
+            self.login_message = "Wait for the current turn to finish";
+            return;
+        }
+        const provider = self.settings.getKey("agent.provider").?.choice;
+        self.setCred(provider, key);
+        if (self.key) |k| self.gpa.free(k);
+        self.key = self.gpa.dupe(u8, key) catch null;
+        self.key_state = if (self.key != null) .ok else .missing;
+        if (remember) {
+            self.saveCredentials() catch |e| {
+                self.login_message = if (e == error.NoConfigDir) "Logged in for this session (no config directory to remember the key)" else "Logged in, but the credentials file could not be written";
+                return;
+            };
+            self.login_message = "Logged in; the key is remembered in credentials.json";
+        } else self.login_message = "Logged in for this session";
+        log.info("chat: API key set for {s} from the chat tab", .{provider});
+    }
+
+    /// Forget the current provider's key (memory and credentials file).
+    pub fn logout(self: *Chat) void {
+        if (self.isBusy()) return;
+        const provider = self.settings.getKey("agent.provider").?.choice;
+        self.setCred(provider, null);
+        self.saveCredentials() catch {};
+        if (self.key) |k| self.gpa.free(k);
+        self.key = null;
+        self.probeKey();
+        self.login_message = "Logged out";
+        log.info("chat: API key for {s} forgotten", .{provider});
+    }
+
+    /// Cheap key check for the UI (no command is run): credentials, environment, endpoint.
+    pub fn probeKey(self: *Chat) void {
+        if (self.key != null) {
+            self.key_state = .ok;
+            return;
+        }
+        const provider = self.settings.getKey("agent.provider").?.choice;
+        if (self.credSlot(provider).* != null) {
+            self.key_state = .ok;
+            return;
+        }
+        if (self.settings.getKey("agent.api_key_command").?.string.len > 0) {
+            self.key_state = .unknown;
+            return;
+        }
+        const var_name: []const u8 = if (std.mem.eql(u8, provider, "openai")) "OPENAI_API_KEY" else "ANTHROPIC_API_KEY";
+        if (self.env.get(var_name)) |v| if (v.len > 0) {
+            self.key_state = .ok;
+            return;
+        };
+        self.key_state = if (self.settings.getKey("agent.endpoint").?.string.len > 0) .ok else .missing;
     }
 
     pub fn isBusy(self: *const Chat) bool {
@@ -323,6 +450,12 @@ pub const Chat = struct {
     /// API key: `agent.api_key_command` output, else the provider's environment variable.
     fn resolveKey(self: *Chat) ![]const u8 {
         if (self.key) |k| return k;
+        // keys entered in the chat tab (or remembered in credentials.json) come first
+        if (self.credSlot(self.settings.getKey("agent.provider").?.choice).*) |k| {
+            self.key = try self.gpa.dupe(u8, k);
+            self.key_state = .ok;
+            return self.key.?;
+        }
         const cmd = self.settings.getKey("agent.api_key_command").?.string;
         if (cmd.len > 0) {
             var argv: std.ArrayList([]const u8) = .empty;
@@ -361,7 +494,7 @@ pub const Chat = struct {
             return self.key.?;
         }
         var buf: [256]u8 = undefined;
-        self.addEntry(.err, std.fmt.bufPrint(&buf, "no API key: set {s} or `setting agent.api_key_command <command>` (the key is never written to setting.json)", .{var_name}) catch "no API key");
+        self.addEntry(.err, std.fmt.bufPrint(&buf, "no API key: log in from the chat tab, set {s}, or `setting agent.api_key_command <command>`", .{var_name}) catch "no API key");
         self.key_state = .missing;
         return error.NoApiKey;
     }
@@ -372,6 +505,8 @@ pub const Chat = struct {
         if (self.key) |k| self.gpa.free(k);
         self.key = null;
         self.key_state = .unknown;
+        self.probeKey();
+        self.login_message = "";
     }
 };
 
@@ -397,4 +532,44 @@ test "system prompt embeds the command help" {
     defer std.testing.allocator.free(p);
     try std.testing.expect(std.mem.indexOf(u8, p, "color [spec] <color>") != null);
     try std.testing.expect(std.mem.indexOf(u8, p, "confirm=true") != null);
+}
+
+test "chat tab login remembers the key in credentials.json" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = dir_buf[0..try tmp.dir.realPath(io, &dir_buf)];
+    var settings = Settings.init(gpa, io);
+    defer settings.deinit();
+    try settings.attach(dir);
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    var bridge = Bridge.init(gpa, io);
+    defer bridge.deinit();
+    {
+        var chat = Chat.init(gpa, io, &bridge, &settings, &env);
+        defer chat.deinit();
+        try std.testing.expectEqual(KeyState.missing, chat.key_state);
+        chat.login("sk-test-123", true);
+        try std.testing.expectEqual(KeyState.ok, chat.key_state);
+        try std.testing.expectEqualStrings("sk-test-123", try chat.resolveKey());
+    }
+    // a new session finds the remembered key; the file is private
+    var creds_path: [std.fs.max_path_bytes]u8 = undefined;
+    const cp = try std.fmt.bufPrint(&creds_path, "{s}/credentials.json", .{dir});
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, cp, gpa, .limited(4096));
+    defer gpa.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, "sk-test-123") != null);
+    if (@import("builtin").os.tag != .windows) {
+        const st = try std.Io.Dir.cwd().statFile(io, cp, .{});
+        try std.testing.expectEqual(@as(u32, 0o600), @as(u32, @intCast(@intFromEnum(st.permissions) & 0o777)));
+    }
+    var chat2 = Chat.init(gpa, io, &bridge, &settings, &env);
+    defer chat2.deinit();
+    try std.testing.expectEqual(KeyState.ok, chat2.key_state);
+    chat2.logout();
+    try std.testing.expectEqual(KeyState.missing, chat2.key_state);
+    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, cp, .{}));
 }

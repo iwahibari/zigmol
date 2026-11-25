@@ -357,6 +357,8 @@ pub const Engine = struct {
     plugin_hook: ?PluginHook = null,
     /// Directory of the last opened structure file (terminal tab's working directory), gpa-owned.
     last_opened_dir: ?[]u8 = null,
+    /// The user's home directory (file dialog "home"), borrowed from the environment.
+    home_dir: ?[]const u8 = null,
     /// Log every command result (headless runs, where there is no command tab).
     echo_results: bool = false,
     /// Latest analysis table (analysis tab).

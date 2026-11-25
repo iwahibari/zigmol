@@ -63,9 +63,10 @@ get_command_help）を通してコマンドを発行する。ツール定義は 
 アプリ内チャットと MCP サーバーの両方が同じものを使う。LLM が実行したコマンドは chat タブと log に残り、
 1 ターン分まとめて `undo`（chat タブの「undo turn」）できる。
 
-- **chat タブ（API キー直結）**: `ANTHROPIC_API_KEY`（`agent.provider` が openai なら `OPENAI_API_KEY`）を
-  環境変数で渡すか、`setting agent.api_key_command "secret-tool lookup service zigmol"` のようにキーを出力する
-  コマンドを登録する（OS の資格情報ストア経由）。キーは setting.json やログには書かない。
+- **chat タブ（API キー直結）**: chat タブの **Log in** でプロバイダを選び API キーを入力する。「Remember on this computer」を
+  付けると setting.json とは別の `credentials.json`（権限 0600）に保存され、次回も使える（**Log out** で消える）。
+  環境変数 `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` や、`setting agent.api_key_command "secret-tool lookup service zigmol"` の
+  ようにキーを出力するコマンド（OS の資格情報ストア経由）も引き続き使える。キーは setting.json やログには書かない。
   `setting agent.endpoint http://localhost:11434/v1` のように OpenAI 互換エンドポイント（ローカル LLM）も使える。
 - **Claude Code から**: `claude mcp add zigmol -- /path/to/zigmol mcp` を一度登録すると、起動中の zigmol の
   ウィンドウを Claude Code から操作できる（`zigmol mcp` は stdio の MCP サーバーで、ローカルソケット
@@ -87,6 +88,11 @@ trap や無限ループ（命令数上限）を起こしても本体は落ちな
 zig build plugins                      # サンプルを zig-out/plugins/ にビルド
 zigmol 1crn --plugin-dir zig-out/plugins --cmd "contactmap 8"
 ```
+
+## ファイルダイアログ
+
+File > Open… と Save > Image… / Session… は zigmol 内蔵のファイルダイアログを開く（外部ライブラリなし）。
+パス欄に PDB ID を打っても開ける。ボタンのラベルは先頭を大文字にそろえている。
 
 ## 解析・保存・terminal（M6）
 

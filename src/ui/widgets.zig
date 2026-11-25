@@ -59,8 +59,18 @@ pub const ButtonStyle = struct {
     min_width: f32 = 0,
 };
 
+/// Button labels start with a capital letter (user preference); the rest is left as written.
+fn capitalized(buf: []u8, label: []const u8) []const u8 {
+    if (label.len == 0 or label.len > buf.len or !std.ascii.isLower(label[0])) return label;
+    @memcpy(buf[0..label.len], label);
+    buf[0] = std.ascii.toUpper(label[0]);
+    return buf[0..label.len];
+}
+
 /// Text button drawn by hand. `id` must be unique within the current ID scope.
-pub fn button(id: [:0]const u8, label: []const u8, style: ButtonStyle, scale: f32) bool {
+pub fn button(id: [:0]const u8, label_in: []const u8, style: ButtonStyle, scale: f32) bool {
+    var cap_buf: [256]u8 = undefined;
+    const label = capitalized(&cap_buf, label_in);
     const ts = textSize(label);
     const w = @max(ts.x + 2 * style.pad_x * scale, style.min_width * scale);
     const h = style.height * scale;

@@ -163,6 +163,7 @@ pub const App = struct {
         self.engine = Engine.init(gpa, io, &self.scene, &self.settings);
         self.engine.cache_dir = opts.cache_dir;
         self.engine.echo_results = opts.headless;
+        if (opts.environ) |env| self.engine.home_dir = env.get("HOME") orelse env.get("USERPROFILE");
         self.bridge = Bridge.init(gpa, io);
         if (!opts.headless) self.bridge.wake = Window.postEmptyEvent;
         self.chat = Chat.init(gpa, io, &self.bridge, &self.settings, opts.environ orelse &self.empty_env);
@@ -230,6 +231,7 @@ pub const App = struct {
             if (std.meta.stringToEnum(layout.LowerTab, ui)) |t| self.state.lower_tab = t;
             if (std.meta.stringToEnum(layout.UpperTab, ui)) |t| self.state.upper_tab = t;
             if (std.mem.eql(u8, ui, "settings")) self.state.settings_win.open = true;
+            if (std.mem.eql(u8, ui, "open")) self.state.file_dialog.show(.open, self.engine.last_opened_dir);
             if (std.mem.eql(u8, ui, "picker")) self.state.picker.show("Background", "set bg ", self.scene.view.bg, .{ .x = 820, .y = 110 });
         }
         return self;
@@ -248,6 +250,7 @@ pub const App = struct {
         self.surface_jobs.deinit();
         self.surface_state.deinit(self.gpa);
         if (self.terminal) |t| t.deinit();
+        self.state.file_dialog.deinit(self.gpa);
         self.bridge.deinit();
         self.empty_env.deinit();
         if (!self.headless) self.ui.deinit();

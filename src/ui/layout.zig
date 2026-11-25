@@ -17,6 +17,7 @@ const Settings = @import("../platform/settings.zig").Settings;
 const Chat = @import("../agent/chat.zig").Chat;
 const PluginManager = @import("../plugin/manager.zig").Manager;
 const Terminal = @import("../terminal/terminal.zig").Terminal;
+const FileDialog = @import("file_dialog.zig").FileDialog;
 const vt_mod = @import("../terminal/vt.zig");
 const Picker = @import("color_picker.zig").Picker;
 const SettingsWindow = @import("settings_window.zig").SettingsWindow;
@@ -44,6 +45,11 @@ pub const State = struct {
     show_demo: bool = false,
     picker: Picker = .{},
     settings_win: SettingsWindow = .{},
+    file_dialog: FileDialog = .{},
+    /// Chat tab login box: typed key and the "remember" choice.
+    chat_key_buf: [256]u8 = @splat(0),
+    chat_remember: bool = true,
+    chat_show_login: bool = false,
     seq: sequence.State = .{},
     /// Command history navigation (index from the end; null = editing a new line).
     history_pos: ?usize = null,
@@ -142,6 +148,7 @@ pub fn draw(ctx: *Context) void {
     // floating windows on top of the root
     st.settings_win.draw(ctx.engine, ctx.settings, &st.picker, ctx.font_ui, ctx.font_mono, s);
     st.picker.draw(ctx.engine, ctx.font_mono, s);
+    st.file_dialog.draw(ctx.gpa, ctx.engine, ctx.font_ui, ctx.font_mono, s);
     if (build_options.imgui_demo and st.show_demo) c.igShowDemoWindow(&st.show_demo);
 }
 
@@ -180,8 +187,8 @@ const menus = [_]struct { label: []const u8, items: []const MenuEntry }{
         .{ .label = "view all", .cmd = "view" },
     } },
     .{ .label = "save", .items = &.{
-        .{ .label = "image → zigmol.png", .cmd = "save zigmol.png" },
-        .{ .label = "session → zigmol.zms", .cmd = "save zigmol.zms" },
+        .{ .label = "image…", .cmd = "@save-image" },
+        .{ .label = "session…", .cmd = "@save-session" },
     } },
     .{ .label = "tools", .items = &.{
         .{ .label = "measure distance (2 selected atoms)", .cmd = "measure distance sel" },
@@ -248,11 +255,15 @@ fn drawMenuBar(ctx: *Context, W: f32, h: f32) void {
 fn menuAction(ctx: *Context, cmd: []const u8) void {
     const st = ctx.state;
     if (std.mem.eql(u8, cmd, "@open")) {
-        st.lower_tab = .command;
-        @memset(&st.input, 0);
-        @memcpy(st.input[0..5], "open ");
-        st.focus_input = true;
-        log.command(.gui, "file > open (type a path or PDB id)");
+        st.file_dialog.show(.open, ctx.engine.last_opened_dir orelse ctx.engine.home_dir);
+        return;
+    }
+    if (std.mem.eql(u8, cmd, "@save-image")) {
+        st.file_dialog.show(.save_image, ctx.engine.last_opened_dir orelse ctx.engine.home_dir);
+        return;
+    }
+    if (std.mem.eql(u8, cmd, "@save-session")) {
+        st.file_dialog.show(.save_session, ctx.engine.last_opened_dir orelse ctx.engine.home_dir);
         return;
     }
     if (std.mem.eql(u8, cmd, "@help")) {
@@ -890,6 +901,69 @@ fn drawPluginTab(ctx: *Context) void {
 
 // ---------------------------------------------------------------- lower tabs
 
+/// API key entry in the chat tab (instead of the setting screen): provider chips, masked key,
+/// "remember" writes a 0600 credentials file next to setting.json; nothing goes to setting.json or the log.
+fn drawChatLogin(ctx: *Context) void {
+    const s = ctx.scale;
+    const st = ctx.state;
+    const chat = ctx.chat;
+    const x0 = c.igGetCursorScreenPos().x;
+    const x1 = x0 + c.igGetContentRegionAvail().x;
+    const y0 = c.igGetCursorScreenPos().y;
+    const box_h = 130 * s;
+    w.rect(w.v2(x0, y0), w.v2(x1, y0 + box_h), theme.field_bg, 255, 8 * s);
+    const pad = 12 * s;
+    c.igSetCursorScreenPos(w.v2(x0 + pad, y0 + 10 * s));
+    w.pushFont(ctx.font_ui, theme.font_small);
+    w.textColored(theme.text_muted, "Log in with an API key");
+    w.popFont();
+    // provider chips + hint
+    c.igSetCursorScreenPos(w.v2(x0 + pad, y0 + 30 * s));
+    const provider = ctx.settings.getKey("agent.provider").?.choice;
+    var cb: [128]u8 = undefined;
+    const providers = [_]struct { key: []const u8, label: []const u8 }{ .{ .key = "anthropic", .label = "Anthropic" }, .{ .key = "openai", .label = "OpenAI" } };
+    for (providers, 0..) |p, i| {
+        if (i > 0) c.igSameLine(0, 4 * s);
+        if (w.chip(w.fmtZ(&cb, "##login-prov-{d}", .{i}), p.label, std.mem.eql(u8, provider, p.key), s)) {
+            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "setting agent.provider {s}", .{p.key}));
+        }
+    }
+    c.igSameLine(0, 12 * s);
+    w.pushFont(ctx.font_ui, theme.font_small);
+    w.textColored(theme.text_dim, if (std.mem.eql(u8, provider, "openai")) "or the OPENAI_API_KEY variable" else "or the ANTHROPIC_API_KEY variable");
+    w.popFont();
+    // key field + button
+    const btn_w = w.textSize("Log in").x + 20 * s;
+    c.igSetCursorScreenPos(w.v2(x0 + pad, y0 + 62 * s));
+    w.pushFont(ctx.font_mono, theme.font_mono);
+    c.igSetNextItemWidth(@max(80 * s, x1 - x0 - 2 * pad - btn_w - 8 * s));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBg, theme.vec4(theme.panel_bg, 1));
+    const enter = c.igInputTextWithHint("##login-key", "sk-… (API key)", &st.chat_key_buf, st.chat_key_buf.len, c.ImGuiInputTextFlags_Password | c.ImGuiInputTextFlags_EnterReturnsTrue, null, null);
+    c.igPopStyleColor(1);
+    w.popFont();
+    c.igSetCursorScreenPos(w.v2(x1 - pad - btn_w, y0 + 61 * s));
+    const do_login = w.outlineButton("##login-go", "log in", s) or enter;
+    // remember + message
+    c.igSetCursorScreenPos(w.v2(x0 + pad, y0 + 94 * s));
+    if (w.chip("##login-remember", "remember on this computer", st.chat_remember, s)) st.chat_remember = !st.chat_remember;
+    c.igSameLine(0, 10 * s);
+    w.pushFont(ctx.font_ui, theme.font_small);
+    c.igPushTextWrapPos(x1 - pad);
+    if (chat.login_message.len > 0) w.textColored(if (chat.key_state == .ok) theme.cmd_green else theme.err_red, chat.login_message) else w.textColored(theme.text_dim, if (st.chat_remember) "Stored only in zigmol's credentials file, never in setting.json or the log." else "Kept in memory until zigmol exits.");
+    c.igPopTextWrapPos();
+    w.popFont();
+    c.igSetCursorScreenPos(w.v2(x0, y0 + box_h));
+    c.igDummy(w.v2(0, 8 * s));
+    if (do_login) {
+        const key = std.mem.trim(u8, std.mem.sliceTo(&st.chat_key_buf, 0), " \t");
+        if (key.len > 0) {
+            chat.login(key, st.chat_remember);
+            @memset(&st.chat_key_buf, 0);
+            if (chat.key_state == .ok) st.chat_show_login = false;
+        }
+    }
+}
+
 fn drawChatTab(ctx: *Context) void {
     const s = ctx.scale;
     const chat = ctx.chat;
@@ -905,6 +979,7 @@ fn drawChatTab(ctx: *Context) void {
     w.popFont();
     const btn_y = c.igGetItemRectMin().y - 4 * s;
     var bx = c.igGetWindowPos().x + c.igGetWindowWidth() - 12 * s;
+    const st = ctx.state;
     if (chat.isBusy()) {
         bx -= w.textSize("stop").x + 20 * s;
         c.igSetCursorScreenPos(w.v2(bx, btn_y));
@@ -918,8 +993,15 @@ fn drawChatTab(ctx: *Context) void {
             c.igSetCursorScreenPos(w.v2(bx, btn_y));
             if (w.outlineButton("##chat-undo", "undo turn", s)) _ = ctx.engine.run(.gui, "undo");
         }
+        const login_label: []const u8 = if (chat.key_state == .ok) "log out" else "log in";
+        bx -= w.textSize(login_label).x + 20 * s + 6 * s;
+        c.igSetCursorScreenPos(w.v2(bx, btn_y));
+        if (w.outlineButton("##chat-login", login_label, s)) {
+            if (chat.key_state == .ok) chat.logout() else st.chat_show_login = !st.chat_show_login;
+        }
     }
     c.igDummy(w.v2(0, 6 * s));
+    if (chat.key_state != .ok or st.chat_show_login) drawChatLogin(ctx);
 
     // transcript (read under the chat mutex; the worker appends while streaming)
     chat.mutex.lockUncancelable(chat.io);
@@ -927,7 +1009,7 @@ fn drawChatTab(ctx: *Context) void {
     if (chat.entries.items.len == 0) {
         w.pushFont(ctx.font_ui, theme.font_small);
         c.igPushTextWrapPos(0);
-        w.textColored(theme.text_muted, "Ask in plain language, e.g. \"show the residues around the ligand as sticks\". The agent runs zigmol commands through tools; they are listed here and can be undone as one turn. API key: ANTHROPIC_API_KEY / OPENAI_API_KEY or `setting agent.api_key_command`.");
+        w.textColored(theme.text_muted, "Ask in plain language, e.g. \"show the residues around the ligand as sticks\". The agent runs zigmol commands through tools; they are listed here and can be undone as one turn.");
         c.igPopTextWrapPos();
         w.popFont();
         return;
