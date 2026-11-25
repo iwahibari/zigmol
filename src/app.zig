@@ -594,7 +594,8 @@ pub const App = struct {
             };
             const key = @intFromPtr(m);
             if (count == 0) {
-                if (self.surface_state.fetchRemove(key)) |_| try self.renderer.setSurface(mi, &.{}, &.{});
+                _ = self.surface_state.fetchRemove(key);
+                if (self.renderer.hasSurface(mi)) try self.renderer.setSurface(mi, key, &.{}, &.{});
                 continue;
             }
             hasher.update(std.mem.sliceAsBytes(m.coords()));
@@ -635,7 +636,7 @@ pub const App = struct {
                     log.err("surface: build failed for #{d}", .{mi + 1});
                     break;
                 }
-                self.renderer.setSurface(mi, mesh.vertices.items, mesh.indices.items) catch |e| log.err("surface: upload failed: {s}", .{@errorName(e)});
+                self.renderer.setSurface(mi, done.key, mesh.vertices.items, mesh.indices.items) catch |e| log.err("surface: upload failed: {s}", .{@errorName(e)});
                 log.info("surface: #{d} {d} vertices, {d} triangles in {d:.0} ms", .{ mi + 1, mesh.vertices.items.len, mesh.indices.items.len / 3, done.ms });
                 self.pending_frames = @max(self.pending_frames, 2);
                 break;

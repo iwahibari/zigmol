@@ -72,6 +72,8 @@ pub const Model = struct {
     line_count: u32 = 0,
     mesh_index_count: u32 = 0,
     surf_index_count: u32 = 0,
+    /// Structure the surface mesh belongs to (pointer), so a model swap drops it.
+    surf_key: usize = 0,
 
     fn release(m: *Model) void {
         inline for (.{ "positions", "colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms", "info", "mesh_vb", "mesh_ib" }) |f| {
@@ -81,7 +83,8 @@ pub const Model = struct {
         const keep_vb = m.surf_vb;
         const keep_ib = m.surf_ib;
         const keep_n = m.surf_index_count;
-        m.* = .{ .surf_vb = keep_vb, .surf_ib = keep_ib, .surf_index_count = keep_n };
+        const keep_key = m.surf_key;
+        m.* = .{ .surf_vb = keep_vb, .surf_ib = keep_ib, .surf_index_count = keep_n, .surf_key = keep_key };
     }
 
     fn releaseSurface(m: *Model) void {
@@ -90,6 +93,7 @@ pub const Model = struct {
         m.surf_vb = null;
         m.surf_ib = null;
         m.surf_index_count = 0;
+        m.surf_key = 0;
     }
 };
 
@@ -268,6 +272,8 @@ pub const MolRenderer = struct {
         var id_base: u32 = 0;
         for (self.models.items[0..index]) |pm| id_base += pm.atom_count;
         const m = &self.models.items[index];
+        // the surface survives style changes of the same structure, not a model swap
+        if (m.surf_key != @intFromPtr(s)) m.releaseSurface();
         m.release();
         const n = s.atomCount();
         m.atom_count = @intCast(n);
@@ -365,11 +371,12 @@ pub const MolRenderer = struct {
     }
 
     /// Replace the surface mesh of model `index` (empty = none). Same vertex layout as the cartoon.
-    pub fn setSurface(self: *MolRenderer, index: usize, vertices: []const cartoon.Vertex, indices: []const u32) !void {
+    pub fn setSurface(self: *MolRenderer, index: usize, key: usize, vertices: []const cartoon.Vertex, indices: []const u32) !void {
         while (self.models.items.len <= index) try self.models.append(self.gpa, .{});
         const m = &self.models.items[index];
         m.releaseSurface();
         if (indices.len == 0) return;
+        m.surf_key = key;
         const vbytes = std.mem.sliceAsBytes(vertices);
         m.surf_vb = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("surface vb"), .usage = c.WGPUBufferUsage_Vertex | c.WGPUBufferUsage_CopyDst, .size = vbytes.len }) orelse return error.Buffer;
         c.wgpuQueueWriteBuffer(self.gpu.queue, m.surf_vb, 0, vbytes.ptr, vbytes.len);
