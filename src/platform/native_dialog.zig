@@ -1,0 +1,192 @@
+//! The OS file chooser (File > Open…, Save > Image… / Session…). Linux uses the
+//! desktop's dialog through `zenity` (GNOME) or `kdialog` (KDE); Windows uses the
+//! common dialog (comdlg32). Runs on a worker thread so the window keeps
+//! drawing; the in-app browser (src/ui/file_dialog.zig) is the fallback.
+const std = @import("std");
+const builtin = @import("builtin");
+
+pub const Mode = enum { open, save_image, save_session };
+
+pub const Result = struct {
+    /// Chosen path (gpa-owned), null when cancelled or unavailable.
+    path: ?[]u8 = null,
+    cancelled: bool = false,
+    /// Static text when the dialog could not run.
+    problem: []const u8 = "",
+};
+
+const Tool = enum { zenity, kdialog };
+
+fn findTool(env: ?*const std.process.Environ.Map, io: std.Io) ?Tool {
+    const path_env = if (env) |e| (e.get("PATH") orelse "/usr/local/bin:/usr/bin:/bin") else "/usr/local/bin:/usr/bin:/bin";
+    // KDE sessions prefer kdialog, everything else zenity
+    const kde = if (env) |e| blk: {
+        const desk = e.get("XDG_CURRENT_DESKTOP") orelse "";
+        break :blk std.mem.indexOf(u8, desk, "KDE") != null;
+    } else false;
+    const order: [2]Tool = if (kde) .{ .kdialog, .zenity } else .{ .zenity, .kdialog };
+    for (order) |tool| {
+        const name: []const u8 = switch (tool) {
+            .zenity => "zenity",
+            .kdialog => "kdialog",
+        };
+        var it = std.mem.splitScalar(u8, path_env, ':');
+        while (it.next()) |dir| {
+            if (dir.len == 0) continue;
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            const cand = std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir, name }) catch continue;
+            std.Io.Dir.cwd().access(io, cand, .{}) catch continue;
+            return tool;
+        }
+    }
+    return null;
+}
+
+/// Is a native dialog available on this system?
+pub fn available(env: ?*const std.process.Environ.Map, io: std.Io) bool {
+    if (builtin.os.tag == .windows) return true;
+    if (builtin.os.tag != .linux) return false;
+    return findTool(env, io) != null;
+}
+
+/// Blocking: show the dialog and return the choice. Call from a worker thread.
+pub fn run(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.Map, mode: Mode, start_dir: ?[]const u8) Result {
+    if (builtin.os.tag == .windows) return runWindows(gpa, mode, start_dir);
+    if (builtin.os.tag != .linux) return .{ .problem = "no native file dialog on this platform" };
+    const tool = findTool(env, io) orelse return .{ .problem = "no zenity / kdialog found" };
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var argv: std.ArrayList([]const u8) = .empty;
+    const default_name: []const u8 = switch (mode) {
+        .open => "",
+        .save_image => "zigmol.png",
+        .save_session => "zigmol.zms",
+    };
+    const title: []const u8 = switch (mode) {
+        .open => "Open structure or session",
+        .save_image => "Save image",
+        .save_session => "Save session",
+    };
+    const dir = start_dir orelse ".";
+    switch (tool) {
+        .zenity => {
+            argv.appendSlice(arena, &.{ "zenity", "--file-selection", "--title", title }) catch return .{ .problem = "out of memory" };
+            if (mode != .open) argv.appendSlice(arena, &.{ "--save", "--confirm-overwrite" }) catch return .{ .problem = "out of memory" };
+            const filename = std.fmt.allocPrint(arena, "--filename={s}/{s}", .{ std.mem.trimEnd(u8, dir, "/"), default_name }) catch return .{ .problem = "out of memory" };
+            argv.append(arena, filename) catch return .{ .problem = "out of memory" };
+            const filter: []const u8 = switch (mode) {
+                .open => "--file-filter=Structures and sessions | *.pdb *.ent *.cif *.mmcif *.sdf *.sd *.mol *.mol2 *.zms *.gz",
+                .save_image => "--file-filter=Images | *.png *.ppm",
+                .save_session => "--file-filter=zigmol sessions | *.zms",
+            };
+            argv.appendSlice(arena, &.{ filter, "--file-filter=All files | *" }) catch return .{ .problem = "out of memory" };
+        },
+        .kdialog => {
+            const start = if (mode == .open) dir else (std.fmt.allocPrint(arena, "{s}/{s}", .{ std.mem.trimEnd(u8, dir, "/"), default_name }) catch return .{ .problem = "out of memory" });
+            const filter: []const u8 = switch (mode) {
+                .open => "Structures and sessions (*.pdb *.ent *.cif *.mmcif *.sdf *.sd *.mol *.mol2 *.zms *.gz);;All files (*)",
+                .save_image => "Images (*.png *.ppm);;All files (*)",
+                .save_session => "zigmol sessions (*.zms);;All files (*)",
+            };
+            argv.appendSlice(arena, &.{ "kdialog", if (mode == .open) "--getopenfilename" else "--getsavefilename", start, filter, "--title", title }) catch return .{ .problem = "out of memory" };
+        },
+    }
+    const res = std.process.run(gpa, io, .{ .argv = argv.items, .stdout_limit = .limited(64 * 1024), .stderr_limit = .limited(16 * 1024) }) catch |e| {
+        return .{ .problem = if (e == error.FileNotFound) "the file dialog tool disappeared" else "could not run the file dialog" };
+    };
+    defer gpa.free(res.stdout);
+    defer gpa.free(res.stderr);
+    const chosen = std.mem.trim(u8, res.stdout, " \t\r\n");
+    if (chosen.len == 0) return .{ .cancelled = true };
+    return .{ .path = gpa.dupe(u8, chosen) catch null };
+}
+
+// ---------------------------------------------------------------- Windows (comdlg32)
+
+const OPENFILENAMEW = extern struct {
+    lStructSize: u32,
+    hwndOwner: ?*anyopaque,
+    hInstance: ?*anyopaque,
+    lpstrFilter: ?[*:0]const u16,
+    lpstrCustomFilter: ?[*:0]u16,
+    nMaxCustFilter: u32,
+    nFilterIndex: u32,
+    lpstrFile: [*:0]u16,
+    nMaxFile: u32,
+    lpstrFileTitle: ?[*:0]u16,
+    nMaxFileTitle: u32,
+    lpstrInitialDir: ?[*:0]const u16,
+    lpstrTitle: ?[*:0]const u16,
+    Flags: u32,
+    nFileOffset: u16,
+    nFileExtension: u16,
+    lpstrDefExt: ?[*:0]const u16,
+    lCustData: usize,
+    lpfnHook: ?*anyopaque,
+    lpTemplateName: ?[*:0]const u16,
+    pvReserved: ?*anyopaque,
+    dwReserved: u32,
+    FlagsEx: u32,
+};
+
+extern "comdlg32" fn GetOpenFileNameW(ofn: *OPENFILENAMEW) callconv(.winapi) c_int;
+extern "comdlg32" fn GetSaveFileNameW(ofn: *OPENFILENAMEW) callconv(.winapi) c_int;
+
+const OFN_FILEMUSTEXIST: u32 = 0x00001000;
+const OFN_PATHMUSTEXIST: u32 = 0x00000800;
+const OFN_OVERWRITEPROMPT: u32 = 0x00000002;
+const OFN_NOCHANGEDIR: u32 = 0x00000008;
+const OFN_EXPLORER: u32 = 0x00080000;
+
+fn runWindows(gpa: std.mem.Allocator, mode: Mode, start_dir: ?[]const u8) Result {
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // filter: "name\0pattern\0...\0\0" as UTF-16
+    const filter_utf8: []const u8 = switch (mode) {
+        .open => "Structures and sessions\x00*.pdb;*.ent;*.cif;*.mmcif;*.sdf;*.sd;*.mol;*.mol2;*.zms;*.gz\x00All files\x00*.*\x00",
+        .save_image => "PNG image\x00*.png\x00PPM image\x00*.ppm\x00",
+        .save_session => "zigmol session\x00*.zms\x00",
+    };
+    const filter = std.unicode.utf8ToUtf16LeAllocZ(arena, filter_utf8) catch return .{ .problem = "out of memory" };
+    const file_buf = arena.allocSentinel(u16, 4096, 0) catch return .{ .problem = "out of memory" };
+    @memset(file_buf, 0);
+    const default_name: []const u8 = switch (mode) {
+        .open => "",
+        .save_image => "zigmol.png",
+        .save_session => "zigmol.zms",
+    };
+    const name16 = std.unicode.utf8ToUtf16LeAlloc(arena, default_name) catch return .{ .problem = "out of memory" };
+    @memcpy(file_buf[0..name16.len], name16);
+    const dir16 = if (start_dir) |d| (std.unicode.utf8ToUtf16LeAllocZ(arena, d) catch null) else null;
+    const title16 = std.unicode.utf8ToUtf16LeAllocZ(arena, switch (mode) {
+        .open => "Open structure or session",
+        .save_image => "Save image",
+        .save_session => "Save session",
+    }) catch return .{ .problem = "out of memory" };
+    const def_ext = std.unicode.utf8ToUtf16LeAllocZ(arena, switch (mode) {
+        .open => "",
+        .save_image => "png",
+        .save_session => "zms",
+    }) catch return .{ .problem = "out of memory" };
+    var ofn: OPENFILENAMEW = std.mem.zeroes(OPENFILENAMEW);
+    ofn.lStructSize = @sizeOf(OPENFILENAMEW);
+    ofn.lpstrFilter = filter.ptr;
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file_buf.ptr;
+    ofn.nMaxFile = @intCast(file_buf.len);
+    ofn.lpstrInitialDir = if (dir16) |d| d.ptr else null;
+    ofn.lpstrTitle = title16.ptr;
+    ofn.lpstrDefExt = if (mode == .open) null else def_ext.ptr;
+    ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | (if (mode == .open) OFN_FILEMUSTEXIST else OFN_OVERWRITEPROMPT);
+    const ok = if (mode == .open) GetOpenFileNameW(&ofn) else GetSaveFileNameW(&ofn);
+    if (ok == 0) return .{ .cancelled = true };
+    const chosen = std.mem.sliceTo(file_buf, 0);
+    const utf8 = std.unicode.utf16LeToUtf8Alloc(gpa, chosen) catch return .{ .problem = "bad path encoding" };
+    return .{ .path = utf8 };
+}
+
+test "tool lookup does not crash without an environment" {
+    _ = available(null, std.testing.io);
+}

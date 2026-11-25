@@ -40,6 +40,7 @@ pub const schema = [_]Entry{
     .{ .key = "render.ambient_occlusion", .kind = .{ .boolean = true }, .desc = "Screen-space ambient occlusion" },
     .{ .key = "render.outline", .kind = .{ .boolean = true }, .desc = "Silhouette outlines" },
     .{ .key = "render.quality", .kind = .{ .choice = .{ .default = "high", .options = &.{ "low", "medium", "high" } } }, .desc = "Rendering quality preset" },
+    .{ .key = "files.dialog", .kind = .{ .choice = .{ .default = "native", .options = &.{ "native", "builtin" } } }, .desc = "File chooser: the OS dialog (zenity/kdialog on Linux, the Windows common dialog) or zigmol's built-in browser" },
     .{ .key = "window.decorations", .kind = .{ .boolean = false }, .desc = "Show the OS title bar (off: the menu bar holds the window controls and can drag the window)" },
     .{ .key = "mouse.zoom_invert", .kind = .{ .boolean = false }, .desc = "Invert the wheel zoom direction" },
     .{ .key = "agent.provider", .kind = .{ .choice = .{ .default = "anthropic", .options = &.{ "anthropic", "openai", "claude-code", "copilot" } } }, .desc = "Chat route: Anthropic Messages API, an OpenAI-compatible endpoint, the Claude Code CLI (Claude subscription login), or GitHub Copilot (GitHub login)" },

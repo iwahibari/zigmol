@@ -109,8 +109,10 @@ OS のタイトルバーは出さず、モックどおりメニューバーが�
 
 ## ファイルダイアログ
 
-File > Open… と Save > Image… / Session… は zigmol 内蔵のファイルダイアログを開く（外部ライブラリなし）。
-パス欄に PDB ID を打っても開ける。ボタンのラベルは先頭を大文字にそろえている。
+File > Open… と Save > Image… / Session… は OS のファイル選択画面を開く（Ubuntu などの GNOME は zenity、KDE は kdialog、
+Windows は共通ダイアログ。別スレッドで待つので描画は止まらない）。どちらも無い環境では zigmol 内蔵のブラウザ
+（パス欄に PDB ID も打てる）に切り替わる。`setting files.dialog builtin` で内蔵の方を既定にできる。
+ボタンのラベルは先頭を大文字にそろえている。
 
 ## 解析・保存・terminal（M6）
 

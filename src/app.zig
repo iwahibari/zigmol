@@ -176,6 +176,8 @@ pub const App = struct {
         self.chat.socket_path = if (self.settings.getBool("agent.mcp_enabled")) opts.socket_path else null;
         self.chat.probeKey();
         self.engine.chat_hook = .{ .ctx = &self.chat, .run = Chat.hookRun };
+        self.state.file_dialog.env = opts.environ;
+        self.state.file_dialog.prefer_native = std.mem.eql(u8, self.settings.getKey("files.dialog").?.choice, "native");
         self.plugins = PluginManager.init(gpa, io, &self.bridge, &self.engine, &self.scene, &self.settings, opts.plugin_log);
         self.engine.plugin_hook = .{ .ctx = &self.plugins, .run = PluginManager.hookRun };
         self.scene.default_repr = opts.repr;
@@ -244,7 +246,8 @@ pub const App = struct {
             if (std.meta.stringToEnum(layout.LowerTab, ui)) |t| self.state.lower_tab = t;
             if (std.meta.stringToEnum(layout.UpperTab, ui)) |t| self.state.upper_tab = t;
             if (std.mem.eql(u8, ui, "settings")) self.state.settings_win.open = true;
-            if (std.mem.eql(u8, ui, "open")) self.state.file_dialog.show(.open, self.engine.last_opened_dir);
+            if (std.mem.eql(u8, ui, "open")) self.state.file_dialog.showBuiltin(.open, self.engine.last_opened_dir); // screenshots use the in-app browser
+            if (std.mem.eql(u8, ui, "open-native")) self.state.file_dialog.show(gpa, io, .open, self.engine.last_opened_dir); // tests: the OS dialog (or the fallback)
             if (std.mem.eql(u8, ui, "picker")) self.state.picker.show("Background", "set bg ", self.scene.view.bg, .{ .x = 820, .y = 110 });
         }
         return self;
@@ -307,6 +310,7 @@ pub const App = struct {
             const bg = st.getColor("render.background");
             if (startup or !std.mem.eql(u8, &bg, &self.scene.view.bg)) self.scene.view.bg = bg;
             self.scene.view.ambient_occlusion = st.getBool("render.ambient_occlusion");
+            self.state.file_dialog.prefer_native = std.mem.eql(u8, st.getKey("files.dialog").?.choice, "native");
             if (!self.headless and !startup and self.window.isDecorated() != st.getBool("window.decorations")) self.window.setDecorated(st.getBool("window.decorations"));
             self.scene.view.outline = st.getBool("render.outline");
             self.scene.view.quality = std.meta.stringToEnum(scene_mod.Quality, st.getKey("render.quality").?.choice) orelse .high;

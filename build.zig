@@ -399,6 +399,7 @@ fn linkWgpu(mod: *std.Build.Module, wgpu: *std.Build.Dependency, os: std.Target.
                 "propsys", "ole32",   "oleaut32", "advapi32", "kernel32",       "user32",
                 "gdi32",   "shell32", "uuid",
             }) |lib| mod.linkSystemLibrary(lib, .{});
+            mod.linkSystemLibrary("comdlg32", .{}); // native file dialog
         },
         else => unreachable,
     }

@@ -369,15 +369,15 @@ fn handleEdgeResize(ctx: *Context, W: f32, H: f32) void {
 fn menuAction(ctx: *Context, cmd: []const u8) void {
     const st = ctx.state;
     if (std.mem.eql(u8, cmd, "@open")) {
-        st.file_dialog.show(.open, ctx.engine.last_opened_dir orelse ctx.engine.home_dir);
+        st.file_dialog.show(ctx.gpa, ctx.engine.io, .open, ctx.engine.last_opened_dir orelse ctx.engine.home_dir);
         return;
     }
     if (std.mem.eql(u8, cmd, "@save-image")) {
-        st.file_dialog.show(.save_image, ctx.engine.last_opened_dir orelse ctx.engine.home_dir);
+        st.file_dialog.show(ctx.gpa, ctx.engine.io, .save_image, ctx.engine.last_opened_dir orelse ctx.engine.home_dir);
         return;
     }
     if (std.mem.eql(u8, cmd, "@save-session")) {
-        st.file_dialog.show(.save_session, ctx.engine.last_opened_dir orelse ctx.engine.home_dir);
+        st.file_dialog.show(ctx.gpa, ctx.engine.io, .save_session, ctx.engine.last_opened_dir orelse ctx.engine.home_dir);
         return;
     }
     if (std.mem.eql(u8, cmd, "@help")) {

@@ -8,8 +8,9 @@ const w = @import("widgets.zig");
 const theme = @import("theme.zig");
 const Engine = @import("../cmd/engine.zig").Engine;
 const log = @import("../log.zig");
+const native = @import("../platform/native_dialog.zig");
 
-pub const Mode = enum { open, save_image, save_session };
+pub const Mode = native.Mode;
 
 const Entry = struct { name: []u8, is_dir: bool, size: u64 };
 
@@ -27,12 +28,71 @@ pub const FileDialog = struct {
     error_buf: [256]u8 = @splat(0),
     needs_refresh: bool = true,
     focus_path: bool = false,
+    /// Environment for the native dialog (PATH, desktop), set by the app.
+    env: ?*const std.process.Environ.Map = null,
+    /// Prefer the OS dialog (setting files.dialog); the in-app browser is the fallback.
+    prefer_native: bool = true,
+    /// Native dialog in flight on a worker thread.
+    native_thread: ?std.Thread = null,
+    native_done: std.atomic.Value(bool) = .init(false),
+    native_result: native.Result = .{},
+    native_mode: Mode = .open,
+    native_dir: [std.fs.max_path_bytes]u8 = undefined,
+    native_dir_len: usize = 0,
 
     const structure_exts = [_][]const u8{ ".pdb", ".ent", ".cif", ".mmcif", ".sdf", ".sd", ".mol", ".mol2", ".zms", ".gz" };
 
     pub fn deinit(d: *FileDialog, gpa: std.mem.Allocator) void {
+        if (d.native_thread) |t| t.join();
+        if (d.native_result.path) |p| gpa.free(p);
         d.clearEntries(gpa);
         d.entries.deinit(gpa);
+    }
+
+    pub fn nativeBusy(d: *const FileDialog) bool {
+        return d.native_thread != null;
+    }
+
+    /// Start the OS dialog on a worker thread; false when none is available.
+    fn startNative(d: *FileDialog, gpa: std.mem.Allocator, io: std.Io, mode: Mode, start_dir: ?[]const u8) bool {
+        if (d.native_thread != null) return true;
+        if (!native.available(d.env, io)) return false;
+        d.native_mode = mode;
+        d.native_dir_len = 0;
+        if (start_dir) |sd| {
+            d.native_dir_len = @min(sd.len, d.native_dir.len);
+            @memcpy(d.native_dir[0..d.native_dir_len], sd[0..d.native_dir_len]);
+        }
+        d.native_done.store(false, .release);
+        d.native_result = .{};
+        d.native_thread = std.Thread.spawn(.{}, nativeMain, .{ d, gpa, io }) catch return false;
+        return true;
+    }
+
+    fn nativeMain(d: *FileDialog, gpa: std.mem.Allocator, io: std.Io) void {
+        const dir: ?[]const u8 = if (d.native_dir_len > 0) d.native_dir[0..d.native_dir_len] else null;
+        d.native_result = native.run(gpa, io, d.env, d.native_mode, dir);
+        d.native_done.store(true, .release);
+    }
+
+    /// Main thread: apply a finished native dialog (open / save the chosen file).
+    fn pollNative(d: *FileDialog, gpa: std.mem.Allocator, engine: *Engine) void {
+        if (d.native_thread == null or !d.native_done.load(.acquire)) return;
+        d.native_thread.?.join();
+        d.native_thread = null;
+        const r = d.native_result;
+        d.native_result = .{};
+        if (r.path) |p| {
+            defer gpa.free(p);
+            d.mode = d.native_mode;
+            d.confirm(engine, p);
+            d.open = false;
+        } else if (r.problem.len > 0) {
+            // fall back to the in-app browser
+            log.warn("file dialog: {s}; using the built-in browser", .{r.problem});
+            d.prefer_native = false;
+            d.showBuiltin(d.native_mode, if (d.native_dir_len > 0) d.native_dir[0..d.native_dir_len] else null);
+        }
     }
 
     fn clearEntries(d: *FileDialog, gpa: std.mem.Allocator) void {
@@ -46,7 +106,13 @@ pub const FileDialog = struct {
     }
 
     /// Open the dialog in `start_dir` (null = keep the last folder, else the current directory).
-    pub fn show(d: *FileDialog, mode: Mode, start_dir: ?[]const u8) void {
+    /// The OS dialog is used when available; otherwise the in-app browser.
+    pub fn show(d: *FileDialog, gpa: std.mem.Allocator, io: std.Io, mode: Mode, start_dir: ?[]const u8) void {
+        if (d.prefer_native and d.startNative(gpa, io, mode, start_dir)) return;
+        d.showBuiltin(mode, start_dir);
+    }
+
+    pub fn showBuiltin(d: *FileDialog, mode: Mode, start_dir: ?[]const u8) void {
         d.open = true;
         d.mode = mode;
         d.focus_path = mode != .open;
@@ -160,6 +226,7 @@ pub const FileDialog = struct {
     }
 
     pub fn draw(d: *FileDialog, gpa: std.mem.Allocator, engine: *Engine, font_ui: [*c]c.ImFont, font_mono: [*c]c.ImFont, s: f32) void {
+        d.pollNative(gpa, engine);
         if (!d.open) return;
         const io = engine.io;
         if (d.needs_refresh) d.refresh(gpa, io);

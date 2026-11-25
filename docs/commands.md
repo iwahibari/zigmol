@@ -516,6 +516,7 @@ Exit zigmol
 | `render.ambient_occlusion` | bool | `true` | Screen-space ambient occlusion |
 | `render.outline` | bool | `true` | Silhouette outlines |
 | `render.quality` | `low` / `medium` / `high` | `high` | Rendering quality preset |
+| `files.dialog` | `native` / `builtin` | `native` | File chooser: the OS dialog (zenity/kdialog on Linux, the Windows common dialog) or zigmol's built-in browser |
 | `window.decorations` | bool | `false` | Show the OS title bar (off: the menu bar holds the window controls and can drag the window) |
 | `mouse.zoom_invert` | bool | `false` | Invert the wheel zoom direction |
 | `agent.provider` | `anthropic` / `openai` / `claude-code` / `copilot` | `anthropic` | Chat route: Anthropic Messages API, an OpenAI-compatible endpoint, the Claude Code CLI (Claude subscription login), or GitHub Copilot (GitHub login) |
