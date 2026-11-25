@@ -79,6 +79,7 @@ pub fn main(init: std.process.Init) !void {
     opts.environ = init.environ_map;
     opts.socket_path = socket_path;
     if (init.environ_map.get("ZIGMOL_DEBUG_PICK")) |path| @import("render/mol_renderer.zig").MolRenderer.debug_dump_path = path;
+    if (init.environ_map.get("ZIGMOL_NO_CJK") != null) @import("ui/imgui.zig").disable_cjk = true;
     if (cli.golden_dir) |dir| {
         opts.headless = true;
         opts.config_dir = null; // golden renders must not depend on the user's setting.json

@@ -50,7 +50,11 @@ const cjk_candidates = if (@import("builtin").os.tag == .windows) [_][:0]const u
     "/System/Library/Fonts/ヒラギノ角ゴシック W4.ttc",
 };
 
+/// Set from the environment (ZIGMOL_NO_CJK) before the UI starts; skips the CJK fallback font.
+pub var disable_cjk: bool = false;
+
 fn findCjkFont() ?[:0]const u8 {
+    if (disable_cjk) return null;
     for (cjk_candidates) |path| {
         std.Io.Dir.cwd().access(std.Options.debug_io, path, .{}) catch continue;
         return path;
@@ -58,10 +62,32 @@ fn findCjkFont() ?[:0]const u8 {
     return null;
 }
 
+/// The CJK font file (10-20 MB) is memory-mapped instead of read: only the pages
+/// stb_truetype touches count toward RSS. Mapped once, shared by both merges.
+var cjk_map: ?[]align(std.heap.page_size_min) u8 = null;
+
+fn mapCjkFont(path: [:0]const u8) ?[]const u8 {
+    if (cjk_map) |m| return m;
+    if (@import("builtin").os.tag != .linux) {
+        const data = std.Io.Dir.cwd().readFileAlloc(std.Options.debug_io, path, std.heap.page_allocator, .limited(64 << 20)) catch return null;
+        cjk_map = @alignCast(data);
+        return data;
+    }
+    const io = std.Options.debug_io;
+    const file = std.Io.Dir.cwd().openFile(io, path, .{}) catch return null;
+    defer file.close(io);
+    const st = file.stat(io) catch return null;
+    const mapped = std.posix.mmap(null, @intCast(st.size), .{ .READ = true }, .{ .TYPE = .PRIVATE }, file.handle, 0) catch return null;
+    cjk_map = mapped;
+    return mapped;
+}
+
 fn mergeFont(fonts: [*c]c.ImFontAtlas, path: [:0]const u8) void {
+    const data = mapCjkFont(path) orelse return;
     const cfg = c.ImFontConfig_ImFontConfig();
     cfg.*.MergeMode = true;
-    _ = c.ImFontAtlas_AddFontFromFileTTF(fonts, path.ptr, 0, cfg, null);
+    cfg.*.FontDataOwnedByAtlas = false;
+    _ = c.ImFontAtlas_AddFontFromMemoryTTF(fonts, @ptrCast(@constCast(data.ptr)), @intCast(data.len), 0, cfg, null);
 }
 
 pub const Ui = struct {

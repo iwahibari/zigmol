@@ -82,6 +82,8 @@ pub fn build(b: *std.Build) void {
     linkWgpu(exe_mod, wgpu, os);
     linkPlatformLibs(exe_mod, os);
 
+    // release binaries ship without debug info (SPEC §10: distribution under 25 MB)
+    if (optimize == .fast or optimize == .small) exe_mod.strip = true;
     const exe = b.addExecutable(.{ .name = "zigmol", .root_module = exe_mod });
     b.installArtifact(exe);
 

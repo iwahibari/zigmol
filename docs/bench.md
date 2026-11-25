@@ -1,5 +1,13 @@
 # ベンチマーク
 
+## M4 時点の補足
+
+- リリースビルド（`-Doptimize=ReleaseFast`）はデバッグ情報を落とすようにし、配布物は 10.9 MB（M3 まで 31.6 MB）。
+- 日本語表示のためシステムの Noto Sans CJK（約 20 MB の .ttc）を ImGui に合成する。ファイルは読み込まず mmap するので
+  RSS 増は約 2 MB（読み込むと +40 MB）。起動は約 70 ms 増える（`ZIGMOL_NO_CJK=1` で無効化、1AON で 350 → 280 ms）。
+- IPC（`zigmol mcp` 用のソケット待受）とチャットはアイドル時にメモリも CPU も使わない。空シーンの RSS は 90 MB、
+  1AON 表示で 98 MB。
+
 ## M3 時点（G バッファ＋SSAO＋輪郭線＋FXAA あり、quality high）
 
 `zig build bench -Doptimize=ReleaseFast`、同じ測定機（Intel Iris Xe 内蔵GPU）、3D ビュー約 740x740 px。
