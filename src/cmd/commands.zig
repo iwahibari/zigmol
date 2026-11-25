@@ -332,6 +332,10 @@ fn cmdOpen(ctx: *Context, args: *Args) RunError!Result {
     eng.last_timing = timing;
     eng.clearHistory();
     eng.models_changed = true;
+    if (std.fs.path.dirname(s.source)) |dir| {
+        if (eng.last_opened_dir) |d| eng.gpa.free(d);
+        eng.last_opened_dir = eng.gpa.dupe(u8, dir) catch null;
+    }
     // startup.preset (setting.json) is applied to the first model; preset 1 is the default style itself
     const startup = eng.settings.getKey("startup.preset").?.integer;
     if (startup > 1 and startup <= presets.len and eng.scene.models.items.len == 1) {

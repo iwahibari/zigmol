@@ -16,6 +16,8 @@ const structure = @import("../core/structure.zig");
 const Settings = @import("../platform/settings.zig").Settings;
 const Chat = @import("../agent/chat.zig").Chat;
 const PluginManager = @import("../plugin/manager.zig").Manager;
+const Terminal = @import("../terminal/terminal.zig").Terminal;
+const vt_mod = @import("../terminal/vt.zig");
 const Picker = @import("color_picker.zig").Picker;
 const SettingsWindow = @import("settings_window.zig").SettingsWindow;
 const sequence = @import("sequence.zig");
@@ -47,6 +49,10 @@ pub const State = struct {
     history_pos: ?usize = null,
     /// Request keyboard focus on the input line next frame.
     focus_input: bool = false,
+    /// Keyboard goes to the terminal tab (set by clicking it).
+    terminal_focus: bool = false,
+    /// Mouse selection in progress in the terminal (history row/col of the anchor).
+    terminal_drag: bool = false,
 };
 
 /// Per-frame inputs from the app.
@@ -66,6 +72,10 @@ pub const Context = struct {
     rss_kb: ?u64,
     chat: *Chat,
     plugins: *PluginManager,
+    /// The terminal tab's shell (null until the tab is first shown).
+    terminal: ?*Terminal = null,
+    /// Output: the user pressed Enter on an exited shell.
+    restart_terminal: bool = false,
     /// Connected `zigmol mcp` clients (null = not listening).
     mcp_connections: ?u32 = null,
     /// Output: 3D view rectangle (logical pixels) and the mouse interaction that happened in it.
@@ -990,11 +1000,208 @@ fn drawCommandTab(ctx: *Context) void {
 }
 
 fn drawTerminalTab(ctx: *Context) void {
-    w.pushFont(ctx.font_ui, theme.font_small);
-    c.igPushTextWrapPos(0);
-    w.textColored(theme.text_muted, "Embedded OS shell (bash / PowerShell) arrives in M6.");
-    c.igPopTextWrapPos();
-    w.popFont();
+    const s = ctx.scale;
+    const st = ctx.state;
+    const term = ctx.terminal orelse {
+        w.pushFont(ctx.font_ui, theme.font_small);
+        w.textColored(theme.text_muted, "Starting the shell…");
+        w.popFont();
+        return;
+    };
+    w.pushFont(ctx.font_mono, theme.font_mono);
+    defer w.popFont();
+    const cw = w.textSize("M").x;
+    const lh = c.igGetTextLineHeight() + 2 * s;
+    const avail = c.igGetContentRegionAvail();
+    const cols: usize = @intFromFloat(@max(2, @floor(avail.x / cw)));
+    const rows: usize = @intFromFloat(@max(1, @floor(avail.y / lh)));
+    term.resize(cols, rows) catch {};
+    const origin = c.igGetCursorScreenPos();
+    const size = w.v2(@as(f32, @floatFromInt(cols)) * cw, @as(f32, @floatFromInt(rows)) * lh);
+    _ = c.igInvisibleButton("##terminal", size, 0);
+    const hovered = c.igIsItemHovered(0);
+    if (c.igIsItemActivated() or (hovered and c.igIsMouseClicked_Bool(0, false))) st.terminal_focus = true;
+    if (c.igIsMouseClicked_Bool(0, false) and !hovered) st.terminal_focus = false;
+    const dl = c.igGetWindowDrawList();
+    const vt = &term.vt;
+
+    // ---- mouse: wheel scrolls history, drag selects
+    if (hovered) {
+        const wheel = io_shim.zm_io_mouse_wheel();
+        if (wheel != 0) term.scroll(@intFromFloat(wheel * 3));
+        const mp = io_shim.mousePos();
+        const cx: usize = @intFromFloat(@max(0, @floor((mp.x - origin.x) / cw)));
+        const cy: usize = @intFromFloat(@max(0, @floor((mp.y - origin.y) / lh)));
+        const hy = term.topRow() + @min(cy, rows - 1);
+        const hx = @min(cx, cols);
+        if (c.igIsMouseClicked_Bool(0, false)) {
+            term.selection = .{ .y0 = hy, .x0 = hx, .y1 = hy, .x1 = hx };
+            st.terminal_drag = true;
+        }
+        if (st.terminal_drag and c.igIsMouseDown_Nil(0)) {
+            if (term.selection) |*sel| {
+                sel.y1 = hy;
+                sel.x1 = hx;
+            }
+        }
+    }
+    if (!c.igIsMouseDown_Nil(0)) st.terminal_drag = false;
+
+    // ---- keyboard (only when focused): characters, special keys, ctrl combos
+    if (st.terminal_focus) {
+        c.igSetNextFrameWantCaptureKeyboard(true);
+        const ctrl = io_shim.zm_io_key_ctrl();
+        const shift = io_shim.zm_io_key_shift();
+        const alt = io_shim.zm_io_key_alt();
+        if (!term.running() and c.igIsKeyPressed_Bool(c.ImGuiKey_Enter, false)) {
+            ctx.restart_terminal = true;
+        } else {
+            var chars: [64]c_uint = undefined;
+            const n = io_shim.zm_io_take_chars(&chars, chars.len);
+            if (!ctrl) for (chars[0..@intCast(n)]) |cp| term.typeChar(@intCast(cp));
+            const keys = [_]struct { key: c_uint, k: Terminal.Key }{
+                .{ .key = c.ImGuiKey_Enter, .k = .enter },         .{ .key = c.ImGuiKey_KeypadEnter, .k = .enter },
+                .{ .key = c.ImGuiKey_Backspace, .k = .backspace }, .{ .key = c.ImGuiKey_Tab, .k = .tab },
+                .{ .key = c.ImGuiKey_Escape, .k = .escape },       .{ .key = c.ImGuiKey_UpArrow, .k = .up },
+                .{ .key = c.ImGuiKey_DownArrow, .k = .down },      .{ .key = c.ImGuiKey_LeftArrow, .k = .left },
+                .{ .key = c.ImGuiKey_RightArrow, .k = .right },    .{ .key = c.ImGuiKey_Home, .k = .home },
+                .{ .key = c.ImGuiKey_End, .k = .end },             .{ .key = c.ImGuiKey_PageUp, .k = .page_up },
+                .{ .key = c.ImGuiKey_PageDown, .k = .page_down },  .{ .key = c.ImGuiKey_Insert, .k = .insert },
+                .{ .key = c.ImGuiKey_Delete, .k = .delete },       .{ .key = c.ImGuiKey_F1, .k = .f1 },
+                .{ .key = c.ImGuiKey_F2, .k = .f2 },               .{ .key = c.ImGuiKey_F3, .k = .f3 },
+                .{ .key = c.ImGuiKey_F4, .k = .f4 },               .{ .key = c.ImGuiKey_F5, .k = .f5 },
+                .{ .key = c.ImGuiKey_F6, .k = .f6 },               .{ .key = c.ImGuiKey_F7, .k = .f7 },
+                .{ .key = c.ImGuiKey_F8, .k = .f8 },               .{ .key = c.ImGuiKey_F9, .k = .f9 },
+                .{ .key = c.ImGuiKey_F10, .k = .f10 },             .{ .key = c.ImGuiKey_F11, .k = .f11 },
+                .{ .key = c.ImGuiKey_F12, .k = .f12 },
+            };
+            for (keys) |e| if (c.igIsKeyPressed_Bool(e.key, true)) {
+                if (shift and (e.k == .page_up or e.k == .page_down)) {
+                    term.scroll(if (e.k == .page_up) @intCast(rows) else -@as(i32, @intCast(rows)));
+                } else term.pressKey(e.k, shift, ctrl, alt);
+            };
+            if (ctrl) {
+                // Ctrl+Shift+C / V: copy & paste; other Ctrl+letter: control codes
+                if (shift and c.igIsKeyPressed_Bool(c.ImGuiKey_C, false)) {
+                    if (term.selectedText(ctx.gpa) catch null) |text| {
+                        defer ctx.gpa.free(text);
+                        var zb: [4096]u8 = undefined;
+                        c.igSetClipboardText(w.fmtZ(&zb, "{s}", .{text[0..@min(text.len, zb.len - 1)]}));
+                    }
+                } else if (shift and c.igIsKeyPressed_Bool(c.ImGuiKey_V, false)) {
+                    const clip = c.igGetClipboardText();
+                    if (clip != null) term.paste(std.mem.span(clip));
+                } else {
+                    var k: c_uint = c.ImGuiKey_A;
+                    while (k <= c.ImGuiKey_Z) : (k += 1) {
+                        if (c.igIsKeyPressed_Bool(k, true)) term.ctrlKey(@intCast('a' + (k - c.ImGuiKey_A)));
+                    }
+                    if (c.igIsKeyPressed_Bool(c.ImGuiKey_LeftBracket, true)) term.ctrlKey('[');
+                    if (c.igIsKeyPressed_Bool(c.ImGuiKey_Backslash, true)) term.ctrlKey('\\');
+                    if (c.igIsKeyPressed_Bool(c.ImGuiKey_RightBracket, true)) term.ctrlKey(']');
+                    if (c.igIsKeyPressed_Bool(c.ImGuiKey_Space, true)) term.ctrlKey(' ');
+                }
+            }
+        }
+    }
+
+    // ---- draw the grid
+    const default_fg = theme.col32(theme.text, 255);
+    const sel = term.selection;
+    for (0..rows) |y| {
+        const hist_y = term.topRow() + y;
+        const line = term.visibleRow(y);
+        const py = origin.y + @as(f32, @floatFromInt(y)) * lh;
+        var x: usize = 0;
+        while (x < cols and x < line.len) {
+            // run of cells with identical style
+            const cell = line[x];
+            var end = x + 1;
+            while (end < cols and end < line.len and sameStyle(line[end], cell)) end += 1;
+            const px = origin.x + @as(f32, @floatFromInt(x)) * cw;
+            const px1 = origin.x + @as(f32, @floatFromInt(end)) * cw;
+            var fg = if (cell.fg.set != 0) colorOf(cell.fg) else default_fg;
+            var bg: ?c.ImU32 = if (cell.bg.set != 0) colorOf(cell.bg) else null;
+            if (cell.attrs.inverse) {
+                const tmp = fg;
+                fg = bg orelse theme.col32(theme.panel_bg, 255);
+                bg = tmp;
+            }
+            if (cell.attrs.dim) fg = dimColor(fg);
+            if (cell.attrs.bold and cell.fg.set == 0) fg = theme.col32(theme.white, 255);
+            if (bg) |b| c.ImDrawList_AddRectFilled(dl, w.v2(px, py), w.v2(px1, py + lh), b, 0, 0);
+            // text (skip pure spaces)
+            var tb: [1024]u8 = undefined;
+            var tn: usize = 0;
+            var any = false;
+            for (line[x..end]) |cl| {
+                var ub: [4]u8 = undefined;
+                const un = std.unicode.utf8Encode(cl.ch, &ub) catch 1;
+                if (tn + un > tb.len) break;
+                @memcpy(tb[tn .. tn + un], ub[0..un]);
+                tn += un;
+                if (cl.ch != ' ') any = true;
+            }
+            if (any) c.ImDrawList_AddText_Vec2(dl, w.v2(px, py + s), fg, &tb, @as([*]const u8, &tb) + tn);
+            if (cell.attrs.underline) c.ImDrawList_AddLine(dl, w.v2(px, py + lh - 2 * s), w.v2(px1, py + lh - 2 * s), fg, 1, 0);
+            x = end;
+        }
+        // selection highlight
+        if (sel) |sl| {
+            var y0 = sl.y0;
+            var x0 = sl.x0;
+            var y1 = sl.y1;
+            var x1 = sl.x1;
+            if (y1 < y0 or (y1 == y0 and x1 < x0)) {
+                std.mem.swap(usize, &y0, &y1);
+                std.mem.swap(usize, &x0, &x1);
+            }
+            if (hist_y >= y0 and hist_y <= y1 and !(y0 == y1 and x0 == x1)) {
+                const sx0: usize = if (hist_y == y0) x0 else 0;
+                const sx1: usize = if (hist_y == y1) x1 else cols;
+                if (sx1 > sx0) c.ImDrawList_AddRectFilled(dl, w.v2(origin.x + @as(f32, @floatFromInt(sx0)) * cw, py), w.v2(origin.x + @as(f32, @floatFromInt(sx1)) * cw, py + lh), theme.col32(theme.accent, 70), 0, 0);
+            }
+        }
+    }
+    // cursor
+    if (vt.cursor_visible and term.scroll_offset == 0 and term.running()) {
+        const cur = vt.cursor();
+        const px = origin.x + @as(f32, @floatFromInt(cur.x)) * cw;
+        const py = origin.y + @as(f32, @floatFromInt(cur.y)) * lh;
+        if (st.terminal_focus) {
+            c.ImDrawList_AddRectFilled(dl, w.v2(px, py), w.v2(px + cw, py + lh), theme.col32(theme.text, 200), 0, 0);
+            const under = vt.row(cur.y)[cur.x];
+            if (under.ch != ' ') {
+                var ub: [4]u8 = undefined;
+                const un = std.unicode.utf8Encode(under.ch, &ub) catch 1;
+                c.ImDrawList_AddText_Vec2(dl, w.v2(px, py + s), theme.col32(theme.panel_bg, 255), &ub, @as([*]const u8, &ub) + un);
+            }
+        } else {
+            c.ImDrawList_AddRect(dl, w.v2(px, py), w.v2(px + cw, py + lh), theme.col32(theme.text, 160), 0, 1, 0);
+        }
+    }
+    if (term.scroll_offset > 0) {
+        var sb: [48]u8 = undefined;
+        const text = w.fmtZ(&sb, "[{d} rows back]", .{term.scroll_offset});
+        const ts = w.textSize(text);
+        c.ImDrawList_AddRectFilled(dl, w.v2(origin.x + size.x - ts.x - 12 * s, origin.y), w.v2(origin.x + size.x, origin.y + ts.y + 4 * s), theme.col32(theme.field_bg, 230), 4 * s, 0);
+        c.ImDrawList_AddText_Vec2(dl, w.v2(origin.x + size.x - ts.x - 6 * s, origin.y + 2 * s), theme.col32(theme.text_muted, 255), text.ptr, text.ptr + text.len);
+    }
+}
+
+fn sameStyle(a: vt_mod.Cell, b: vt_mod.Cell) bool {
+    return @as(u32, @bitCast(a.fg)) == @as(u32, @bitCast(b.fg)) and @as(u32, @bitCast(a.bg)) == @as(u32, @bitCast(b.bg)) and @as(u8, @bitCast(a.attrs)) == @as(u8, @bitCast(b.attrs));
+}
+
+fn colorOf(col: vt_mod.Color) c.ImU32 {
+    return theme.col32(.{ .r = col.r, .g = col.g, .b = col.b }, 255);
+}
+
+fn dimColor(col: c.ImU32) c.ImU32 {
+    const r = (col & 0xff) * 2 / 3;
+    const g = ((col >> 8) & 0xff) * 2 / 3;
+    const b = ((col >> 16) & 0xff) * 2 / 3;
+    return (col & 0xff000000) | (b << 16) | (g << 8) | r;
 }
 
 fn drawLogTab(ctx: *Context) void {

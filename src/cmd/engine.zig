@@ -355,6 +355,8 @@ pub const Engine = struct {
     /// Commands added by plugins (names and descriptions are owned by the registrant).
     dynamic: std.ArrayList(DynCommand) = .empty,
     plugin_hook: ?PluginHook = null,
+    /// Directory of the last opened structure file (terminal tab's working directory), gpa-owned.
+    last_opened_dir: ?[]u8 = null,
     /// Log every command result (headless runs, where there is no command tab).
     echo_results: bool = false,
     /// Latest analysis table (analysis tab).
@@ -384,6 +386,7 @@ pub const Engine = struct {
         self.pending_saves.deinit(self.gpa);
         self.dynamic.deinit(self.gpa);
         self.results.deinit(self.gpa);
+        if (self.last_opened_dir) |d| self.gpa.free(d);
         self.arena_state.deinit();
     }
 

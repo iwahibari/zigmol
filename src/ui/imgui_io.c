@@ -33,6 +33,16 @@ void zm_io_mouse_pos(float* x, float* y) {
 float zm_io_mouse_wheel(void) { return igGetIO_Nil()->MouseWheel; }
 bool zm_io_key_ctrl(void) { return igGetIO_Nil()->KeyCtrl; }
 bool zm_io_key_shift(void) { return igGetIO_Nil()->KeyShift; }
+bool zm_io_key_alt(void) { return igGetIO_Nil()->KeyAlt; }
+/* Move queued text input (from the char callback) into `out`, clearing the queue (terminal tab). */
+int zm_io_take_chars(unsigned int* out, int cap) {
+    ImGuiIO* io = igGetIO_Nil();
+    int n = io->InputQueueCharacters.Size;
+    if (n > cap) n = cap;
+    for (int i = 0; i < n; i++) out[i] = (unsigned int)io->InputQueueCharacters.Data[i];
+    io->InputQueueCharacters.Size = 0;
+    return n;
+}
 
 /* --- InputText with history/completion callbacks.
  * ImGuiInputTextCallbackData also embeds ImGuiContext*, so the callback is

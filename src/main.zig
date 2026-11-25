@@ -33,6 +33,7 @@ const usage =
     \\  --ui <command|log|view|settings|picker>  test hook: initial tab / window for screenshots
     \\  --ask "<message>"                   test hook: send one chat message, print the transcript, exit
     \\  --plugin-dir <dir>                  also load plugins from <dir>/*/plugin.toml with permissions pre-approved
+    \\  zigmol open <file>                  open a file in the already running window (used from the terminal tab)
     \\  --bench                             open, rotate 300 frames without vsync, print JSON
     \\  --render <file.png|.ppm>            headless: render the view at --size, write it, exit
     \\  --golden <dir> [--update-golden]    headless: run the golden image tests in <dir>
@@ -69,6 +70,24 @@ pub fn main(init: std.process.Init) !void {
     const socket_path: ?[]const u8 = ipc.socketPath(&socket_buf, init.io, init.environ_map) catch null;
     if (cli.mcp) {
         try mcp.serve(init.gpa, init.io, socket_path orelse return error.NoSocketPath);
+        return;
+    }
+    if (cli.open_remote) |file| {
+        // `zigmol open model.cif` from the terminal tab: open in the running window
+        var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const abs: []const u8 = if (std.Io.Dir.cwd().realPathFile(init.io, file, &abs_buf)) |n| abs_buf[0..n] else |_| file;
+        var js: std.Io.Writer.Allocating = .init(init.gpa);
+        defer js.deinit();
+        const open_cmd = try std.fmt.allocPrint(init.gpa, "open \"{s}\"", .{abs});
+        defer init.gpa.free(open_cmd);
+        try js.writer.print("{{\"commands\":[{f}]}}", .{std.json.fmt(open_cmd, .{})});
+        const resp = ipc.call(init.gpa, init.io, socket_path orelse return error.NoSocketPath, "run_commands", js.written()) catch |e| {
+            std.debug.print("zigmol open: no running zigmol window ({s})\n", .{@errorName(e)});
+            std.process.exit(1);
+        };
+        defer init.gpa.free(resp.text);
+        std.debug.print("{s}\n", .{if (resp.ok) "opened in the running window" else resp.text});
+        if (!resp.ok) std.process.exit(1);
         return;
     }
 
@@ -120,6 +139,8 @@ pub const Cli = struct {
     golden_dir: ?[]const u8 = null,
     mcp: bool = false,
     update_golden: bool = false,
+    /// `zigmol open <file>`: forward to the running window.
+    open_remote: ?[]const u8 = null,
 };
 
 pub fn parseArgs(args: []const [:0]const u8) ParseError!Cli {
@@ -204,6 +225,9 @@ pub fn parseArgs(args: []const [:0]const u8) ParseError!Cli {
             return error.InvalidArgument;
         } else if (std.mem.eql(u8, a, "mcp") and opts.file == null) {
             cli.mcp = true;
+        } else if (std.mem.eql(u8, a, "open") and opts.file == null and i + 1 < args.len) {
+            i += 1;
+            cli.open_remote = args[i];
         } else {
             opts.file = a;
         }
@@ -267,6 +291,9 @@ test {
     _ = @import("core/analysis.zig");
     _ = @import("io/sdf.zig");
     _ = @import("io/session.zig");
+    _ = @import("terminal/vt.zig");
+    _ = @import("terminal/pty.zig");
+    _ = @import("terminal/terminal.zig");
     _ = @import("io/mol2.zig");
     _ = @import("render/surface.zig");
 }

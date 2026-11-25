@@ -32,6 +32,8 @@ const overlay_mod = @import("render/overlay.zig");
 const labels_mod = @import("render/labels.zig");
 const surface_mod = @import("render/surface.zig");
 const SurfaceJobs = @import("render/surface_jobs.zig").Jobs;
+const terminal_mod = @import("terminal/terminal.zig");
+const Terminal = terminal_mod.Terminal;
 const elements = @import("core/elements.zig");
 const tools = @import("agent/tools.zig");
 const Chat = @import("agent/chat.zig").Chat;
@@ -101,6 +103,8 @@ pub const App = struct {
     chat: Chat,
     plugins: PluginManager,
     surface_jobs: SurfaceJobs,
+    /// Created the first time the terminal tab is opened (docs/SPEC.md §5).
+    terminal: ?*Terminal = null,
     /// Per structure (keyed by pointer): hash of the surfaced atoms + coords and the build generation.
     surface_state: std.AutoHashMapUnmanaged(usize, SurfaceState) = .empty,
     ipc_server: ?*ipc.Server = null,
@@ -243,6 +247,7 @@ pub const App = struct {
         self.plugins.deinit();
         self.surface_jobs.deinit();
         self.surface_state.deinit(self.gpa);
+        if (self.terminal) |t| t.deinit();
         self.bridge.deinit();
         self.empty_env.deinit();
         if (!self.headless) self.ui.deinit();
@@ -444,6 +449,9 @@ pub const App = struct {
                 if (self.settings.poll()) self.applySettings(false);
             }
             self.chat.poll();
+            if (self.terminal) |t| if (t.poll() catch false) {
+                self.pending_frames = @max(self.pending_frames, 2);
+            };
             if (!self.plugins.idle() or self.surface_jobs.pending()) self.pending_frames = @max(self.pending_frames, 1);
             if (self.bridge.pending()) {
                 _ = self.bridge.drain(self.toolHost());
@@ -531,6 +539,35 @@ pub const App = struct {
             d.measures = false;
             try self.syncMeasures();
         }
+    }
+
+    /// Shell from setting terminal.shell, else the OS default; cwd = folder of the last opened file, else HOME.
+    fn startTerminal(self: *App) void {
+        const environ = self.opts.environ orelse &self.empty_env;
+        var shell_buf: [512]u8 = undefined;
+        const setting = (self.settings.getKey("terminal.shell") orelse settings_mod.Value{ .string = "" }).string;
+        const shell = if (setting.len > 0) setting else terminal_mod.defaultShell(&shell_buf, environ);
+        const cwd: []const u8 = self.engine.last_opened_dir orelse (environ.get("HOME") orelse environ.get("USERPROFILE") orelse ".");
+        const t = Terminal.init(self.gpa, self.io, shell, cwd) catch |e| {
+            log.err("terminal: {s}", .{@errorName(e)});
+            return;
+        };
+        t.start(environ, Window.postEmptyEvent) catch |e| {
+            log.err("terminal: cannot start {s}: {s}", .{ shell, @errorName(e) });
+            t.deinit();
+            return;
+        };
+        log.info("terminal: {s} in {s}", .{ shell, cwd });
+        self.terminal = t;
+    }
+
+    /// Restart the shell after it exited (Enter in the terminal tab).
+    pub fn restartTerminal(self: *App) void {
+        if (self.terminal) |t| {
+            t.deinit();
+            self.terminal = null;
+        }
+        self.startTerminal();
     }
 
     /// Start background surface builds for models whose surfaced atoms or coordinates changed.
@@ -781,6 +818,9 @@ pub const App = struct {
         const frame_opt = try self.gpu.beginFrame();
         const fr = frame_opt orelse return;
 
+        // the terminal tab starts its shell the first time it is shown
+        if (self.state.lower_tab == .terminal and self.terminal == null) self.startTerminal();
+
         // --- UI layout first: it yields the 3D view rectangle and the mouse input in it.
         self.ui.newFrame();
         var ctx: layout.Context = .{
@@ -799,9 +839,11 @@ pub const App = struct {
             .rss_kb = self.rss_kb,
             .chat = &self.chat,
             .plugins = &self.plugins,
+            .terminal = self.terminal,
             .mcp_connections = if (self.ipc_server) |srv| srv.connections.load(.monotonic) else null,
         };
         layout.draw(&ctx);
+        if (ctx.restart_terminal) self.restartTerminal();
         if (self.opts.pick_test) |pt| {
             if (self.frame_count == 2) ctx.view_input.click = .{ .x = pt[0], .y = pt[1] };
         }

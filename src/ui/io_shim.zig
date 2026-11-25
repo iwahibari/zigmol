@@ -13,6 +13,8 @@ pub extern fn zm_io_mouse_pos(x: *f32, y: *f32) void;
 pub extern fn zm_io_mouse_wheel() f32;
 pub extern fn zm_io_key_ctrl() bool;
 pub extern fn zm_io_key_shift() bool;
+pub extern fn zm_io_key_alt() bool;
+pub extern fn zm_io_take_chars(out: [*]c_uint, cap: c_int) c_int;
 
 pub fn mouseDelta() c.ImVec2 {
     var d: c.ImVec2 = .{ .x = 0, .y = 0 };
