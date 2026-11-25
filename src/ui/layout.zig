@@ -653,7 +653,7 @@ fn drawViewTab(ctx: *Context) void {
     c.igSetCursorScreenPos(w.v2(x0, y));
     w.pushFont(ctx.font_ui, theme.font_small);
     c.igPushTextWrapPos(0);
-    w.textColored(theme.text_muted, "Applies to the selection, or to everything when nothing is selected. Every action is recorded in log as a command. Cartoon, surface and the effects render from M3/M6.");
+    w.textColored(theme.text_muted, "Applies to the selection, or to everything when nothing is selected. Every action is recorded in log as a command. Surface rendering arrives in M6; shadows are not rendered yet.");
     c.igPopTextWrapPos();
     w.popFont();
 }
