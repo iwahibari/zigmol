@@ -44,6 +44,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - ファイル選択は src/ui/file_dialog.zig（自前の ImGui ブラウザ）。--ui open で表示できる。
 - chat の API キーは chat タブの Log in から入力し、記憶する場合は設定ディレクトリの credentials.json（0600）に書く。
   setting.json とログには決して書かない。
+- サブスクリプション経路（agent.provider = claude-code、src/agent/claude_code.zig）: ログインは Claude Code CLI の
+  `claude auth login` を terminal タブで実行する（OAuth は CLI 任せ）。ターンは `claude -p --output-format stream-json`
+  を起動し、--mcp-config で `zigmol mcp` だけをツールとして渡す。テストは tests/agent/fake_claude.py
+  （`setting agent.claude_command <path>`）で CLI なしに通せる。
 
 ## 設計ルール
 - 状態変更は必ずコマンド層(src/cmd)を通す。UI・チャット・プラグインからシーン状態を直接書き換えない。

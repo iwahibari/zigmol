@@ -82,6 +82,8 @@ pub const Context = struct {
     terminal: ?*Terminal = null,
     /// Output: the user pressed Enter on an exited shell.
     restart_terminal: bool = false,
+    /// Output: a command line to type into the terminal tab (static text).
+    terminal_input: ?[]const u8 = null,
     /// Connected `zigmol mcp` clients (null = not listening).
     mcp_connections: ?u32 = null,
     /// Output: 3D view rectangle (logical pixels) and the mouse interaction that happened in it.
@@ -921,12 +923,38 @@ fn drawChatLogin(ctx: *Context) void {
     c.igSetCursorScreenPos(w.v2(x0 + pad, y0 + 30 * s));
     const provider = ctx.settings.getKey("agent.provider").?.choice;
     var cb: [128]u8 = undefined;
-    const providers = [_]struct { key: []const u8, label: []const u8 }{ .{ .key = "anthropic", .label = "Anthropic" }, .{ .key = "openai", .label = "OpenAI" } };
+    const providers = [_]struct { key: []const u8, label: []const u8 }{ .{ .key = "claude-code", .label = "Claude subscription" }, .{ .key = "anthropic", .label = "Anthropic API key" }, .{ .key = "openai", .label = "OpenAI API key" } };
     for (providers, 0..) |p, i| {
         if (i > 0) c.igSameLine(0, 4 * s);
         if (w.chip(w.fmtZ(&cb, "##login-prov-{d}", .{i}), p.label, std.mem.eql(u8, provider, p.key), s)) {
             _ = ctx.engine.run(.gui, w.fmtZ(&cb, "setting agent.provider {s}", .{p.key}));
         }
+    }
+    if (chat.usesClaudeCode()) {
+        // OAuth login is done by the Claude Code CLI itself (browser); zigmol only checks the status
+        c.igSetCursorScreenPos(w.v2(x0 + pad, y0 + 62 * s));
+        if (w.outlineButton("##login-claude", "log in with Claude", s)) {
+            var lb: [256]u8 = undefined;
+            const line = chat.claudeLoginCommand(&lb);
+            // static copy for the app (the buffer above dies with this frame)
+            const S = struct {
+                var line_buf: [256]u8 = undefined;
+            };
+            @memcpy(S.line_buf[0..line.len], line);
+            ctx.terminal_input = S.line_buf[0..line.len];
+            chat.login_message = "Finish the login in the terminal tab (a browser window opens), then press Check";
+        }
+        c.igSameLine(0, 8 * s);
+        if (w.outlineButton("##login-check", "check", s)) chat.recheckClaude();
+        c.igSetCursorScreenPos(w.v2(x0 + pad, y0 + 94 * s));
+        w.pushFont(ctx.font_ui, theme.font_small);
+        c.igPushTextWrapPos(x1 - pad);
+        if (chat.login_message.len > 0) w.textColored(if (chat.key_state == .ok) theme.cmd_green else theme.text_dim, chat.login_message) else w.textColored(theme.text_dim, "Uses the Claude Code CLI with your claude.ai subscription; zigmol never sees the token.");
+        c.igPopTextWrapPos();
+        w.popFont();
+        c.igSetCursorScreenPos(w.v2(x0, y0 + box_h));
+        c.igDummy(w.v2(0, 8 * s));
+        return;
     }
     c.igSameLine(0, 12 * s);
     w.pushFont(ctx.font_ui, theme.font_small);
@@ -969,7 +997,11 @@ fn drawChatTab(ctx: *Context) void {
     const chat = ctx.chat;
     // header: provider/model, key state, actions
     w.pushFont(ctx.font_ui, theme.font_small);
-    const key_text: []const u8 = switch (chat.key_state) {
+    const key_text: []const u8 = if (chat.usesClaudeCode()) switch (chat.key_state) {
+        .ok => "logged in",
+        .missing => "not logged in",
+        .unknown => "checking login…",
+    } else switch (chat.key_state) {
         .ok => "key ok",
         .missing => "no API key",
         .unknown => "key not checked",

@@ -167,6 +167,8 @@ pub const App = struct {
         self.bridge = Bridge.init(gpa, io);
         if (!opts.headless) self.bridge.wake = Window.postEmptyEvent;
         self.chat = Chat.init(gpa, io, &self.bridge, &self.settings, opts.environ orelse &self.empty_env);
+        self.chat.socket_path = if (self.settings.getBool("agent.mcp_enabled")) opts.socket_path else null;
+        self.chat.probeKey();
         self.plugins = PluginManager.init(gpa, io, &self.bridge, &self.engine, &self.scene, &self.settings, opts.plugin_log);
         self.engine.plugin_hook = .{ .ctx = &self.plugins, .run = PluginManager.hookRun };
         self.scene.default_repr = opts.repr;
@@ -848,6 +850,16 @@ pub const App = struct {
         };
         layout.draw(&ctx);
         if (ctx.restart_terminal) self.restartTerminal();
+        if (ctx.terminal_input) |line| {
+            // "Log in with Claude": run the CLI's login in the terminal tab
+            self.state.lower_tab = .terminal;
+            if (self.terminal == null or !self.terminal.?.running()) self.restartTerminal();
+            if (self.terminal) |t| {
+                t.write(line);
+                t.write("\n");
+                self.state.terminal_focus = true;
+            }
+        }
         if (self.opts.pick_test) |pt| {
             if (self.frame_count == 2) ctx.view_input.click = .{ .x = pt[0], .y = pt[1] };
         }

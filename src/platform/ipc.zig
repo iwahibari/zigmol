@@ -75,12 +75,15 @@ pub const Server = struct {
         st.shutdown(self.io, .both) catch {};
         self.listener.socket.close(self.io);
         if (self.thread) |t| t.join();
-        // wake every connection thread and wait for it
+        // wake every live connection thread and wait for it; sockets are closed here, not by the threads
         self.conns_mutex.lockUncancelable(self.io);
-        for (self.conns.items) |cn| cn.stream.shutdown(self.io, .both) catch {};
+        for (self.conns.items) |cn| if (!cn.done.load(.acquire)) {
+            cn.stream.shutdown(self.io, .both) catch {};
+        };
         self.conns_mutex.unlock(self.io);
         for (self.conns.items) |cn| {
             cn.thread.join();
+            cn.stream.close(self.io);
             self.gpa.destroy(cn.done);
         }
         self.conns.deinit(self.gpa);
@@ -114,6 +117,7 @@ pub const Server = struct {
                 if (self.conns.items[i].done.load(.acquire)) {
                     const cn = self.conns.swapRemove(i);
                     cn.thread.join();
+                    cn.stream.close(self.io);
                     self.gpa.destroy(cn.done);
                 } else i += 1;
             }
@@ -126,7 +130,7 @@ pub const Server = struct {
         _ = self.connections.fetchAdd(1, .monotonic);
         defer _ = self.connections.fetchSub(1, .monotonic);
         defer done.store(true, .release);
-        defer stream.close(self.io);
+        // the stream is closed by the server (reaping or stop), never here
         const rbuf = self.gpa.alloc(u8, max_line) catch return;
         defer self.gpa.free(rbuf);
         var wbuf: [64 * 1024]u8 = undefined;

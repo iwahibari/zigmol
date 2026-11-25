@@ -498,7 +498,9 @@ Exit zigmol
 | `render.outline` | bool | `true` | Silhouette outlines |
 | `render.quality` | `low` / `medium` / `high` | `high` | Rendering quality preset |
 | `mouse.zoom_invert` | bool | `false` | Invert the wheel zoom direction |
-| `agent.provider` | `anthropic` / `openai` | `anthropic` | Chat API format: Anthropic Messages API, or an OpenAI-compatible chat/completions endpoint |
+| `agent.provider` | `anthropic` / `openai` / `claude-code` | `anthropic` | Chat route: Anthropic Messages API, an OpenAI-compatible endpoint, or the Claude Code CLI (Claude subscription login) |
+| `agent.claude_command` | string | `claude` | Claude Code CLI used by the claude-code provider |
+| `agent.claude_model` | string | `` | Model passed to Claude Code (empty = its default) |
 | `agent.model` | string | `claude-sonnet-5-5` | Model id sent to the API |
 | `agent.endpoint` | string | `` | Base URL for an OpenAI-compatible server (empty = api.anthropic.com / api.openai.com) |
 | `agent.api_key_command` | string | `` | Shell-free command whose stdout is the API key (e.g. `secret-tool lookup service zigmol`); empty = ANTHROPIC_API_KEY / OPENAI_API_KEY |

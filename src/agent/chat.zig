@@ -9,6 +9,7 @@ const Bridge = @import("bridge.zig").Bridge;
 const Settings = @import("../platform/settings.zig").Settings;
 const registry = @import("../cmd/registry.zig");
 const log = @import("../log.zig");
+const claude_code = @import("claude_code.zig");
 
 pub const Role = enum { user, assistant, tool, status, err };
 
@@ -43,6 +44,19 @@ pub const Chat = struct {
     cred_openai: ?[]u8 = null,
     /// Feedback line for the chat tab's login box (static text).
     login_message: []const u8 = "",
+    // ---- claude-code provider (Claude subscription through the Claude Code CLI)
+    socket_path: ?[]const u8 = null,
+    exe_path: ?[:0]u8 = null,
+    cc_status: claude_code.Status = .{},
+    cc_probed: bool = false,
+    /// Session id of the running conversation (gpa-owned) for `--resume`.
+    cc_session: ?[]u8 = null,
+    cc_task: ?std.Thread = null,
+    cc_task_done: std.atomic.Value(bool) = .init(false),
+    cc_task_kind: enum { status, logout } = .status,
+    cc_task_result: claude_code.Status = .{},
+    /// Command snapshot for the task thread (settings are main-thread only).
+    cc_task_cmd: [256]u8 = @splat(0),
     /// Provider/model shown in the footer (copied from settings at init / turn start).
     label: [96]u8 = @splat(0),
     label_len: usize = 0,
@@ -52,8 +66,60 @@ pub const Chat = struct {
         var c: Chat = .{ .gpa = gpa, .io = io, .bridge = bridge, .settings = settings, .env = env, .hist_arena = std.heap.ArenaAllocator.init(gpa) };
         c.refreshLabel();
         c.loadCredentials();
-        c.probeKey();
+        c.exe_path = std.process.executablePathAlloc(io, gpa) catch null;
+        // probeKey() is called by the owner once the Chat sits at its final address (it may start a thread)
         return c;
+    }
+
+    pub fn usesClaudeCode(self: *const Chat) bool {
+        return std.mem.eql(u8, self.settings.getKey("agent.provider").?.choice, "claude-code");
+    }
+
+    fn claudeCommand(self: *const Chat) []const u8 {
+        const cmd = self.settings.getKey("agent.claude_command").?.string;
+        return if (cmd.len > 0) cmd else "claude";
+    }
+
+    /// Start a background `claude auth status` (or logout) when none is running.
+    fn startClaudeTask(self: *Chat, kind: @TypeOf(self.cc_task_kind)) void {
+        if (self.cc_task != null) return;
+        self.cc_task_kind = kind;
+        const cmd = self.claudeCommand();
+        @memset(&self.cc_task_cmd, 0);
+        @memcpy(self.cc_task_cmd[0..@min(cmd.len, self.cc_task_cmd.len - 1)], cmd[0..@min(cmd.len, self.cc_task_cmd.len - 1)]);
+        self.cc_task_done.store(false, .release);
+        self.cc_task = std.Thread.spawn(.{}, claudeTaskMain, .{self}) catch null;
+    }
+
+    fn claudeTaskMain(self: *Chat) void {
+        const cmd = std.mem.sliceTo(&self.cc_task_cmd, 0);
+        if (self.cc_task_kind == .logout) claude_code.logout(self.gpa, self.io, cmd);
+        self.cc_task_result = claude_code.status(self.gpa, self.io, cmd);
+        self.cc_task_done.store(true, .release);
+    }
+
+    /// Main thread: collect a finished status/logout task.
+    fn pollClaudeTask(self: *Chat) void {
+        if (self.cc_task == null or !self.cc_task_done.load(.acquire)) return;
+        self.cc_task.?.join();
+        self.cc_task = null;
+        self.cc_status = self.cc_task_result;
+        self.cc_probed = true;
+        if (self.usesClaudeCode()) {
+            self.key_state = if (self.cc_status.logged_in) .ok else .missing;
+            self.login_message = if (self.cc_status.problem.len > 0) self.cc_status.problem else if (self.cc_status.logged_in) "Logged in with your Claude subscription" else if (self.cc_task_kind == .logout) "Logged out" else "Not logged in: use Log in with Claude (the terminal tab runs `claude auth login`)";
+            self.refreshLabel();
+        }
+    }
+
+    /// Re-check the Claude Code login (after `claude auth login` in the terminal tab).
+    pub fn recheckClaude(self: *Chat) void {
+        self.startClaudeTask(.status);
+    }
+
+    /// Shell command the terminal tab runs to log in with the Claude subscription.
+    pub fn claudeLoginCommand(self: *const Chat, buf: []u8) []const u8 {
+        return std.fmt.bufPrint(buf, "{s} auth login", .{self.claudeCommand()}) catch "claude auth login";
     }
 
     pub fn deinit(self: *Chat) void {
@@ -66,6 +132,9 @@ pub const Chat = struct {
         if (self.key) |k| self.gpa.free(k);
         if (self.cred_anthropic) |k| self.gpa.free(k);
         if (self.cred_openai) |k| self.gpa.free(k);
+        if (self.cc_task) |t| t.join();
+        if (self.cc_session) |sid| self.gpa.free(sid);
+        if (self.exe_path) |p| self.gpa.free(p);
         self.gpa.free(self.system_prompt);
     }
 
@@ -154,6 +223,11 @@ pub const Chat = struct {
     /// Forget the current provider's key (memory and credentials file).
     pub fn logout(self: *Chat) void {
         if (self.isBusy()) return;
+        if (self.usesClaudeCode()) {
+            self.login_message = "Logging out…";
+            self.startClaudeTask(.logout);
+            return;
+        }
         const provider = self.settings.getKey("agent.provider").?.choice;
         self.setCred(provider, null);
         self.saveCredentials() catch {};
@@ -166,6 +240,11 @@ pub const Chat = struct {
 
     /// Cheap key check for the UI (no command is run): credentials, environment, endpoint.
     pub fn probeKey(self: *Chat) void {
+        if (self.usesClaudeCode()) {
+            self.key_state = if (self.cc_probed) (if (self.cc_status.logged_in) .ok else .missing) else .unknown;
+            if (!self.cc_probed) self.startClaudeTask(.status);
+            return;
+        }
         if (self.key != null) {
             self.key_state = .ok;
             return;
@@ -198,12 +277,16 @@ pub const Chat = struct {
     fn refreshLabel(self: *Chat) void {
         const provider = self.settings.getKey("agent.provider").?.choice;
         const model = self.settings.getKey("agent.model").?.string;
-        const text = std.fmt.bufPrint(&self.label, "{s}: {s}", .{ provider, model }) catch "agent";
+        const text = if (std.mem.eql(u8, provider, "claude-code"))
+            (if (self.cc_status.logged_in) std.fmt.bufPrint(&self.label, "Claude subscription: {s}", .{self.cc_status.email()}) catch "Claude subscription" else std.fmt.bufPrint(&self.label, "Claude subscription (Claude Code)", .{}) catch "Claude")
+        else
+            std.fmt.bufPrint(&self.label, "{s}: {s}", .{ provider, model }) catch "agent";
         self.label_len = text.len;
     }
 
     /// Main thread: reap a finished worker thread (call once per frame).
     pub fn poll(self: *Chat) void {
+        self.pollClaudeTask();
         if (self.finished.load(.acquire)) {
             if (self.worker) |t| t.join();
             self.worker = null;
@@ -253,6 +336,8 @@ pub const Chat = struct {
         self.entries.clearRetainingCapacity();
         self.history.clearRetainingCapacity();
         _ = self.hist_arena.reset(.retain_capacity);
+        if (self.cc_session) |sid| self.gpa.free(sid);
+        self.cc_session = null;
     }
 
     // ---------------------------------------------------------------- worker
@@ -282,6 +367,7 @@ pub const Chat = struct {
     }
 
     fn runTurn(self: *Chat) !void {
+        if (self.usesClaudeCode()) return self.runClaudeTurn();
         const key = try self.resolveKey();
         const provider = std.meta.stringToEnum(llm.Provider, self.settings.getKey("agent.provider").?.choice) orelse .anthropic;
         const cfg: llm.Config = .{
@@ -381,6 +467,87 @@ pub const Chat = struct {
             }
         }
         self.addEntry(.status, "(stopped after 12 tool rounds)");
+    }
+
+    // ---- claude-code route
+
+    fn ccOnTool(ctx: ?*anyopaque, name: []const u8, input_json: []const u8) void {
+        const self: *Chat = @ptrCast(@alignCast(ctx));
+        const short = if (std.mem.startsWith(u8, name, "mcp__zigmol__")) name["mcp__zigmol__".len..] else name;
+        self.showCall(.{ .id = "", .name = short, .args_json = input_json });
+        // the next text starts a fresh assistant entry
+        self.addEntry(.assistant, "");
+    }
+
+    fn ccOnResult(ctx: ?*anyopaque, text: []const u8, is_error: bool) void {
+        const self: *Chat = @ptrCast(@alignCast(ctx));
+        var buf: [600]u8 = undefined;
+        const n = @min(text.len, 400);
+        self.addEntry(if (is_error) .err else .status, std.fmt.bufPrint(&buf, "  {s}{s}", .{ text[0..n], if (text.len > n) "…" else "" }) catch "  …");
+        self.dropEmptyAssistant();
+        self.addEntry(.assistant, "");
+    }
+
+    fn runClaudeTurn(self: *Chat) !void {
+        const exe = self.exe_path orelse {
+            self.addEntry(.err, "cannot locate the zigmol executable for the MCP server");
+            return;
+        };
+        const socket = self.socket_path orelse {
+            self.addEntry(.err, "the MCP socket is disabled (setting agent.mcp_enabled); the claude-code route needs it");
+            return;
+        };
+        var arena_state = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var mcp: std.Io.Writer.Allocating = .init(arena);
+        try mcp.writer.print("{{\"mcpServers\":{{\"zigmol\":{{\"type\":\"stdio\",\"command\":{f},\"args\":[\"mcp\"],\"env\":{{\"ZIGMOL_SOCKET\":{f}}}}}}}}}", .{ std.json.fmt(exe, .{}), std.json.fmt(socket, .{}) });
+        const prompt = blk: {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            const last = self.history.items[self.history.items.len - 1];
+            break :blk try arena.dupe(u8, last.user);
+        };
+        log.info("chat: turn {d} through Claude Code{s}", .{ self.turns + 1, if (self.cc_session != null) " (resumed session)" else "" });
+        var begin = try self.bridge.call("_begin_turn", "{}");
+        begin.deinit(self.gpa);
+        defer {
+            if (self.bridge.call("_end_turn", "{}")) |r| {
+                var rr = r;
+                rr.deinit(self.gpa);
+            } else |_| {}
+        }
+        self.turns += 1;
+        self.addEntry(.assistant, "");
+        const sink: claude_code.Sink = .{ .ctx = self, .on_text = onText, .on_tool_use = ccOnTool, .on_tool_result = ccOnResult, .cancelled = isCancelled };
+        var result = claude_code.runTurn(self.gpa, self.io, .{
+            .cmd = self.claudeCommand(),
+            .prompt = prompt,
+            .system_prompt = self.system_prompt,
+            .resume_id = self.cc_session,
+            .mcp_config = mcp.written(),
+            .model = self.settings.getKey("agent.claude_model").?.string,
+        }, sink) catch |e| {
+            self.dropEmptyAssistant();
+            var buf: [256]u8 = undefined;
+            self.addEntry(.err, std.fmt.bufPrint(&buf, "cannot run Claude Code ({s}): {s}", .{ self.claudeCommand(), if (e == error.FileNotFound) "not found; install it or set agent.claude_command" else @errorName(e) }) catch "cannot run Claude Code");
+            return;
+        };
+        defer if (result.session_id) |sid| self.gpa.free(sid);
+        self.dropEmptyAssistant();
+        if (result.session_id) |sid| {
+            if (self.cc_session) |old| self.gpa.free(old);
+            self.cc_session = try self.gpa.dupe(u8, sid);
+        }
+        if (result.cancelled) {
+            self.addEntry(.status, "stopped");
+            return;
+        }
+        if (result.is_error) {
+            self.addEntry(.err, result.errorText());
+            // a failed login shows up here: re-probe so the login box reappears
+            self.startClaudeTask(.status);
+        }
     }
 
     fn dropEmptyAssistant(self: *Chat) void {
@@ -551,6 +718,7 @@ test "chat tab login remembers the key in credentials.json" {
     {
         var chat = Chat.init(gpa, io, &bridge, &settings, &env);
         defer chat.deinit();
+        chat.probeKey();
         try std.testing.expectEqual(KeyState.missing, chat.key_state);
         chat.login("sk-test-123", true);
         try std.testing.expectEqual(KeyState.ok, chat.key_state);
@@ -568,6 +736,7 @@ test "chat tab login remembers the key in credentials.json" {
     }
     var chat2 = Chat.init(gpa, io, &bridge, &settings, &env);
     defer chat2.deinit();
+    chat2.probeKey();
     try std.testing.expectEqual(KeyState.ok, chat2.key_state);
     chat2.logout();
     try std.testing.expectEqual(KeyState.missing, chat2.key_state);
