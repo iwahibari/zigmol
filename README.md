@@ -30,7 +30,7 @@ Vulkan ドライバ（`libvulkan.so.1`）と、X11 または Wayland のクラ�
 ```sh
 zigmol [file|PDB-ID] [--repr spheres|sticks|ballstick|lines] [--cmd "select ligand; color sel red"]
        [--platform any|x11|wayland|win32] [--frames N] [--no-vsync] [--no-libdecor] [--size WxH]
-       [--screenshot out.ppm] [--bench]
+       [--screenshot out.ppm] [--bench] [--render out.png]
 ```
 
 - PDB ID（例 `zigmol 4hhb`）は RCSB から取得して `~/.cache/zigmol/pdb/` に保存する。
@@ -44,6 +44,13 @@ zigmol [file|PDB-ID] [--repr spheres|sticks|ballstick|lines] [--cmd "select liga
   ファイルは双方向に同期する（外部エディタでの編集は 1 秒以内に反映）。`set` はセッション限り、`setting` が永続。
 - `--cmd` は起動後にコマンドを実行する。`--frames` と `--screenshot` はテスト・CI 用（N フレーム描画して
   最後の画面を PPM に書き出す）。`--ui command|log|view|settings|picker` は画面確認用の初期状態。
+- `--render out.png`（ウィンドウなし、`--size` の大きさ）で画像だけを書き出せる。アプリ内では
+  `save figure.png width 3000 transparent supersample 2` のように任意サイズ・透過・スーパーサンプリングで保存できる
+  （4096 px ごとのタイル分割で大判に対応）。
+- 描画: カートゥーン（ファイルの HELIX/SHEET がなければ DSSP 相当で判定）、インポスター球・棒、SSAO、輪郭線、
+  深度キュー、FXAA、SDF ラベル。`set ao|outline|depthcue on|off`、`set quality low|medium|high`、
+  `set lighting full|soft|flat`、`preset 1-4` で切り替える。
+- `zig build golden` はヘッドレスで tests/golden/cases.txt を描画して参照 PNG と比較する（`zig build golden-update` で更新）。
 - `--bench` は 300 フレーム回転させて読み込み・描画の計測値を JSON で出力する。
   `zig build bench -Doptimize=ReleaseFast` で 1CRN / 4HHB / 1AON / 3J3Q を順に計測する（docs/bench.md）。
 - `zig build docs` がコマンドレジストリから docs/commands.md を再生成する。
@@ -54,7 +61,8 @@ zigmol [file|PDB-ID] [--repr spheres|sticks|ballstick|lines] [--cmd "select liga
 - [x] M1 ビューア核: PDB / mmCIF 読み込み、結合推定、インポスター球・棒・GPU ライン、カメラ、ピッキング、ベンチ
 - [x] M2 コマンドと選択: 指定子パーサ、コマンドレジストリと undo/redo、select/show/hide/color/label/view ほか、
       command・log タブ、sequence パネルと選択同期、クイックバー、setting.json と setting 画面の双方向同期、カラーピッカー
-- [ ] M3 美しい描画
+- [x] M3 美しい描画: cartoon、二次構造（DSSP 相当）、SSAO、輪郭線、深度キュー、FXAA、配色スキーム、Preset 確定、
+      SDF ラベル、画像出力（任意解像度・透過・タイル分割）、ヘッドレス描画とゴールデン画像テスト
 - [ ] M4 チャットとMCP
 - [ ] M5 プラグイン
 - [ ] M6 解析と保存

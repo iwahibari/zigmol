@@ -12,6 +12,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - コマンド確認: zigmol <file> --cmd "select :1-10; color sel red" --frames 6 --ui command --screenshot out.ppm（--ui は command|log|view|settings|picker）。
   テスト中は ZIGMOL_NO_SETTINGS=1 か XDG_CONFIG_HOME を一時ディレクトリにして、実際の setting.json を汚さない。
 - docs/commands.md の再生成: zig build docs（レジストリ src/cmd/commands.zig から生成。手で編集しない）
+- ゴールデン画像テスト: zig build golden（tests/golden/cases.txt をヘッドレスで描画し参照 PNG と比較。描画結果は zig-out/golden/）。
+  描画を意図して変えたら zig build golden-update で参照を更新し、差分を報告する。
+- ヘッドレス描画: zigmol <file> --cmd "…" --render out.png --size WxH（ウィンドウ不要。CI の lavapipe でも動く）
 - GPU層スパイク（M0）: zig build spike → zig-out/bin/spike-wgpu, spike-sokol
 - Windows向けクロスビルド確認: zig build check -Dtarget=x86_64-windows-gnu
 - Zigのバージョンは build.zig.zon の minimum_zig_version に固定。勝手に上げない。
@@ -35,6 +38,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - アロケータは引数で渡す。フレームごとのヒープ確保は禁止。構造ごとにアリーナを使う。
 - シーン状態を書くのはメインスレッドのみ。他スレッドはキューでコマンドを渡す。
 - GPU呼び出しは src/render の中だけ。他モジュールからwgpuを直接呼ばない。
+  描画の流れ: mol_renderer（ジオメトリ → G バッファ）→ post（AO・輪郭線・深度キュー・合成・FXAA）→ labels（SDF 文字）。
+  新しい表示要素は G バッファ（色＋法線＋深度）に描けば後処理が自動で効く。
 - 依存ライブラリを追加する前に必ず確認を取る。
 
 ## テスト

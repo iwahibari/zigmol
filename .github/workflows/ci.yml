@@ -63,6 +63,14 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 6 --ui settings --screenshot settings.ppm
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 6 --ui picker --screenshot picker.ppm
           cat "$XDG_CONFIG_HOME/zigmol/setting.json"
+      - name: golden image tests (headless, lavapipe)
+        run: zig build golden -Doptimize=ReleaseSafe
+      - name: upload golden renders
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-renders
+          path: zig-out/golden/
       - name: docs/commands.md is up to date
         run: ./zig-out/bin/zigmol --write-commands-doc /tmp/commands.md && diff -u docs/commands.md /tmp/commands.md
       - name: run GPU spikes

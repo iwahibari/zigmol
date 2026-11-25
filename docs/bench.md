@@ -1,4 +1,24 @@
-# ベンチマーク（M1 時点。M2 のコマンド層追加後も 1AON 377 fps / 4HHB 1,626 fps で変化なし）
+# ベンチマーク
+
+## M3 時点（G バッファ＋SSAO＋輪郭線＋FXAA あり、quality high）
+
+`zig build bench -Doptimize=ReleaseFast`、同じ測定機（Intel Iris Xe 内蔵GPU）、3D ビュー約 740x740 px。
+M3 で描画は「ジオメトリ → AO（16 サンプル）→ ブラー → 合成 → FXAA」の 5 パスになった。
+
+| 構造 | 原子数 | open→frame | 既定表示（cartoon） | sticks | spheres | lines | RSS |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1CRN | 327 | 30 ms | 1,375 fps | — | — | — | 92 MB |
+| 4HHB | 4,779 | 36 ms | 911 fps | — | — | — | 92 MB |
+| 1AON | 58,870 | 229 ms | 391 fps（quality low: 492） | 276 fps | 208 fps | — | 95 MB |
+| 3J3Q | 2,440,800 | 2,859 ms | — | — | — | 32.7 fps | 244 MB |
+
+- open→frame の増分（1AON 90 → 229 ms）はカートゥーンのメッシュ生成（約 7,000 残基、約 50 万頂点）で、
+  現状はメインスレッドで同期生成している（SPEC §10 のワーカースレッド化は M7 までの課題）。
+- 後処理（AO＋輪郭線＋FXAA）のコストは 1AON spheres で 329 → 208 fps、sticks で 375 → 276 fps。
+  `set quality low` で後処理を切ると M1 相当に戻る。
+- 3J3Q（244 万原子、lines）は 34 → 32.7 fps で、後処理は解像度依存のため大規模構造ではほぼ無視できる。
+
+## M1 時点（後処理なし。M2 のコマンド層追加後も 1AON 377 fps / 4HHB 1,626 fps で変化なし）
 
 `zig build bench -Doptimize=ReleaseFast` の結果。各構造を `zigmol <id> --bench --no-libdecor` で開き、
 300 フレーム回転させて計測した（vsync なし）。数値は docs/SPEC.md §10 の目標と比較するための実測値。
