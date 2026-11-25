@@ -15,6 +15,8 @@ pub const Dirty = struct {
     coords: bool = false,
     /// A model was added or removed.
     models: bool = false,
+    /// Label flags changed: rebuild the label quads.
+    labels: bool = false,
 };
 
 pub const chain_palette = schemes.chain_palette;

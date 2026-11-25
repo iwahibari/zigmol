@@ -486,6 +486,7 @@ fn cmdLabel(ctx: *Context, args: *Args) RunError!Result {
             },
         }
     }
+    ctx.scene().dirty.labels = true;
     ctx.redraw();
     return switch (mode) {
         .off => ctx.ok(0, "labels removed", .{}),

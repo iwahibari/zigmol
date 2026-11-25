@@ -457,7 +457,10 @@ pub const Engine = struct {
         switch (kind) {
             .colors => self.scene.dirty.colors = true,
             .repr => self.scene.dirty.geometry = true,
-            .labels => self.needs_redraw = true,
+            .labels => {
+                self.scene.dirty.labels = true;
+                self.needs_redraw = true;
+            },
         }
     }
 

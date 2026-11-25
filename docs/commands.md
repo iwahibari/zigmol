@@ -22,7 +22,8 @@
 | `zoom` | `zoom <factor>` | Zoom by a factor (> 1 zooms in) | ○ |
 | `set` | `set <key> <value>` | Change a view setting for this session (not saved; use `setting` to persist) | ○ |
 | `setting` | `setting [key [value]]` | Show or change persistent settings (setting.json); the setting screen issues this command | ○ |
-| `preset` | `preset <1-4>` | Apply a display preset (1 cartoon+chain, 2 ligand site, 3 surface+electrostatic, 4 publication); provisional until M3 | ○ |
+| `preset` | `preset <1-4>` | Apply a display preset: 1 cartoon + chain colors, 2 ligand site, 3 surface (spheres until M6) + electrostatic, 4 publication figure | ○ |
+| `save` | `save <file.png> [width W] [height H] [transparent] [supersample N]` | Save the 3D view as an image (.png or .ppm) at any size; sessions arrive in M6 | — |
 | `undo` | `undo` | Undo the last command | — |
 | `redo` | `redo` | Redo the last undone command | — |
 | `help` | `help [command]` | List commands, or show the syntax of one command | — |
@@ -129,7 +130,7 @@ Color atoms with a single color or a scheme
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
 | `spec`（省略可） | spec | target (selection or everything when omitted) |
-| `color` | color_or_scheme: `bychain` / `byelement` / `byhetero` / `bfactor` / `rainbow` / `hydrophobic` / `electrostatic` | color name, #rrggbb, or a scheme |
+| `color` | color_or_scheme: `bychain` / `byelement` / `byhetero` / `bfactor` / `rainbow` / `hydrophobic` / `electrostatic` / `plddt` | color name, #rrggbb, or a scheme |
 
 例:
 
@@ -220,8 +221,8 @@ Change a view setting for this session (not saved; use `setting` to persist)
 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
-| `key` | choice: `bg` / `projection` / `outline` / `ao` / `depthcue` / `shadows` / `quality` | see the `set` key table |
-| `value` | text | color, on/off, perspective/orthographic, low/medium/high |
+| `key` | choice: `bg` / `projection` / `outline` / `ao` / `depthcue` / `shadows` / `quality` / `lighting` | see the `set` key table |
+| `value` | text | color, on/off, perspective/orthographic, low/medium/high, full/soft/flat |
 
 例:
 
@@ -254,7 +255,7 @@ setting render.background #1a2b3c
 
 `preset <1-4>`
 
-Apply a display preset (1 cartoon+chain, 2 ligand site, 3 surface+electrostatic, 4 publication); provisional until M3
+Apply a display preset: 1 cartoon + chain colors, 2 ligand site, 3 surface (spheres until M6) + electrostatic, 4 publication figure
 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
@@ -264,6 +265,27 @@ Apply a display preset (1 cartoon+chain, 2 ligand site, 3 surface+electrostatic,
 
 ```
 preset 2
+```
+
+### save
+
+`save <file.png> [width W] [height H] [transparent] [supersample N]`
+
+Save the 3D view as an image (.png or .ppm) at any size; sessions arrive in M6
+
+| 引数 | 種類 | 説明 |
+| --- | --- | --- |
+| `file` | path | output path (.png or .ppm) |
+| `width`（省略可） | number | image width in pixels (default: the view's size) |
+| `height`（省略可） | number | image height (default: keeps the view's aspect) |
+| `transparent`（省略可） | choice: `transparent` | transparent background (PNG) |
+| `supersample`（省略可） | number | render at N× and downsample (1-4, default 1) |
+
+例:
+
+```
+save figure.png width 3000 transparent
+save view.png supersample 2
 ```
 
 ### undo
@@ -355,10 +377,11 @@ Exit zigmol
 | `bychain` | one color per chain from the chain palette |
 | `byelement` | element colors (Jmol) |
 | `byhetero` | element colors for non-carbon atoms; carbons keep their color |
-| `bfactor` | blue → white → red by B-factor (pLDDT for AlphaFold models, M3) |
+| `bfactor` | blue → white → red by B-factor (AlphaFold models whose name starts with AF- use plddt) |
 | `rainbow` | blue → red along each chain |
 | `hydrophobic` | Kyte-Doolittle hydrophobicity: blue (hydrophilic) → white → orange |
 | `electrostatic` | residue charge: red (−) → white → blue (+); simple approximation |
+| `plddt` | AlphaFold confidence bands: > 90 blue, 70–90 cyan, 50–70 yellow, < 50 orange |
 
 色は `#rrggbb` / `#rgb` または次の名前: `black`, `white`, `red`, `green`, `blue`, `yellow`, `cyan`, `magenta`, `orange`, `purple`, `pink`, `brown`, `gray`, `grey`, `lightgray`, `darkgray`, `dimgray`, `silver`, `salmon`, `coral`, `tomato`, `orangered`, `crimson`, `firebrick`, `darkred`, `maroon`, `gold`, `goldenrod`, `khaki`, `tan`, `wheat`, `beige`, `ivory`, `lime`, `limegreen`, `chartreuse`, `lightgreen`, `forestgreen`, `seagreen`, `darkgreen`, `olive`, `teal`, `aquamarine`, `turquoise`, `lightblue`, `skyblue`, `deepskyblue`, `dodgerblue`, `cornflowerblue`, `steelblue`, `royalblue`, `navy`, `darkblue`, `slategray`, `indigo`, `violet`, `orchid`, `plum`, `lavender`, `hotpink`, `deeppink`, `lightyellow`, `sandybrown`, `chocolate`, `sienna`
 
@@ -368,11 +391,12 @@ Exit zigmol
 | --- | --- | --- |
 | `bg` | `<color>` | background color (alias: background) |
 | `projection` | `perspective|orthographic` | camera projection |
-| `outline` | `on|off` | silhouette outlines（M3 で有効） |
-| `ao` | `on|off` | ambient occlusion（M3 で有効） |
-| `depthcue` | `on|off` | fade distant atoms toward the background（M3 で有効） |
-| `shadows` | `on|off` | shadows（M3 で有効） |
-| `quality` | `low|medium|high` | rendering quality（M3 で有効） |
+| `outline` | `on|off` | silhouette outlines |
+| `ao` | `on|off` | screen-space ambient occlusion |
+| `depthcue` | `on|off` | fade distant atoms toward the background |
+| `shadows` | `on|off` | shadows (stored; not rendered yet) |
+| `quality` | `low|medium|high` | rendering quality: low = no AO/FXAA, medium = 8 AO samples, high = 16 |
+| `lighting` | `full|soft|flat` | lighting model (flat suits publication figures) |
 
 ## `setting` のキー（setting.json に保存）
 
@@ -381,11 +405,11 @@ Exit zigmol
 | `appearance.theme` | `dark` / `light` | `dark` | UI color theme（M3 で有効） |
 | `appearance.ui_scale` | float 0.8..1.5 | `1` | UI scale multiplier (on top of the monitor's scale) |
 | `render.background` | color | `#000000` | Background color of the 3D view |
-| `render.ambient_occlusion` | bool | `true` | Screen-space ambient occlusion（M3 で有効） |
-| `render.outline` | bool | `true` | Silhouette outlines（M3 で有効） |
-| `render.quality` | `low` / `medium` / `high` | `high` | Rendering quality preset（M3 で有効） |
+| `render.ambient_occlusion` | bool | `true` | Screen-space ambient occlusion |
+| `render.outline` | bool | `true` | Silhouette outlines |
+| `render.quality` | `low` / `medium` / `high` | `high` | Rendering quality preset |
 | `mouse.zoom_invert` | bool | `false` | Invert the wheel zoom direction |
 | `agent.provider` | `anthropic` / `openai` | `anthropic` | LLM API provider for the chat tab（M4 で有効） |
 | `agent.mcp_enabled` | bool | `true` | Accept connections from `zigmol mcp`（M4 で有効） |
-| `startup.preset` | int 1..4 | `1` | Preset applied when a structure is opened（M3 で有効） |
+| `startup.preset` | int 1..4 | `1` | Preset applied when a structure is opened |
 | `terminal.shell` | string | `` | Shell for the terminal tab (empty = OS default)（M6 で有効） |

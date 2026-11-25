@@ -69,6 +69,7 @@ pub fn main(init: std.process.Init) !void {
     if (init.environ_map.get("ZIGMOL_DEBUG_PICK")) |path| @import("render/mol_renderer.zig").MolRenderer.debug_dump_path = path;
     if (cli.golden_dir) |dir| {
         opts.headless = true;
+        opts.config_dir = null; // golden renders must not depend on the user's setting.json
         const app = try App.init(init.gpa, init.io, opts);
         defer app.deinit();
         const ok = try @import("golden.zig").run(init.gpa, init.io, app, dir, cli.update_golden);

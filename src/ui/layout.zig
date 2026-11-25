@@ -45,9 +45,6 @@ pub const State = struct {
     history_pos: ?usize = null,
     /// Request keyboard focus on the input line next frame.
     focus_input: bool = false,
-    /// Labels drawn last frame (for the HUD warning when capped).
-    labels_drawn: usize = 0,
-    labels_total: usize = 0,
 };
 
 /// Per-frame inputs from the app.
@@ -297,8 +294,6 @@ fn drawView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     }
     ctx.view_input = vin;
 
-    drawLabels(ctx, p0, p1, light);
-
     w.pushFont(ctx.font_mono, theme.font_small);
     defer w.popFont();
 
@@ -335,10 +330,6 @@ fn drawView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         var sb4: [64]u8 = undefined;
         x = drawHudChip(dl, w.v2(x, y), w.fmtZ(&sb4, "{d} MB", .{kb / 1024}), hud_bg, hud_alpha, hud_fg, s, 22) + 6 * s;
     }
-    if (st.labels_total > st.labels_drawn) {
-        var sb5: [64]u8 = undefined;
-        _ = drawHudChip(dl, w.v2(x, y), w.fmtZ(&sb5, "{d}/{d} labels", .{ st.labels_drawn, st.labels_total }), hud_bg, hud_alpha, theme.warn_yellow, s, 22);
-    }
 
     // bottom-right: axis gizmo (52x52, viewBox 56) following the camera
     const gz = w.v2(p1.x - (12 + 52) * s, p1.y - (10 + 52) * s);
@@ -371,54 +362,6 @@ fn reprName(scene: *const Scene) []const u8 {
     if (r.lines) return "lines";
     if (r.surface) return "surface";
     return "hidden";
-}
-
-/// Interim label rendering with ImGui text (SDF labels arrive in M3).
-fn drawLabels(ctx: *Context, p0: w.Vec2, p1: w.Vec2, light: bool) void {
-    const st = ctx.state;
-    const scene = ctx.scene;
-    st.labels_drawn = 0;
-    st.labels_total = 0;
-    const max_labels: usize = 3000;
-    const vw = p1.x - p0.x;
-    const vh = p1.y - p0.y;
-    if (vw < 1 or vh < 1) return;
-    const view = scene.camera.viewMatrix();
-    const proj = scene.camera.projMatrix(vw / vh);
-    const vp = math.mul(proj, view);
-    const dl = c.igGetWindowDrawList();
-    c.ImDrawList_PushClipRect(dl, p0, p1, true);
-    defer c.ImDrawList_PopClipRect(dl);
-    w.pushFont(ctx.font_mono, theme.font_small);
-    defer w.popFont();
-    const fg = theme.col32(if (light) theme.hex("#1a1d22") else theme.white, 255);
-    const shadow = theme.col32(if (light) theme.white else theme.black, 180);
-    var tb: [48]u8 = undefined;
-    for (scene.models.items) |m| {
-        for (m.atom_label, 0..) |lab, i| {
-            if (lab == .none) continue;
-            st.labels_total += 1;
-            if (st.labels_drawn >= max_labels) continue;
-            const p = m.atomPos(i);
-            const clip = math.transformPoint4(vp, .{ p[0], p[1], p[2] });
-            if (clip[3] <= 0) continue;
-            const nx = clip[0] / clip[3];
-            const ny = clip[1] / clip[3];
-            if (nx < -1 or nx > 1 or ny < -1 or ny > 1) continue;
-            const sx = p0.x + (nx + 1) * 0.5 * vw;
-            const sy = p0.y + (1 - ny) * 0.5 * vh;
-            const r = m.residueOfAtom(i);
-            const text = switch (lab) {
-                .atom => std.fmt.bufPrint(&tb, "{s}", .{m.atomName(i)}) catch "",
-                .residue => std.fmt.bufPrint(&tb, "{s} {d}", .{ r.compId(), r.seq }) catch "",
-                .none => unreachable,
-            };
-            const pos = w.v2(sx + 4 * ctx.scale, sy - 14 * ctx.scale);
-            c.ImDrawList_AddText_Vec2(dl, w.v2(pos.x + 1, pos.y + 1), shadow, text.ptr, text.ptr + text.len);
-            c.ImDrawList_AddText_Vec2(dl, pos, fg, text.ptr, text.ptr + text.len);
-            st.labels_drawn += 1;
-        }
-    }
 }
 
 /// Draw a rounded HUD chip with text; returns the right edge x.

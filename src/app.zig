@@ -15,6 +15,7 @@ const Gpu = gpu_mod.Gpu;
 const MolRenderer = @import("render/mol_renderer.zig").MolRenderer;
 const RenderRect = @import("render/mol_renderer.zig").Rect;
 const Post = @import("render/post.zig").Post;
+const Labels = @import("render/labels.zig").Labels;
 const post_mod = @import("render/post.zig");
 const Ui = @import("ui/imgui.zig").Ui;
 const layout = @import("ui/layout.zig");
@@ -69,6 +70,7 @@ pub const App = struct {
     ui: Ui,
     renderer: MolRenderer,
     post: Post,
+    labels: Labels,
     scene: Scene,
     settings: Settings,
     engine: Engine,
@@ -77,6 +79,8 @@ pub const App = struct {
     /// Size of the 3D view in pixels as of the last frame (aspect for `save` without height).
     view_w: u32 = 0,
     view_h: u32 = 0,
+    /// UI scale the label quads were built for.
+    labels_scale: f32 = 0,
     frame_count: u64 = 0,
     /// Frames still owed after an input event (ImGui needs one extra frame to settle hover state).
     pending_frames: u32 = 3,
@@ -105,6 +109,7 @@ pub const App = struct {
             .ui = undefined,
             .renderer = undefined,
             .post = undefined,
+            .labels = undefined,
             .scene = Scene.init(gpa),
             .settings = Settings.init(gpa, io),
             .engine = undefined,
@@ -132,6 +137,8 @@ pub const App = struct {
         errdefer self.renderer.deinit();
         self.post = try Post.init(gpa, &self.gpu);
         errdefer self.post.deinit();
+        self.labels = try Labels.init(gpa, &self.gpu);
+        errdefer self.labels.deinit();
 
         if (!opts.headless) {
             self.window.installCallbacks(); // before ImGui, which chains to these
@@ -157,6 +164,7 @@ pub const App = struct {
 
     pub fn deinit(self: *App) void {
         if (!self.headless) self.ui.deinit();
+        self.labels.deinit();
         self.post.deinit();
         self.renderer.deinit();
         self.engine.deinit();
@@ -271,6 +279,11 @@ pub const App = struct {
                 var params = self.postParams(.{ .x = 0, .y = 0, .w = tw, .h = th }, bgf);
                 params.proj = proj;
                 self.post.process(fr.encoder, params);
+                if (self.labels.anyLabels()) {
+                    const overlay = self.post.beginOverlayPass(fr.encoder);
+                    self.labels.draw(overlay, cam, proj, tw, th, .{ bgf[0], bgf[1], bgf[2] });
+                    self.gpu.endPass(overlay);
+                }
                 self.post.present(fr.encoder, fr.view, false, .{ .x = 0, .y = 0, .w = tw, .h = th }, .{ bgf[0], bgf[1], bgf[2], bgf[3] });
                 self.gpu.endFrame(fr);
                 var part = try self.gpu.readCapture(self.gpa, fr);
@@ -349,6 +362,7 @@ pub const App = struct {
             d.geometry = false;
             d.colors = true;
             d.coords = false;
+            d.labels = true;
         }
         if (d.colors) {
             for (self.scene.models.items, 0..) |_, i| {
@@ -362,6 +376,16 @@ pub const App = struct {
             for (self.scene.models.items, 0..) |m, i| self.renderer.updatePositions(i, m.coords());
             d.coords = false;
         }
+        if (d.labels or self.labels_scale != self.currentScale()) {
+            while (self.labels.models.items.len > self.scene.models.items.len) self.labels.removeModel(self.labels.models.items.len - 1);
+            self.labels_scale = self.currentScale();
+            for (self.scene.models.items, 0..) |m, i| try self.labels.rebuild(i, m, self.labels_scale);
+            d.labels = false;
+        }
+    }
+
+    fn currentScale(self: *App) f32 {
+        return if (self.headless) 1.0 else self.ui.scale;
     }
 
     /// React to engine side effects after any command ran this frame.
@@ -511,7 +535,13 @@ pub const App = struct {
         const geo_pass = self.post.beginGeometryPass(fr.encoder, bgf);
         self.renderer.draw(geo_pass, &self.scene.camera, .{ .x = 0, .y = 0, .w = rect.w, .h = rect.h });
         self.gpu.endPass(geo_pass);
-        self.post.process(fr.encoder, self.postParams(rect, bgf));
+        const pp = self.postParams(rect, bgf);
+        self.post.process(fr.encoder, pp);
+        if (self.labels.anyLabels()) {
+            const overlay = self.post.beginOverlayPass(fr.encoder);
+            self.labels.draw(overlay, &self.scene.camera, pp.proj, rect.w, rect.h, .{ bgf[0], bgf[1], bgf[2] });
+            self.gpu.endPass(overlay);
+        }
         self.post.present(fr.encoder, fr.view, true, .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h }, .{ bgf[0], bgf[1], bgf[2], 1 });
 
         // --- UI pass
