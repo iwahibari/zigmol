@@ -104,7 +104,8 @@ zigmol 1crn --plugin-dir zig-out/plugins --cmd "contactmap 8"
 
 OS のタイトルバーは出さず、モックどおりメニューバーがタイトルバーを兼ねる（右端に最小化・最大化・閉じる、空き部分の
 ドラッグで移動、ダブルクリックで最大化、窓の縁 6 px のドラッグでサイズ変更）。`setting window.decorations true` で OS の
-タイトルバーに戻せる。Wayland ではクライアントが自分の窓を動かせないので、移動は Super+ドラッグなどコンポジタ側の操作で行う。
+タイトルバーに戻せる。Wayland では移動・サイズ変更をコンポジタに委ねる（xdg_toplevel の move / resize。GLFW に公開 API が
+ないので src/platform/glfw_wl.c が GLFW の内部構造体経由で呼ぶ）。`ZIGMOL_DEBUG_WINDOW=1` で起動時にその可否を log に出す。
 
 ## ファイルダイアログ
 

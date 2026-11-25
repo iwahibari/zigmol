@@ -196,6 +196,12 @@ fn buildGlfw(
                 }),
                 .flags = &.{ "-std=c99", "-D_GLFW_X11", "-D_GLFW_WAYLAND", "-D_DEFAULT_SOURCE", "-fno-sanitize=undefined" },
             });
+            // zigmol's compositor move/resize helper uses GLFW's internal headers (pinned 3.4)
+            mod.addIncludePath(dep.path("src"));
+            mod.addCSourceFiles(.{
+                .files = &.{"src/platform/glfw_wl.c"},
+                .flags = &.{ "-std=c99", "-D_GLFW_X11", "-D_GLFW_WAYLAND", "-D_DEFAULT_SOURCE", "-fno-sanitize=undefined" },
+            });
         },
         .windows => {
             mod.addCSourceFiles(.{

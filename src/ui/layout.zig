@@ -97,6 +97,9 @@ pub const Context = struct {
     window_drag: ?w.Vec2 = null,
     /// Output: edge resize: which edges (bit 0 left, 1 right, 2 top, 3 bottom) and the mouse delta.
     window_resize: ?struct { edges: u4, delta: w.Vec2 } = null,
+    /// Output: a title drag / edge resize began this frame (compositor-driven on Wayland).
+    window_drag_start: bool = false,
+    window_resize_start: ?u4 = null,
     /// Connected `zigmol mcp` clients (null = not listening).
     mcp_connections: ?u32 = null,
     /// Output: 3D view rectangle (logical pixels) and the mouse interaction that happened in it.
@@ -293,9 +296,10 @@ fn drawWindowControls(ctx: *Context, x_after_menus: f32, W: f32, h: f32) void {
             if (c.igIsMouseDragging(0, 0)) {
                 const d = io_shim.mouseDelta();
                 if (d.x != 0 or d.y != 0) ctx.window_drag = d;
+                if (!st.title_drag) ctx.window_drag_start = true;
                 st.title_drag = true;
             }
-        }
+        } else st.title_drag = false;
     }
     const labels = [_][]const u8{ "\xe2\x80\x93", "\xe2\x96\xa1", "X" }; // – □ X (the UI font has no ✕)
     const cmds = [_]@TypeOf(ctx.window_cmd){ .iconify, .maximize, .close };
@@ -319,16 +323,26 @@ fn drawWindowControls(ctx: *Context, x_after_menus: f32, W: f32, h: f32) void {
 }
 
 /// Edge resize for the undecorated window: a 6 px band along the window border.
+/// Drawn last so the bands win hover over the view and the panels.
 fn handleEdgeResize(ctx: *Context, W: f32, H: f32) void {
     const s = ctx.scale;
     const st = ctx.state;
     if (ctx.decorated or ctx.maximized) return;
     const band = 6 * s;
     const mp = io_shim.mousePos();
-    var edges: u4 = 0;
-    if (st.resize_edges != 0) {
-        edges = st.resize_edges;
-    } else if (!c.igIsAnyItemHovered() and !c.igIsAnyItemActive() and mp.x >= 0 and mp.y >= 0 and mp.x <= W and mp.y <= H) {
+    // claim the bands with invisible buttons (left, right, top, bottom)
+    const rects = [4][4]f32{ .{ 0, 0, band, H }, .{ W - band, 0, band, H }, .{ 0, 0, W, band }, .{ 0, H - band, W, band } };
+    var hovered = false;
+    var activated = false;
+    for (rects, 0..) |r, i| {
+        c.igSetCursorScreenPos(w.v2(r[0], r[1]));
+        var id_buf: [24]u8 = undefined;
+        _ = c.igInvisibleButton(w.fmtZ(&id_buf, "##edge-{d}", .{i}), w.v2(@max(r[2], 1), @max(r[3], 1)), 0);
+        if (c.igIsItemHovered(0)) hovered = true;
+        if (c.igIsItemActivated()) activated = true;
+    }
+    var edges: u4 = st.resize_edges;
+    if (edges == 0 and hovered) {
         if (mp.x < band) edges |= 1;
         if (mp.x > W - band) edges |= 2;
         if (mp.y < band) edges |= 4;
@@ -339,7 +353,10 @@ fn handleEdgeResize(ctx: *Context, W: f32, H: f32) void {
     const vert = edges & 12 != 0;
     const diag_nwse = (edges == 1 | 4) or (edges == 2 | 8);
     c.igSetMouseCursor(if (horiz and vert) (if (diag_nwse) c.ImGuiMouseCursor_ResizeNWSE else c.ImGuiMouseCursor_ResizeNESW) else if (horiz) c.ImGuiMouseCursor_ResizeEW else c.ImGuiMouseCursor_ResizeNS);
-    if (st.resize_edges == 0 and c.igIsMouseClicked_Bool(0, false)) st.resize_edges = edges;
+    if (st.resize_edges == 0 and activated) {
+        st.resize_edges = edges;
+        ctx.window_resize_start = edges;
+    }
     if (st.resize_edges != 0) {
         if (!c.igIsMouseDown_Nil(0)) {
             st.resize_edges = 0;

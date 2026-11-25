@@ -69,6 +69,8 @@ pub const Options = struct {
     /// Extra plugin directories (each holding <name>/plugin.toml); loaded with permissions pre-approved.
     plugin_dirs: [8][]const u8 = undefined,
     plugin_dir_count: usize = 0,
+    /// ZIGMOL_DEBUG_WINDOW: log the window-control capabilities at startup.
+    debug_window: bool = false,
     /// WAMR log verbosity (ZIGMOL_PLUGIN_LOG=warning|verbose).
     plugin_log: @import("plugin/runtime.zig").LogLevel = .err,
     /// Test hook: pick the atom at this view-relative logical pixel on frame 2 and log it.
@@ -105,6 +107,10 @@ pub const App = struct {
     surface_jobs: SurfaceJobs,
     /// Created the first time the terminal tab is opened (docs/SPEC.md §5).
     terminal: ?*Terminal = null,
+    /// Cached window state (querying GLFW each frame costs an X11 round trip).
+    window_decorated: bool = false,
+    window_maximized: bool = false,
+    window_state_checked_at: f64 = 0,
     /// Per structure (keyed by pointer): hash of the surfaced atoms + coords and the build generation.
     surface_state: std.AutoHashMapUnmanaged(usize, SurfaceState) = .empty,
     ipc_server: ?*ipc.Server = null,
@@ -229,6 +235,10 @@ pub const App = struct {
             self.engine.help(&aw.writer, null) catch {};
             self.state.lower_tab = .chat;
             self.chat.send(q, aw.written()) catch |e| log.err("chat: {s}", .{@errorName(e)});
+        }
+        if (!opts.headless and opts.debug_window) {
+            // ZIGMOL_DEBUG_WINDOW: report whether compositor-driven move/resize is wired (no pointer grab: harmless)
+            log.info("window: platform {s}, decorated {}, native move {s}", .{ Window.platformName(), self.window.isDecorated(), if (self.window.beginNativeMove()) "available" else "unavailable" });
         }
         if (opts.ui) |ui| {
             if (std.meta.stringToEnum(layout.LowerTab, ui)) |t| self.state.lower_tab = t;
@@ -556,12 +566,26 @@ pub const App = struct {
             .maximize => self.window.toggleMaximize(),
             .close => self.window.requestClose(),
         }
+        if (ctx.window_cmd != .none) self.window_state_checked_at = 0;
+        if (ctx.window_drag == null and ctx.window_resize == null and ctx.window_drag_start == false and ctx.window_resize_start == null) return;
         // mouse deltas are framebuffer pixels; window geometry is in screen coordinates
         const fb = self.window.framebufferSize();
         const ws = self.window.size();
         const kx: f32 = if (fb[0] > 0) @as(f32, @floatFromInt(ws[0])) / @as(f32, @floatFromInt(fb[0])) else 1;
         const ky: f32 = if (fb[1] > 0) @as(f32, @floatFromInt(ws[1])) / @as(f32, @floatFromInt(fb[1])) else 1;
-        if (ctx.window_drag) |d| if (Window.canMove() and !self.window.isMaximized()) {
+        if (ctx.window_drag_start and !self.window_maximized) {
+            if (self.window.beginNativeMove()) {
+                self.state.title_drag = false; // the compositor owns the drag from here
+                return;
+            }
+        }
+        if (ctx.window_resize_start) |edges| {
+            if (self.window.beginNativeResize(edges)) {
+                self.state.resize_edges = 0;
+                return;
+            }
+        }
+        if (ctx.window_drag) |d| if (!Window.isWayland() and !self.window_maximized) {
             const p = self.window.pos();
             self.window.setPos(p[0] + @as(i32, @intFromFloat(d.x * kx)), p[1] + @as(i32, @intFromFloat(d.y * ky)));
         };
@@ -575,11 +599,11 @@ pub const App = struct {
             var ny = p[1];
             if (r.edges & 2 != 0) nw += dx;
             if (r.edges & 8 != 0) nh += dy;
-            if (r.edges & 1 != 0 and Window.canMove()) {
+            if (r.edges & 1 != 0 and !Window.isWayland()) {
                 nw -= dx;
                 nx += dx;
             }
-            if (r.edges & 4 != 0 and Window.canMove()) {
+            if (r.edges & 4 != 0 and !Window.isWayland()) {
                 nh -= dy;
                 ny += dy;
             }
@@ -861,7 +885,15 @@ pub const App = struct {
 
         const size = self.window.framebufferSize();
         if (size[0] == 0 or size[1] == 0) return; // minimized
-        if (size[0] != self.gpu.width or size[1] != self.gpu.height) self.gpu.configure(size[0], size[1]);
+        if (size[0] != self.gpu.width or size[1] != self.gpu.height) {
+            self.gpu.configure(size[0], size[1]);
+            self.window_state_checked_at = 0; // a resize may be a (un)maximize
+        }
+        if (now - self.window_state_checked_at > 0.5) {
+            self.window_state_checked_at = now;
+            self.window_decorated = self.window.isDecorated();
+            self.window_maximized = self.window.isMaximized();
+        }
         self.ui.setScale(self.uiScale());
 
         try self.syncRenderer();
@@ -891,8 +923,8 @@ pub const App = struct {
             .chat = &self.chat,
             .plugins = &self.plugins,
             .terminal = self.terminal,
-            .decorated = self.window.isDecorated(),
-            .maximized = self.window.isMaximized(),
+            .decorated = self.window_decorated,
+            .maximized = self.window_maximized,
             .mcp_connections = if (self.ipc_server) |srv| srv.connections.load(.monotonic) else null,
         };
         layout.draw(&ctx);

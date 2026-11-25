@@ -21,6 +21,9 @@ extern fn glfwGetX11Window(window: ?*c.GLFWwindow) c_ulong;
 extern fn glfwGetWaylandDisplay() ?*anyopaque;
 extern fn glfwGetWaylandWindow(window: ?*c.GLFWwindow) ?*anyopaque;
 extern fn glfwGetWin32Window(window: ?*c.GLFWwindow) ?*anyopaque;
+// src/platform/glfw_wl.c (Linux build only): compositor-driven move / resize on Wayland
+extern fn zm_glfw_wl_move(window: ?*c.GLFWwindow) c_int;
+extern fn zm_glfw_wl_resize(window: ?*c.GLFWwindow, edges: c_int) c_int;
 
 pub const Error = error{ GlfwInit, WindowCreate, NativeHandle };
 
@@ -112,9 +115,27 @@ pub const Window = struct {
         c.glfwSetWindowSize(self.handle, @max(w, 320), @max(h, 240));
     }
 
-    /// Wayland lets no client move its own window (compositor shortcuts such as Super+drag do).
-    pub fn canMove() bool {
-        return c.glfwGetPlatform() != c.GLFW_PLATFORM_WAYLAND;
+    pub fn isWayland() bool {
+        return c.glfwGetPlatform() == c.GLFW_PLATFORM_WAYLAND;
+    }
+
+    /// Wayland: hand the current pointer drag to the compositor as a window move.
+    /// Returns false where that is not available (then the caller moves the window itself).
+    pub fn beginNativeMove(self: *Window) bool {
+        if (@import("builtin").os.tag != .linux or !isWayland()) return false;
+        return zm_glfw_wl_move(self.handle) != 0;
+    }
+
+    /// Wayland: compositor-driven resize from the given edges (bit 0 left, 1 right, 2 top, 3 bottom).
+    pub fn beginNativeResize(self: *Window, edges: u4) bool {
+        if (@import("builtin").os.tag != .linux or !isWayland()) return false;
+        // xdg_toplevel edges: top 1, bottom 2, left 4, right 8
+        var xdg: c_int = 0;
+        if (edges & 4 != 0) xdg |= 1;
+        if (edges & 8 != 0) xdg |= 2;
+        if (edges & 1 != 0) xdg |= 4;
+        if (edges & 2 != 0) xdg |= 8;
+        return zm_glfw_wl_resize(self.handle, xdg) != 0;
     }
 
     pub fn deinit(self: *Window) void {
