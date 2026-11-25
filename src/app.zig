@@ -25,7 +25,9 @@ const structure = @import("core/structure.zig");
 const loader = @import("io/loader.zig");
 const math = @import("render/math.zig");
 const Engine = @import("cmd/engine.zig").Engine;
+const SaveRequest = @import("cmd/engine.zig").SaveRequest;
 const spec = @import("cmd/spec.zig");
+const png = @import("io/png.zig");
 
 pub const Options = struct {
     file: ?[]const u8 = null,
@@ -51,6 +53,10 @@ pub const Options = struct {
     cmd: ?[]const u8 = null,
     /// Test hook: initial UI state (lower tab name, "settings" or "picker") for screenshots.
     ui: ?[]const u8 = null,
+    /// No window: render `--render <file>` / golden tests offscreen and exit.
+    headless: bool = false,
+    /// Headless: write the view to this image file (size from --size) and exit.
+    render: ?[]const u8 = null,
 };
 
 pub const App = struct {
@@ -67,6 +73,10 @@ pub const App = struct {
     settings: Settings,
     engine: Engine,
     state: layout.State = .{},
+    headless: bool = false,
+    /// Size of the 3D view in pixels as of the last frame (aspect for `save` without height).
+    view_w: u32 = 0,
+    view_h: u32 = 0,
     frame_count: u64 = 0,
     /// Frames still owed after an input event (ImGui needs one extra frame to settle hover state).
     pending_frames: u32 = 3,
@@ -108,24 +118,30 @@ pub const App = struct {
         self.scene.default_repr = opts.repr;
         self.applySettings(true);
 
-        self.window = try Window.init(.{ .width = opts.width, .height = opts.height, .platform = opts.platform, .libdecor = opts.libdecor });
-        errdefer self.window.deinit();
-
-        self.gpu = try Gpu.init(&self.window, .{ .vsync = opts.vsync and !opts.bench });
+        self.headless = opts.headless;
+        if (opts.headless) {
+            self.gpu = try Gpu.initHeadless();
+        } else {
+            self.window = try Window.init(.{ .width = opts.width, .height = opts.height, .platform = opts.platform, .libdecor = opts.libdecor });
+            self.gpu = try Gpu.init(&self.window, .{ .vsync = opts.vsync and !opts.bench });
+        }
         errdefer self.gpu.deinit();
+        errdefer if (!opts.headless) self.window.deinit();
 
         self.renderer = try MolRenderer.init(gpa, &self.gpu);
         errdefer self.renderer.deinit();
         self.post = try Post.init(gpa, &self.gpu);
         errdefer self.post.deinit();
 
-        self.window.installCallbacks(); // before ImGui, which chains to these
-        const scale = self.window.contentScale();
-        self.ui = try Ui.init(&self.window, &self.gpu, scale);
-        errdefer self.ui.deinit();
+        if (!opts.headless) {
+            self.window.installCallbacks(); // before ImGui, which chains to these
+            const scale = self.window.contentScale();
+            self.ui = try Ui.init(&self.window, &self.gpu, scale);
+        }
+        errdefer if (!opts.headless) self.ui.deinit();
 
         if (opts.file) |f| {
-            self.load_started_at = Window.time();
+            if (!opts.headless) self.load_started_at = Window.time();
             var cb: [1024]u8 = undefined;
             _ = self.engine.run(.cmd, std.fmt.bufPrint(&cb, "open \"{s}\"", .{f}) catch "open");
         }
@@ -140,14 +156,14 @@ pub const App = struct {
     }
 
     pub fn deinit(self: *App) void {
-        self.ui.deinit();
+        if (!self.headless) self.ui.deinit();
         self.post.deinit();
         self.renderer.deinit();
         self.engine.deinit();
         self.scene.deinit();
         self.settings.deinit();
         self.gpu.deinit();
-        self.window.deinit();
+        if (!self.headless) self.window.deinit();
         log.global = null;
         self.log.deinit();
         self.gpa.destroy(self);
@@ -166,6 +182,122 @@ pub const App = struct {
             self.settings_generation = st.generation;
             self.pending_frames = @max(self.pending_frames, 2);
         }
+    }
+
+    /// Headless entry: run `--cmd`, render the view at --size and write `--render`.
+    /// Write every image requested by `save` commands.
+    fn flushSaves(self: *App) void {
+        for (self.engine.pending_saves.items) |req| {
+            self.saveImage(req) catch |err| log.err("save {s}: {s}", .{ req.path(), @errorName(err) });
+        }
+        self.engine.pending_saves.clearRetainingCapacity();
+    }
+
+    pub fn runHeadless(self: *App) !void {
+        self.flushSaves();
+        const path = self.opts.render orelse return;
+        var req: SaveRequest = .{ .width = self.opts.width, .height = self.opts.height };
+        @memcpy(req.path_buf[0..path.len], path);
+        req.path_len = path.len;
+        try self.saveImage(req);
+    }
+
+    /// Render the scene offscreen and write it (png/ppm) per the request.
+    pub fn saveImage(self: *App, req: SaveRequest) !void {
+        var w = req.width;
+        var h = req.height;
+        const vw: u32 = if (self.view_w > 0) self.view_w else self.opts.width;
+        const vh: u32 = if (self.view_h > 0) self.view_h else self.opts.height;
+        if (w == 0 and h == 0) {
+            w = vw;
+            h = vh;
+        } else if (w == 0) {
+            w = @max(1, @as(u32, @intFromFloat(@as(f32, @floatFromInt(h)) * @as(f32, @floatFromInt(vw)) / @as(f32, @floatFromInt(vh)))));
+        } else if (h == 0) {
+            h = @max(1, @as(u32, @intFromFloat(@as(f32, @floatFromInt(w)) * @as(f32, @floatFromInt(vh)) / @as(f32, @floatFromInt(vw)))));
+        }
+        var img = try self.renderImage(w, h, req.transparent, @max(req.supersample, 1));
+        defer img.deinit(self.gpa);
+        const path = req.path();
+        if (std.ascii.eqlIgnoreCase(std.fs.path.extension(path), ".ppm")) {
+            try writePpm(self.io, self.gpa, path, img);
+        } else {
+            try png.writeFile(self.io, self.gpa, path, .{ .width = img.width, .height = img.height, .rgba = img.rgba });
+        }
+        log.info("saved {s} ({d}x{d}{s}{s})", .{ path, img.width, img.height, if (req.transparent) ", transparent" else "", if (req.supersample > 1) ", supersampled" else "" });
+        self.engine.note(std.fmt.bufPrint(&req_note_buf, "saved {s} ({d}x{d})", .{ path, img.width, img.height }) catch "saved");
+    }
+
+    var req_note_buf: [600]u8 = undefined;
+
+    /// Offscreen render of the current view at `w`×`h` (times `ss` supersampling),
+    /// tiled so any size works within the GPU's texture limits.
+    pub fn renderImage(self: *App, w: u32, h: u32, transparent: bool, ss: u32) !gpu_mod.Image {
+        try self.syncRenderer();
+        const rw = w * ss;
+        const rh = h * ss;
+        const tile: u32 = 4096;
+        const full = try self.gpa.alloc(u8, @as(usize, rw) * @as(usize, rh) * 4);
+        errdefer self.gpa.free(full);
+        const bg = self.scene.view.bg;
+        const bgf = [4]f32{ toLinear(bg[0]), toLinear(bg[1]), toLinear(bg[2]), if (transparent) 0 else 1 };
+        const cam = &self.scene.camera;
+        const proj_full = cam.projMatrix(@as(f32, @floatFromInt(rw)) / @as(f32, @floatFromInt(rh)));
+        self.applyLighting();
+        var ty: u32 = 0;
+        while (ty < rh) : (ty += tile) {
+            var tx: u32 = 0;
+            while (tx < rw) : (tx += tile) {
+                const tw = @min(tile, rw - tx);
+                const th = @min(tile, rh - ty);
+                // sub-frustum of this tile: map its NDC rectangle onto [-1, 1]
+                const x0 = -1.0 + 2.0 * @as(f32, @floatFromInt(tx)) / @as(f32, @floatFromInt(rw));
+                const x1 = -1.0 + 2.0 * @as(f32, @floatFromInt(tx + tw)) / @as(f32, @floatFromInt(rw));
+                const y1 = 1.0 - 2.0 * @as(f32, @floatFromInt(ty)) / @as(f32, @floatFromInt(rh));
+                const y0 = 1.0 - 2.0 * @as(f32, @floatFromInt(ty + th)) / @as(f32, @floatFromInt(rh));
+                const sx = 2.0 / (x1 - x0);
+                const sy = 2.0 / (y1 - y0);
+                var m = math.identity;
+                m[0] = sx;
+                m[5] = sy;
+                m[12] = -(x0 + x1) / 2 * sx;
+                m[13] = -(y0 + y1) / 2 * sy;
+                const proj = math.mul(m, proj_full);
+                try self.post.ensure(tw, th);
+                const fr = (try self.gpu.beginCaptureFrameSized(tw, th, post_mod.color_format)) orelse return error.SurfaceTexture;
+                const geo = self.post.beginGeometryPass(fr.encoder, bgf);
+                self.renderer.drawProj(geo, cam, .{ .x = 0, .y = 0, .w = tw, .h = th }, proj);
+                self.gpu.endPass(geo);
+                var params = self.postParams(.{ .x = 0, .y = 0, .w = tw, .h = th }, bgf);
+                params.proj = proj;
+                self.post.process(fr.encoder, params);
+                self.post.present(fr.encoder, fr.view, false, .{ .x = 0, .y = 0, .w = tw, .h = th }, .{ bgf[0], bgf[1], bgf[2], bgf[3] });
+                self.gpu.endFrame(fr);
+                var part = try self.gpu.readCapture(self.gpa, fr);
+                defer part.deinit(self.gpa);
+                const tw_us: usize = tw;
+                const rw_us: usize = rw;
+                for (0..th) |row| {
+                    const src = part.rgba[row * tw_us * 4 ..][0 .. tw_us * 4];
+                    const dst = full[((@as(usize, ty) + row) * rw_us + tx) * 4 ..][0 .. tw_us * 4];
+                    @memcpy(dst, src);
+                }
+            }
+        }
+        if (ss == 1) return .{ .width = rw, .height = rh, .rgba = full };
+        // box downsample
+        defer self.gpa.free(full);
+        const out = try self.gpa.alloc(u8, @as(usize, w) * @as(usize, h) * 4);
+        const n: u32 = ss * ss;
+        const rw_us: usize = rw;
+        for (0..h) |y| for (0..w) |x| for (0..4) |ch| {
+            var sum: u32 = 0;
+            for (0..ss) |dy| for (0..ss) |dx| {
+                sum += full[((y * ss + dy) * rw_us + (x * ss + dx)) * 4 + ch];
+            };
+            out[(y * @as(usize, w) + x) * 4 + ch] = @intCast((sum + n / 2) / n);
+        };
+        return .{ .width = w, .height = h, .rgba = out };
     }
 
     fn uiScale(self: *App) f32 {
@@ -246,6 +378,10 @@ pub const App = struct {
         if (e.settings_changed) {
             e.settings_changed = false;
             self.applySettings(false);
+        }
+        if (e.pending_saves.items.len > 0) {
+            self.flushSaves();
+            self.pending_frames = @max(self.pending_frames, 2);
         }
     }
 
@@ -368,6 +504,8 @@ pub const App = struct {
         const bg = self.scene.view.bg;
         const bgf = [4]f32{ toLinear(bg[0]), toLinear(bg[1]), toLinear(bg[2]), 1 };
         const rect = self.viewRectPx(&ctx, fb_scale);
+        self.view_w = rect.w;
+        self.view_h = rect.h;
         try self.post.ensure(rect.w, rect.h);
         self.applyLighting();
         const geo_pass = self.post.beginGeometryPass(fr.encoder, bgf);

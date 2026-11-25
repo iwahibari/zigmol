@@ -345,11 +345,11 @@ pub const MolRenderer = struct {
 
     // ------------------------------------------------------------ drawing
 
-    fn writeUniforms(self: *MolRenderer, camera: *const Camera, rect: Rect) void {
+    fn writeUniforms(self: *MolRenderer, camera: *const Camera, rect: Rect, proj: ?math.Mat4) void {
         const aspect = @as(f32, @floatFromInt(@max(rect.w, 1))) / @as(f32, @floatFromInt(@max(rect.h, 1)));
         const u: Uniforms = .{
             .view = camera.viewMatrix(),
-            .proj = camera.projMatrix(aspect),
+            .proj = proj orelse camera.projMatrix(aspect),
             .viewport = .{ @floatFromInt(rect.x), @floatFromInt(rect.y), @floatFromInt(rect.w), @floatFromInt(rect.h) },
             .light_dir = .{ 0.35, 0.45, 0.82, self.style.ambient },
             .params = .{ self.style.stick_radius, self.style.line_width_px, self.style.specular, 0 },
@@ -388,8 +388,13 @@ pub const MolRenderer = struct {
 
     /// Record the scene into `pass` (a pass with the main depth attachment), viewport `rect` in pixels.
     pub fn draw(self: *MolRenderer, pass: c.WGPURenderPassEncoder, camera: *const Camera, rect: Rect) void {
+        self.drawProj(pass, camera, rect, null);
+    }
+
+    /// `draw` with an explicit projection (tiled image export).
+    pub fn drawProj(self: *MolRenderer, pass: c.WGPURenderPassEncoder, camera: *const Camera, rect: Rect, proj: ?math.Mat4) void {
         if (rect.w == 0 or rect.h == 0) return;
-        self.writeUniforms(camera, rect);
+        self.writeUniforms(camera, rect, proj);
         self.drawModels(pass, rect, false);
     }
 
@@ -437,7 +442,7 @@ pub const MolRenderer = struct {
     pub fn pick(self: *MolRenderer, camera: *const Camera, rect: Rect, px: u32, py: u32) !?u32 {
         if (px >= self.gpu.width or py >= self.gpu.height) return null;
         try self.ensurePickTargets();
-        self.writeUniforms(camera, rect);
+        self.writeUniforms(camera, rect, null);
         const encoder = c.wgpuDeviceCreateCommandEncoder(self.gpu.device, &.{ .label = gpu_mod.str("pick") });
         const color: c.WGPURenderPassColorAttachment = .{
             .view = self.pick_view,

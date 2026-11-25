@@ -127,6 +127,20 @@ const UndoEntry = struct {
     }
 };
 
+/// Image export requested by `save` (docs/SPEC.md §7 画像出力).
+pub const SaveRequest = struct {
+    path_buf: [512]u8 = undefined,
+    path_len: usize = 0,
+    width: u32 = 0,
+    height: u32 = 0,
+    transparent: bool = false,
+    supersample: u32 = 1,
+
+    pub fn path(r: *const SaveRequest) []const u8 {
+        return r.path_buf[0..r.path_len];
+    }
+};
+
 pub const TranscriptLine = struct {
     kind: enum { input, output, err },
     text: []const u8,
@@ -270,6 +284,8 @@ pub const Engine = struct {
     preset: u8 = 1,
     /// Nesting depth of `run` scripts.
     script_depth: u8 = 0,
+    /// Set by `save <image>`; the app renders and writes the files, then clears the list.
+    pending_saves: std.ArrayList(SaveRequest) = .empty,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, scene: *Scene, settings: *Settings) Engine {
         return .{ .gpa = gpa, .io = io, .scene = scene, .settings = settings, .arena_state = std.heap.ArenaAllocator.init(gpa) };
@@ -285,6 +301,7 @@ pub const Engine = struct {
         for (self.transcript.items) |t| self.gpa.free(t.text);
         self.transcript.deinit(self.gpa);
         self.pending.deinit(self.gpa);
+        self.pending_saves.deinit(self.gpa);
         self.arena_state.deinit();
     }
 

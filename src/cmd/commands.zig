@@ -155,6 +155,21 @@ pub const all = [_]Command{
         .run = cmdPreset,
     },
     .{
+        .name = "save",
+        .summary = "Save the 3D view as an image (.png or .ppm) at any size; sessions arrive in M6",
+        .usage = "save <file.png> [width W] [height H] [transparent] [supersample N]",
+        .args = &.{
+            .{ .name = "file", .kind = .path, .desc = "output path (.png or .ppm)" },
+            .{ .name = "width", .kind = .number, .optional = true, .desc = "image width in pixels (default: the view's size)" },
+            .{ .name = "height", .kind = .number, .optional = true, .desc = "image height (default: keeps the view's aspect)" },
+            .{ .name = "transparent", .kind = .choice, .optional = true, .choices = &.{"transparent"}, .desc = "transparent background (PNG)" },
+            .{ .name = "supersample", .kind = .number, .optional = true, .desc = "render at N× and downsample (1-4, default 1)" },
+        },
+        .examples = &.{ "save figure.png width 3000 transparent", "save view.png supersample 2" },
+        .undoable = false,
+        .run = cmdSave,
+    },
+    .{
         .name = "undo",
         .summary = "Undo the last command",
         .usage = "undo",
@@ -640,6 +655,33 @@ fn applyPreset(ctx: *Context, n: usize) RunError!void {
         };
     }
     ctx.engine.preset = @intCast(n);
+}
+
+fn cmdSave(ctx: *Context, args: *Args) RunError!Result {
+    const file = args.next() orelse return ctx.fail(null, "usage: save <file.png> [width W] [height H] [transparent] [supersample N]", .{});
+    const ext = std.fs.path.extension(file.text);
+    if (std.ascii.eqlIgnoreCase(ext, ".zms")) return ctx.fail(file.pos, "session files arrive in M6", .{});
+    if (!std.ascii.eqlIgnoreCase(ext, ".png") and !std.ascii.eqlIgnoreCase(ext, ".ppm")) return ctx.fail(file.pos, "image format must be .png or .ppm", .{});
+    if (file.text.len >= 512) return ctx.fail(file.pos, "path too long", .{});
+    var req: @import("engine.zig").SaveRequest = .{};
+    @memcpy(req.path_buf[0..file.text.len], file.text);
+    req.path_len = file.text.len;
+    while (args.next()) |tok| {
+        if (std.mem.eql(u8, tok.text, "transparent")) {
+            req.transparent = true;
+        } else if (std.mem.eql(u8, tok.text, "width") or std.mem.eql(u8, tok.text, "height") or std.mem.eql(u8, tok.text, "supersample")) {
+            const v = args.next() orelse return ctx.fail(args.i, "expected a number after '{s}'", .{tok.text});
+            const n = std.fmt.parseInt(u32, v.text, 10) catch return ctx.fail(v.pos, "expected an integer, got '{s}'", .{v.text});
+            if (std.mem.eql(u8, tok.text, "width")) req.width = n else if (std.mem.eql(u8, tok.text, "height")) req.height = n else req.supersample = n;
+        } else {
+            return ctx.failUnknown(tok, "save option", spec.closest(tok.text, &.{ "width", "height", "transparent", "supersample" }, 2));
+        }
+    }
+    if (req.width > 16384 or req.height > 16384) return ctx.fail(null, "image size must be at most 16384 pixels", .{});
+    if (req.supersample < 1 or req.supersample > 4) return ctx.fail(null, "supersample must be 1..4", .{});
+    try ctx.requireModels();
+    try ctx.engine.pending_saves.append(ctx.engine.gpa, req);
+    return ctx.ok(0, "rendering {s}…", .{file.text});
 }
 
 fn cmdUndo(ctx: *Context, args: *Args) RunError!Result {

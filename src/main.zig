@@ -29,6 +29,8 @@ const usage =
     \\  --pick <x,y>                        test hook: click the view at this point on frame 2
     \\  --ui <command|log|view|settings|picker>  test hook: initial tab / window for screenshots
     \\  --bench                             open, rotate 300 frames without vsync, print JSON
+    \\  --render <file.png|.ppm>            headless: render the view at --size, write it, exit
+    \\  --golden <dir> [--update-golden]    headless: run the golden image tests in <dir>
     \\  --write-commands-doc <file.md>      write docs/commands.md from the registry and exit
     \\  --version / --help
     \\
@@ -65,8 +67,21 @@ pub fn main(init: std.process.Init) !void {
     var config_buf: [std.fs.max_path_bytes]u8 = undefined;
     opts.config_dir = if (init.environ_map.get("ZIGMOL_NO_SETTINGS") != null) null else settings_mod.configDir(&config_buf, init.environ_map) catch null;
     if (init.environ_map.get("ZIGMOL_DEBUG_PICK")) |path| @import("render/mol_renderer.zig").MolRenderer.debug_dump_path = path;
+    if (cli.golden_dir) |dir| {
+        opts.headless = true;
+        const app = try App.init(init.gpa, init.io, opts);
+        defer app.deinit();
+        const ok = try @import("golden.zig").run(init.gpa, init.io, app, dir, cli.update_golden);
+        if (!ok) std.process.exit(1);
+        return;
+    }
+    if (opts.render != null) opts.headless = true;
     const app = try App.init(init.gpa, init.io, opts);
     defer app.deinit();
+    if (opts.headless) {
+        try app.runHeadless();
+        return;
+    }
     try app.run();
 }
 
@@ -86,6 +101,8 @@ const ParseError = error{ Help, Version, InvalidArgument, MissingValue };
 pub const Cli = struct {
     app: AppOptions = .{},
     commands_doc: ?[]const u8 = null,
+    golden_dir: ?[]const u8 = null,
+    update_golden: bool = false,
 };
 
 pub fn parseArgs(args: []const [:0]const u8) ParseError!Cli {
@@ -118,6 +135,16 @@ pub fn parseArgs(args: []const [:0]const u8) ParseError!Cli {
             i += 1;
             if (i >= args.len) return error.MissingValue;
             opts.ui = args[i];
+        } else if (std.mem.eql(u8, a, "--render")) {
+            i += 1;
+            if (i >= args.len) return error.MissingValue;
+            opts.render = args[i];
+        } else if (std.mem.eql(u8, a, "--golden")) {
+            i += 1;
+            if (i >= args.len) return error.MissingValue;
+            cli.golden_dir = args[i];
+        } else if (std.mem.eql(u8, a, "--update-golden")) {
+            cli.update_golden = true;
         } else if (std.mem.eql(u8, a, "--write-commands-doc")) {
             i += 1;
             if (i >= args.len) return error.MissingValue;
@@ -195,4 +222,5 @@ test {
     _ = @import("io/png.zig");
     _ = @import("render/cartoon.zig");
     _ = @import("render/sdf_font.zig");
+    _ = @import("golden.zig");
 }

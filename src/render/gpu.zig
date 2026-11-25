@@ -33,6 +33,7 @@ pub const Capture = struct {
     width: u32,
     height: u32,
     bytes_per_row: u32,
+    format: c.WGPUTextureFormat,
 };
 
 /// 8-bit RGBA image, rows top to bottom. Owned by the caller.
@@ -74,6 +75,16 @@ pub const Gpu = struct {
     pub const Options = struct { vsync: bool = true };
 
     pub fn init(window: *const Window, opts: Options) Error!Gpu {
+        return initImpl(window, opts);
+    }
+
+    /// GPU without a window: for `save image`, `--render` and golden tests.
+    /// The swapchain format is RGBA8; there is no surface to present to.
+    pub fn initHeadless() Error!Gpu {
+        return initImpl(null, .{});
+    }
+
+    fn initImpl(window: ?*const Window, opts: Options) Error!Gpu {
         c.wgpuSetLogCallback(onLog, null);
 
         // Only the primary backends (Vulkan on Linux, D3D12/Vulkan on Windows): letting wgpu
@@ -86,8 +97,8 @@ pub const Gpu = struct {
         const instance = c.wgpuCreateInstance(&inst_desc) orelse return error.InstanceCreate;
         errdefer c.wgpuInstanceRelease(instance);
 
-        const surface = try createSurface(instance, window);
-        errdefer c.wgpuSurfaceRelease(surface);
+        const surface: c.WGPUSurface = if (window) |w| try createSurface(instance, w) else null;
+        errdefer if (surface != null) c.wgpuSurfaceRelease(surface);
 
         // --- adapter
         var adapter_result: struct { adapter: c.WGPUAdapter = null, done: bool = false } = .{};
@@ -152,6 +163,11 @@ pub const Gpu = struct {
         errdefer c.wgpuDeviceRelease(self.device);
         self.queue = c.wgpuDeviceGetQueue(self.device);
 
+        if (surface == null) {
+            self.format = c.WGPUTextureFormat_RGBA8Unorm;
+            log.info("gpu: wgpu-native {d}, backend {s}, adapter {s} (headless)", .{ c.wgpuGetVersion(), self.backendName(), self.adapterName() });
+            return self;
+        }
         // --- surface format
         var caps: c.WGPUSurfaceCapabilities = .{};
         if (c.wgpuSurfaceGetCapabilities(surface, adapter, &caps) != c.WGPUStatus_Success) return error.SurfaceCapabilities;
@@ -171,7 +187,7 @@ pub const Gpu = struct {
             if (pm == c.WGPUPresentMode_Mailbox and self.fast_present_mode != c.WGPUPresentMode_Immediate) self.fast_present_mode = pm;
         }
 
-        const size = window.framebufferSize();
+        const size = window.?.framebufferSize();
         self.configure(size[0], size[1]);
         log.info("gpu: wgpu-native {d}, backend {s}, adapter {s}", .{ c.wgpuGetVersion(), self.backendName(), self.adapterName() });
         return self;
@@ -179,11 +195,11 @@ pub const Gpu = struct {
 
     pub fn deinit(self: *Gpu) void {
         self.releaseDepth();
-        c.wgpuSurfaceUnconfigure(self.surface);
+        if (self.surface != null) c.wgpuSurfaceUnconfigure(self.surface);
         c.wgpuQueueRelease(self.queue);
         c.wgpuDeviceRelease(self.device);
         c.wgpuAdapterRelease(self.adapter);
-        c.wgpuSurfaceRelease(self.surface);
+        if (self.surface != null) c.wgpuSurfaceRelease(self.surface);
         c.wgpuInstanceRelease(self.instance);
         self.* = undefined;
     }
@@ -305,13 +321,18 @@ pub const Gpu = struct {
     /// Render into an offscreen texture of the swapchain's size/format with a
     /// readback buffer attached (used by `--screenshot` and, from M3, `save image`).
     fn beginCaptureFrame(self: *Gpu) Error!?Frame {
-        const bytes_per_row = alignUp(self.width * 4, 256);
+        return self.beginCaptureFrameSized(self.width, self.height, self.format);
+    }
+
+    /// Offscreen frame of an arbitrary size (`save image`, headless rendering).
+    pub fn beginCaptureFrameSized(self: *Gpu, width: u32, height: u32, format: c.WGPUTextureFormat) Error!?Frame {
+        const bytes_per_row = alignUp(width * 4, 256);
         const tex_desc: c.WGPUTextureDescriptor = .{
             .label = str("capture"),
             .usage = c.WGPUTextureUsage_RenderAttachment | c.WGPUTextureUsage_CopySrc,
             .dimension = c.WGPUTextureDimension_2D,
-            .size = .{ .width = self.width, .height = self.height, .depthOrArrayLayers = 1 },
-            .format = self.format,
+            .size = .{ .width = width, .height = height, .depthOrArrayLayers = 1 },
+            .format = format,
             .mipLevelCount = 1,
             .sampleCount = 1,
         };
@@ -319,7 +340,7 @@ pub const Gpu = struct {
         const buf_desc: c.WGPUBufferDescriptor = .{
             .label = str("capture readback"),
             .usage = c.WGPUBufferUsage_MapRead | c.WGPUBufferUsage_CopyDst,
-            .size = @as(u64, bytes_per_row) * self.height,
+            .size = @as(u64, bytes_per_row) * height,
         };
         const buffer = c.wgpuDeviceCreateBuffer(self.device, &buf_desc) orelse {
             c.wgpuTextureRelease(texture);
@@ -330,9 +351,10 @@ pub const Gpu = struct {
         return .{ .texture = texture, .view = view, .encoder = encoder, .capture = .{
             .texture = texture,
             .buffer = buffer,
-            .width = self.width,
-            .height = self.height,
+            .width = width,
+            .height = height,
             .bytes_per_row = bytes_per_row,
+            .format = format,
         } };
     }
 
@@ -385,7 +407,7 @@ pub const Gpu = struct {
 
         const rgba = try gpa.alloc(u8, @as(usize, cap.width) * cap.height * 4);
         errdefer gpa.free(rgba);
-        const swap_rb = self.format == c.WGPUTextureFormat_BGRA8Unorm or self.format == c.WGPUTextureFormat_BGRA8UnormSrgb;
+        const swap_rb = cap.format == c.WGPUTextureFormat_BGRA8Unorm or cap.format == c.WGPUTextureFormat_BGRA8UnormSrgb;
         var y: usize = 0;
         while (y < cap.height) : (y += 1) {
             const row = ptr[y * cap.bytes_per_row ..][0 .. @as(usize, cap.width) * 4];

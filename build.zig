@@ -74,6 +74,9 @@ pub fn build(b: *std.Build) void {
     });
     exe_mod.addIncludePath(cimgui_dep.path(""));
     exe_mod.addCSourceFiles(.{ .files = &.{"src/ui/imgui_io.c"}, .flags = &.{ "-std=c11", "-fno-sanitize=undefined" } });
+    // SDF font atlas builder: compiles stb_truetype from the imgui package (imstb_truetype.h).
+    exe_mod.addIncludePath(imgui_dep.path(""));
+    exe_mod.addCSourceFiles(.{ .files = &.{"src/render/sdf_font.c"}, .flags = &.{ "-std=c11", "-fno-sanitize=undefined" } });
     exe_mod.linkLibrary(glfw);
     exe_mod.linkLibrary(imgui);
     linkWgpu(exe_mod, wgpu, os);
@@ -107,6 +110,17 @@ pub fn build(b: *std.Build) void {
     docs_run.addArgs(&.{ "--write-commands-doc", "docs/commands.md" });
     docs_run.has_side_effects = true;
     docs_step.dependOn(&docs_run.step);
+
+    const golden_step = b.step("golden", "Render tests/golden/cases.txt headless and compare with the reference PNGs");
+    const golden_run = b.addRunArtifact(exe);
+    golden_run.addArgs(&.{ "--golden", "tests/golden" });
+    golden_run.has_side_effects = true;
+    golden_step.dependOn(&golden_run.step);
+    const golden_update = b.step("golden-update", "Rewrite the golden reference PNGs from the current renderer");
+    const golden_update_run = b.addRunArtifact(exe);
+    golden_update_run.addArgs(&.{ "--golden", "tests/golden", "--update-golden" });
+    golden_update_run.has_side_effects = true;
+    golden_update.dependOn(&golden_update_run.step);
 
     const bench_step = b.step("bench", "Run load/render benchmarks (1crn, 4hhb, 1aon, 3j3q)");
     for ([_][]const u8{ "1crn", "4hhb", "1aon", "3j3q" }) |id| {
