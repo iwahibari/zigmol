@@ -153,6 +153,8 @@ pub const Context = struct {
     active_tab: usize = 0,
     /// Input: IME composition text (drawn at the caret of the active text field).
     ime_preedit: []const u8 = "",
+    /// Input: what is under the pointer in the 3D view (residue / atom), shown as a tooltip.
+    hover_text: []const u8 = "",
 };
 
 pub const Rect = struct { x: f32 = 0, y: f32 = 0, w: f32 = 0, h: f32 = 0 };
@@ -170,6 +172,8 @@ pub const ViewInput = struct {
     /// Click position (logical px, relative to the view) when a click without drag was released.
     click: ?w.Vec2 = null,
     double_click: ?w.Vec2 = null,
+    /// Pointer position (logical px, relative to the view) while hovering with no button held.
+    hover_pos: ?w.Vec2 = null,
     ctrl: bool = false,
     shift: bool = false,
 };
@@ -1500,6 +1504,10 @@ fn drawView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         } else if (c.igIsMouseReleased_Nil(c.ImGuiMouseButton_Left) and !c.igIsMouseDragPastThreshold(c.ImGuiMouseButton_Left, -1)) {
             vin.click = rel;
         }
+        if (!c.igIsMouseDown_Nil(0) and !c.igIsMouseDown_Nil(1) and !c.igIsMouseDown_Nil(2)) {
+            vin.hover_pos = rel;
+            if (ctx.hover_text.len > 0) w.tooltip(ctx.font_ui, ctx.hover_text);
+        }
         // keyboard shortcuts while the pointer is over the view
         if (!io_shim.zm_io_want_text_input() and vin.ctrl) {
             if (c.igIsKeyPressed_Bool(c.ImGuiKey_Z, false)) _ = ctx.engine.run(.gui, if (vin.shift) "redo" else "undo");
@@ -1972,8 +1980,8 @@ fn drawFooter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         w.textColored(theme.text_muted, it);
         x = c.igGetItemRectMax().x + gap;
     }
-    // selection with the accent square
-    w.rect(w.v2(x, ty + (line_h - 8 * s) / 2), w.v2(x + 8 * s, ty + (line_h + 8 * s) / 2), theme.accent, 255, 0);
+    // selection with its color square
+    w.rect(w.v2(x, ty + (line_h - 8 * s) / 2), w.v2(x + 8 * s, ty + (line_h + 8 * s) / 2), theme.selection, 255, 0);
     var sb: [32]u8 = undefined;
     c.igSetCursorScreenPos(w.v2(x + 13 * s, ty));
     w.textColored(theme.text_muted, w.fmtZ(&sb, "sel {d}", .{scene.selectedCount()}));

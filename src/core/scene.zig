@@ -23,7 +23,8 @@ pub const Dirty = struct {
 
 pub const chain_palette = schemes.chain_palette;
 
-pub const accent = [3]u8{ 0xf5, 0xc8, 0x4c };
+/// Selection highlight in the 3D view (vivid green; the UI uses the same color, theme.selection).
+pub const accent = [3]u8{ 0x39, 0xff, 0x14 };
 
 pub const Quality = enum { low, medium, high };
 pub const Lighting = enum { full, soft, flat };
@@ -32,9 +33,10 @@ pub const Lighting = enum { full, soft, flat };
 /// `set` affects the session, `setting` persists). Projection lives in the camera.
 pub const ViewSettings = struct {
     bg: [3]u8 = .{ 0, 0, 0 },
-    outline: bool = true,
-    ambient_occlusion: bool = true,
-    depth_cue: bool = true,
+    /// Effects are off until the user turns them on (`set outline on`, the view panel, preset 4).
+    outline: bool = false,
+    ambient_occlusion: bool = false,
+    depth_cue: bool = false,
     shadows: bool = false,
     quality: Quality = .high,
     lighting: Lighting = .full,
@@ -240,7 +242,7 @@ pub const Scene = struct {
         @memcpy(out, m.atom_color);
         var it = m.selected.iterator(.{});
         while (it.next()) |i| {
-            inline for (0..3) |k| out[i][k] = @intCast((@as(u16, m.atom_color[i][k]) + @as(u16, accent[k]) * 2) / 3);
+            inline for (0..3) |k| out[i][k] = @intCast((@as(u16, m.atom_color[i][k]) + @as(u16, accent[k]) * 3) / 4);
         }
         return out;
     }

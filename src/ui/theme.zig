@@ -78,6 +78,9 @@ pub const swatch_border = hex("#bdbdbd");
 pub const scrollbar = hex("#6a6a6a");
 pub const accent = hex("#e5c07b");
 pub const accent_text = hex("#1e1e1e");
+/// Selection color (same as scene.accent): sequence cells, the status-bar square.
+pub const selection = hex("#39ff14");
+pub const selection_text = hex("#102000");
 pub const ok_green = hex("#9fd89f");
 pub const err_red = hex("#ff9a92");
 pub const warn_yellow = hex("#e5c07b");
@@ -111,7 +114,7 @@ pub const composer_h: f32 = 88;
 pub const splitter_w: f32 = 10;
 pub const dock_collapsed_w: f32 = 30;
 pub const dock_toggle_w: f32 = 30;
-pub const left_default_w: f32 = 360;
+pub const left_default_w: f32 = 390;
 pub const left_min_w: f32 = 200;
 pub const left_max_w: f32 = 640;
 pub const right_default_w: f32 = 430;
@@ -121,12 +124,12 @@ pub const center_min_w: f32 = 200;
 pub const row_h: f32 = 34;
 pub const dock_pad: f32 = 10;
 pub const radius: f32 = 2;
-pub const font_ui: f32 = 12;
-pub const font_mono: f32 = 11.5;
-pub const font_small: f32 = 11;
-pub const font_tooltip: f32 = 13;
+pub const font_ui: f32 = 13.5;
+pub const font_mono: f32 = 13;
+pub const font_small: f32 = 12;
+pub const font_tooltip: f32 = 14;
 pub const tooltip_rounding: f32 = 6;
-pub const font_tiny: f32 = 10;
+pub const font_tiny: f32 = 11;
 
 /// Apply global ImGui style values. Colors for custom widgets are pushed per widget.
 pub fn apply(style: *c.ImGuiStyle) void {

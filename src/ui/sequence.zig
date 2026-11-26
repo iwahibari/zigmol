@@ -212,8 +212,8 @@ pub fn draw(ctx: *Context) void {
                     var bg: ?theme.Rgb = null;
                     var fg = theme.hex("#e0e0e0");
                     if (selected or in_drag) {
-                        bg = theme.accent;
-                        fg = theme.accent_text;
+                        bg = theme.selection;
+                        fg = theme.selection_text;
                     } else if (r.ss == .helix) {
                         bg = theme.helix;
                         fg = theme.white;
@@ -243,7 +243,7 @@ pub fn draw(ctx: *Context) void {
     w.pushFont(ctx.font_ui, theme.font_small);
     const ly = c.igGetCursorScreenPos().y;
     var lx = x0;
-    const legend = [_]struct { col: theme.Rgb, label: []const u8 }{ .{ .col = theme.helix, .label = "helix" }, .{ .col = theme.strand, .label = "strand" }, .{ .col = theme.accent, .label = "selected" } };
+    const legend = [_]struct { col: theme.Rgb, label: []const u8 }{ .{ .col = theme.helix, .label = "helix" }, .{ .col = theme.strand, .label = "strand" }, .{ .col = theme.selection, .label = "selected" } };
     for (legend) |item| {
         c.ImDrawList_AddRectFilled(dl, w.v2(lx, ly + 5 * s), w.v2(lx + 9 * s, ly + 14 * s), theme.col32(item.col, 255), 0, 0);
         c.igSetCursorScreenPos(w.v2(lx + 14 * s, ly + 2 * s));

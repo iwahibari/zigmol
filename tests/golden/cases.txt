@@ -1,5 +1,6 @@
 # name | file | commands  (rendered headless at 640x480; see src/golden.zig)
 crn_cartoon   | tests/fixtures/1crn.pdb | color rainbow; set bg white
+crn_effects   | tests/fixtures/1crn.pdb | set ao on; set outline on; set depthcue on; color rainbow
 crn_sticks    | tests/fixtures/1crn.pdb | hide; show sticks; color byelement
 crn_spheres   | tests/fixtures/1crn.pdb | hide; show spheres; set lighting flat; set outline off
 f2b_preset2   | tests/fixtures/5f2b.cif | preset 2

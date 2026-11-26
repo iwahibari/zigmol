@@ -49,6 +49,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   Session に退避・復帰するので切り替えで再アップロードしない。`tab new | tab <n> | tab close [n]` は engine.tab_hook
   経由で同期的に切り替わる（`tab new; open 4hhb` が新しいタブで開く）。File > Open は現在のタブが空でなければ新しいタブに開く。
   確認: --ui tabs（2 タブで起動）、ヘッドレスは CI の tabs.log を参照。
+- 3D ビューのホバーはピック（renderer.pick、ポインタが動いたときだけ）で残基・原子名をツールチップに出す。
+  リボン表示（cartoon のみ）の原子をクリックすると残基全体を選択する（app.cartoonOnly）。選択色は scene.accent /
+  theme.selection（ビビッドな緑）。効果（AO・輪郭・深度キュー）は既定でオフ（ViewSettings と設定スキーマの両方）。
 - 画面構成（docs/mock、Zed 風）: 22 px ヘッダー / 左ドック（アイコンバーで view・sequence・terminal(command+shell)・log・
   analysis・plugin を切替、layout.State.panel）/ 中央（モデルのタブ＋3Dビュー）/ 右ドック（chat）/ 22 px ステータスバー。
   色と寸法は src/ui/theme.zig にモックの CSS 値をそのまま置く。ボタン・チップ・タブ・アイコンは src/ui/widgets.zig が描く。

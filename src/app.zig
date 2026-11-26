@@ -97,6 +97,16 @@ const SurfaceState = struct { hash: u64, gen: u32, pending: bool };
 /// keep theirs here, so switching tabs uploads nothing.
 pub const max_tabs = 32;
 
+/// Drawn as a ribbon only (clicks and hover then refer to the residue).
+fn cartoonOnly(r: structure.Repr) bool {
+    return r.cartoon and !r.sticks and !r.spheres and !r.ballstick and !r.lines and !r.surface;
+}
+
+fn residueSelected(m: *const structure.Structure, r: *const structure.Residue) bool {
+    for (r.atom_start..r.atom_start + r.atom_count) |i| if (m.selected.isSet(i)) return true;
+    return false;
+}
+
 pub const Session = struct {
     scene: Scene,
     state: SessionState = .{},
@@ -144,6 +154,10 @@ pub const App = struct {
     tab_infos: [max_tabs]layout.TabInfo = undefined,
     /// IME composition text of this frame (Wayland).
     preedit_buf: [512]u8 = undefined,
+    /// What is under the pointer in the 3D view (tooltip), and where it was last picked.
+    hover_buf: [96]u8 = undefined,
+    hover_len: usize = 0,
+    hover_pick_pos: ?[2]f32 = null,
     settings: Settings,
     engine: Engine,
     bridge: Bridge,
@@ -1026,10 +1040,15 @@ pub const App = struct {
                 } else if (hit) |h| {
                     const m = self.scene.models.items[h.model];
                     if (self.opts.pick_test != null) log.info("pick test: model {d} atom {d} {s}", .{ h.model, h.atom, m.atomName(h.atom) });
-                    const was = m.selected.isSet(h.atom);
-                    const verb: []const u8 = if (vin.ctrl and was) "select subtract" else if (vin.ctrl) "select add" else if (was and self.scene.selectedCount() == 1) "select clear" else "select";
-                    const atom_spec = spec.atomSpec(&sb, h.model, m, h.atom);
-                    _ = self.engine.run(.gui, if (std.mem.eql(u8, verb, "select clear")) verb else std.fmt.bufPrint(&cb, "{s} {s}", .{ verb, atom_spec }) catch "select");
+                    // on a ribbon the hit is the residue's CA: select the whole residue
+                    const by_residue = cartoonOnly(m.atom_repr[h.atom]);
+                    const ri = m.atom_residue[h.atom];
+                    const r = &m.residues[ri];
+                    const was = if (by_residue) residueSelected(m, r) else m.selected.isSet(h.atom);
+                    const count: usize = if (by_residue) r.atom_count else 1;
+                    const verb: []const u8 = if (vin.ctrl and was) "select subtract" else if (vin.ctrl) "select add" else if (was and self.scene.selectedCount() == count) "select clear" else "select";
+                    const target = if (by_residue) spec.residueSpec(&sb, h.model, m, ri) else spec.atomSpec(&sb, h.model, m, h.atom);
+                    _ = self.engine.run(.gui, if (std.mem.eql(u8, verb, "select clear")) verb else std.fmt.bufPrint(&cb, "{s} {s}", .{ verb, target }) catch "select");
                 } else if (self.opts.pick_test != null) {
                     log.info("pick test: nothing", .{});
                 } else if (!vin.ctrl and self.scene.selectedCount() > 0) {
@@ -1039,6 +1058,43 @@ pub const App = struct {
             changed = true;
         }
         if (changed) self.pending_frames = @max(self.pending_frames, 2);
+    }
+
+    /// Hover in the 3D view: pick what is under the pointer (once per pointer move) and describe it.
+    fn updateHover(self: *App, ctx: *const layout.Context, fb_scale: f32) void {
+        const vin = ctx.view_input;
+        const p = vin.hover_pos orelse {
+            self.hover_len = 0;
+            self.hover_pick_pos = null;
+            return;
+        };
+        if (self.scene.models.items.len == 0) {
+            self.hover_len = 0;
+            return;
+        }
+        if (self.hover_pick_pos) |last| if (@abs(last[0] - p.x) < 1 and @abs(last[1] - p.y) < 1) return;
+        self.hover_pick_pos = .{ p.x, p.y };
+        const cam = &self.scene.camera;
+        const rect = self.viewRectPx(ctx, fb_scale);
+        const px: u32 = @intFromFloat(@max(0, p.x * fb_scale));
+        const py: u32 = @intFromFloat(@max(0, p.y * fb_scale));
+        const hit_id = self.renderer.pick(cam, rect, rect.x + px, rect.y + py) catch null;
+        const hit = if (hit_id) |id| self.scene.locateAtom(id) else null;
+        const h = hit orelse {
+            if (self.hover_len != 0) self.pending_frames = @max(self.pending_frames, 2);
+            self.hover_len = 0;
+            return;
+        };
+        const m = self.scene.models.items[h.model];
+        const r = m.residueOfAtom(h.atom);
+        const chain = m.chains[r.chain].name();
+        const ins: []const u8 = if (r.ins_code != 0) &[_]u8{r.ins_code} else "";
+        const text = if (cartoonOnly(m.atom_repr[h.atom]))
+            std.fmt.bufPrint(&self.hover_buf, "{s} {d}{s} /{s}", .{ r.compId(), r.seq, ins, chain })
+        else
+            std.fmt.bufPrint(&self.hover_buf, "{s} {d}{s} /{s} · {s}", .{ r.compId(), r.seq, ins, chain, m.atomName(h.atom) });
+        self.hover_len = if (text) |s| s.len else |_| 0;
+        self.pending_frames = @max(self.pending_frames, 2);
     }
 
     /// `--drag`: synthetic left-button drag through ImGui's input queue (ImGui px = logical px × UI scale).
@@ -1130,6 +1186,7 @@ pub const App = struct {
             .tabs = self.tabInfos(),
             .active_tab = self.active,
             .ime_preedit = self.window.imePreedit(&self.preedit_buf),
+            .hover_text = self.hover_buf[0..self.hover_len],
             .settings = &self.settings,
             .font_ui = self.ui.font_ui,
             .font_mono = self.ui.font_mono,
@@ -1165,6 +1222,7 @@ pub const App = struct {
         // --- input → camera / selection (framebuffer px per logical px)
         const fb_scale = @as(f32, @floatFromInt(self.gpu.width)) / ctx.logical_w;
         self.handleViewInput(&ctx, fb_scale);
+        self.updateHover(&ctx, fb_scale);
         self.pollEngine();
         try self.syncRenderer();
 

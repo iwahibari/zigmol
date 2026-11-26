@@ -89,7 +89,7 @@ GUI・コマンド入力・チャット・プラグインの4経路は、すべ�
 | 領域 | 内容 | 動作 |
 | --- | --- | --- |
 | ヘッダー | ロゴ、File / Select / Actions / Save / Tools / Setting / Help、右端に窓の操作（OS装飾なしのとき） | 各項目は対応するコマンドを発行するだけ。独自の状態を持たない。空き領域のドラッグで窓を移動 |
-| 左ドック | アイコンバー：view / sequence / command・terminal / log / analysis / plugin。既定幅 360 px | view：Preset 1–4 と＋、Background、Colored by、Representation、Effects、Projection、Quality、Labels のチップ。sequence：鎖ごとの配列（幅に応じて 50 / 25 / 10 残基ずつ）、二次構造で背景色分け、クリックやドラッグで3Dと双方向に選択同期。command：コマンドの転記と下端の入力行（Enter で送信、↑↓で履歴、Tab で補完）。terminal：OS既定のシェル。log：読み込みやエラーの記録と下端のフィルタ。analysis：距離・水素結合・接触など。plugin：導入済みプラグインの一覧とそのパネル |
+| 左ドック | アイコンバー：view / sequence / command・terminal / log / analysis / plugin。既定幅 390 px | view：Preset 1–4 と＋、Background、Colored by、Representation、Effects、Projection、Quality、Labels のチップ。sequence：鎖ごとの配列（幅に応じて 50 / 25 / 10 残基ずつ）、二次構造で背景色分け、クリックやドラッグで3Dと双方向に選択同期。command：コマンドの転記と下端の入力行（Enter で送信、↑↓で履歴、Tab で補完）。terminal：OS既定のシェル。log：読み込みやエラーの記録と下端のフィルタ。analysis：距離・水素結合・接触など。plugin：導入済みプラグインの一覧とそのパネル |
 | 中央 | セッションごとのタブ（1crn.pdb、5f2b.cif +1 …）と＋、その下に3Dビュー。右下に軸ギズモ | タブ＝独立したセッション（構造・カメラ・表示設定・選択・undo・結果・コマンド転記）。コマンドも GUI も chat も今のタブにだけ効く。クリックで切替（`tab N`）、中クリックで閉じる（`tab close N`）、＋で新しいタブを作って File > Open。File > Open は今のタブが空でなければ新しいタブに開き、`open` コマンドは今のタブに追加する。左ドラッグ＝回転、中ドラッグ＝平行移動、ホイール＝ズーム、クリック＝選択、Ctrl+クリック＝選択に追加、ダブルクリック＝そこを中心に |
 | 右ドック | chat。ヘッダーに新規スレッドと「…」メニュー（ログイン/ログアウト、undo、クリア）、本文に会話、下端に入力欄（80 px）と接続先チップ、送信ボタン。既定幅 430 px | ユーザーの発言は枠付きの吹き出し、エージェントが実行したコマンドはカード（copy / undo 付き）、応答はそのままの文。ログインは本文上部のボックスから（設定画面ではない） |
 | ステータスバー | 左：モデル名、鎖数・残基数、選択数、undo 数。右：原子数、fps、メモリ、MCP 接続、GPU バックエンド | 表示のみ |
@@ -115,8 +115,8 @@ GUI・コマンド入力・チャット・プラグインの4経路は、すべ�
   "appearance": { "theme": "dark", "ui_scale": 1.0 },
   "render": {
     "background": "black",
-    "ambient_occlusion": true,
-    "outline": true,
+    "ambient_occlusion": false,
+    "outline": false,
     "quality": "high"
   },
   "mouse": { "zoom_invert": false },
