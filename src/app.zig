@@ -737,7 +737,14 @@ pub const App = struct {
         const ws = self.window.size();
         const kx: f32 = if (fb[0] > 0) @as(f32, @floatFromInt(ws[0])) / @as(f32, @floatFromInt(fb[0])) else 1;
         const ky: f32 = if (fb[1] > 0) @as(f32, @floatFromInt(ws[1])) / @as(f32, @floatFromInt(fb[1])) else 1;
-        if (ctx.window_drag_start and !self.window_maximized) {
+        if (ctx.window_drag_start) {
+            // dragging the header of a maximized window restores it and moves it (as other apps do);
+            // Wayland compositors do that themselves inside xdg_toplevel.move
+            if (self.window_maximized and !Window.isWayland()) {
+                self.window.restore();
+                self.window_maximized = false;
+                self.window_state_checked_at = 0;
+            }
             if (self.window.beginNativeMove()) {
                 self.state.title_drag = false; // the compositor owns the drag from here
                 return;
@@ -749,7 +756,7 @@ pub const App = struct {
                 return;
             }
         }
-        if (ctx.window_drag) |d| if (!Window.isWayland() and !self.window_maximized) {
+        if (ctx.window_drag) |d| if (!Window.isWayland()) {
             const p = self.window.pos();
             self.window.setPos(p[0] + @as(i32, @intFromFloat(d.x * kx)), p[1] + @as(i32, @intFromFloat(d.y * ky)));
         };

@@ -138,27 +138,44 @@ pub fn primaryButton(id: [:0]const u8, label: []const u8, scale: f32) bool {
     }, scale);
 }
 
+pub const TabResult = struct { clicked: bool = false, close: bool = false };
+
+/// Width of a tab for `label` (text plus the close-button slot).
+pub fn tabWidth(label: []const u8, scale: f32) f32 {
+    return @max(textSize(label).x + (2 * 12 + 18) * scale, theme.tab_min_w * scale);
+}
+
 /// ".tab": buffer tab in the center strip. Filled bar background, 1 px right and bottom
-/// borders; the active tab is black and opens into the view (no bottom border).
-pub fn tab(id: [:0]const u8, label: []const u8, on: bool, scale: f32) bool {
+/// borders; the active tab is black and opens into the view (no bottom border). While the
+/// pointer is over the tab, a close button appears at its right end.
+pub fn tab(id: [:0]const u8, label: []const u8, on: bool, scale: f32) TabResult {
     const pos = c.igGetCursorScreenPos();
-    const clicked = button(id, label, .{
-        .bg = if (on) theme.tab_on_bg else theme.panel_bg,
-        .bg_hover = if (on) theme.tab_on_bg else theme.panel_bg,
-        .bg_active = if (on) theme.tab_on_bg else theme.panel_bg,
-        .text = if (on) theme.white else theme.text_soft,
-        .text_hover = theme.white,
-        .height = theme.tab_h,
-        .pad_x = 12,
-        .min_width = theme.tab_min_w,
-        .rounding = 0,
-    }, scale);
-    const r_max = c.igGetItemRectMax();
+    const wd = tabWidth(label, scale);
+    const h = theme.tab_h * scale;
+    const p_max = add(pos, v2(wd, h));
+    const hovered_rect = c.igIsMouseHoveringRect(pos, p_max, true);
+    var res: TabResult = .{};
     const dl = c.igGetWindowDrawList();
+    c.ImDrawList_AddRectFilled(dl, pos, p_max, theme.col32(if (on) theme.tab_on_bg else theme.panel_bg, 255), 0, 0);
+    // the close button first: ImGui gives the hover to the first item submitted at a position
+    const cb_size = 18 * scale;
+    const cb_pos = v2(p_max.x - 6 * scale - cb_size, pos.y + (h - 1 - cb_size) / 2);
+    if (hovered_rect) {
+        c.igSetCursorScreenPos(cb_pos);
+        var cb_id: [64]u8 = undefined;
+        const cid = fmtZ(&cb_id, "{s}-close", .{id});
+        res.close = iconButton(cid, .close, false, .{ .w = 18, .h = 18, .icon_size = 11, .color = theme.text_soft }, scale);
+    }
+    c.igSetCursorScreenPos(pos);
+    res.clicked = c.igInvisibleButton(id.ptr, v2(wd, h), 0);
+    const hovered = c.igIsItemHovered(0) or hovered_rect;
+    const ts = textSize(label);
+    const tcol = theme.col32(if (on or hovered) theme.white else theme.text_soft, 255);
+    c.ImDrawList_AddText_Vec2(dl, v2(pos.x + 12 * scale, pos.y + (h - 1 - ts.y) / 2), tcol, label.ptr, label.ptr + label.len);
     const bcol = theme.col32(theme.border, 255);
-    c.ImDrawList_AddRectFilled(dl, v2(r_max.x - 1, pos.y), v2(r_max.x, r_max.y), bcol, 0, 0);
-    if (!on) c.ImDrawList_AddRectFilled(dl, v2(pos.x, r_max.y - 1), v2(r_max.x, r_max.y), bcol, 0, 0);
-    return clicked;
+    c.ImDrawList_AddRectFilled(dl, v2(p_max.x - 1, pos.y), v2(p_max.x, p_max.y), bcol, 0, 0);
+    if (!on) c.ImDrawList_AddRectFilled(dl, v2(pos.x, p_max.y - 1), v2(p_max.x, p_max.y), bcol, 0, 0);
+    return res;
 }
 
 /// Color swatch button (square, 1 px light border; white when hovered).

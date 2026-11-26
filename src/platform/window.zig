@@ -91,6 +91,10 @@ pub const Window = struct {
         return c.glfwGetWindowAttrib(self.handle, c.GLFW_MAXIMIZED) == c.GLFW_TRUE;
     }
 
+    pub fn restore(self: *Window) void {
+        c.glfwRestoreWindow(self.handle);
+    }
+
     pub fn toggleMaximize(self: *Window) void {
         if (self.isMaximized()) c.glfwRestoreWindow(self.handle) else c.glfwMaximizeWindow(self.handle);
     }

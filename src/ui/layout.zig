@@ -1446,20 +1446,18 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         c.igSetCursorScreenPos(w.v2(x, p0.y));
         const name = if (tab.name.len > 28) tab.name[0..28] else tab.name;
         const label = if (tab.models > 1) w.fmtZ(&lb, "{s} +{d}", .{ name, tab.models - 1 }) else w.fmtZ(&lb, "{s}", .{name});
-        if (w.tab(w.fmtZ(&id_buf, "##tab-{d}", .{i}), label, i == ctx.active_tab, s)) {
+        const tr = w.tab(w.fmtZ(&id_buf, "##tab-{d}", .{i}), label, i == ctx.active_tab, s);
+        const tab_x1 = c.igGetItemRectMax().x;
+        if (tr.clicked and i != ctx.active_tab) {
             var cb: [32]u8 = undefined;
-            if (i != ctx.active_tab) _ = ctx.engine.run(.gui, w.fmtZ(&cb, "tab {d}", .{i + 1}));
+            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "tab {d}", .{i + 1}));
         }
-        if (c.igIsItemHovered(0)) {
-            if (c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Middle, false)) {
-                var cb: [32]u8 = undefined;
-                _ = ctx.engine.run(.gui, w.fmtZ(&cb, "tab close {d}", .{i + 1}));
-            } else {
-                var tb: [160]u8 = undefined;
-                c.igSetTooltip("%s", w.fmtZ(&tb, "{s}\nmiddle click: close", .{tab.name}).ptr);
-            }
+        if (tr.close or (c.igIsItemHovered(0) and c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Middle, false))) {
+            var cb: [32]u8 = undefined;
+            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "tab close {d}", .{i + 1}));
+            break; // the strip changed
         }
-        x = c.igGetItemRectMax().x;
+        x = tab_x1;
     }
     c.igPopClipRect();
     // remainder of the strip: bottom border and the "+" (new tab, then open a file into it)

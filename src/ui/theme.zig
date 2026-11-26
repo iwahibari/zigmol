@@ -130,7 +130,7 @@ pub const font_tiny: f32 = 10;
 pub fn apply(style: *c.ImGuiStyle) void {
     style.WindowRounding = 0;
     style.WindowBorderSize = 0;
-    style.WindowPadding = .{ .x = 0, .y = 0 };
+    style.WindowPadding = .{ .x = 10, .y = 7 }; // only tooltips use the default; every other window pushes its own
     style.ChildRounding = 0;
     style.ChildBorderSize = 0;
     style.PopupRounding = 0;

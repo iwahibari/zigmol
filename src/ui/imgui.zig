@@ -124,7 +124,7 @@ pub const Ui = struct {
         const style = c.igGetStyle();
         theme.apply(style);
         style.*.FontSizeBase = theme.font_ui;
-        style.*.FontScaleDpi = scale;
+        applyScale(scale);
 
         if (!ImGui_ImplGlfw_InitForOther(window.handle, true)) return error.GlfwBackend;
         errdefer ImGui_ImplGlfw_Shutdown();
@@ -146,7 +146,14 @@ pub const Ui = struct {
     pub fn setScale(self: *Ui, scale: f32) void {
         if (scale == self.scale) return;
         self.scale = scale;
-        c.igGetStyle().*.FontScaleDpi = scale;
+        applyScale(scale);
+    }
+
+    /// Style values are in framebuffer pixels: scale the few that are not pushed per window (tooltips).
+    fn applyScale(scale: f32) void {
+        const style = c.igGetStyle();
+        style.*.FontScaleDpi = scale;
+        style.*.WindowPadding = .{ .x = 10 * scale, .y = 7 * scale };
     }
 
     /// Backend part of the frame start (reads the real mouse / keyboard into ImGui's queue).
