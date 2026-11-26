@@ -93,6 +93,7 @@ pub const State = struct {
             st.left_open = true;
             st.panel = .terminal;
             st.term_tab = .command;
+            st.focus_input = true;
             return true;
         }
         if (std.meta.stringToEnum(Panel, name)) |p| {
@@ -150,6 +151,8 @@ pub const Context = struct {
     /// Input: the tabs (sessions) and which one is active.
     tabs: []const TabInfo = &.{},
     active_tab: usize = 0,
+    /// Input: IME composition text (drawn at the caret of the active text field).
+    ime_preedit: []const u8 = "",
 };
 
 pub const Rect = struct { x: f32 = 0, y: f32 = 0, w: f32 = 0, h: f32 = 0 };
@@ -252,12 +255,31 @@ pub fn draw(ctx: *Context) void {
     }
     handleEdgeResize(ctx, W, H); // inside the root window (items after igEnd would open ImGui's "Debug" window)
     c.igEnd();
+    drawPreedit(ctx);
 
     // floating windows on top of the root
     st.settings_win.draw(ctx.engine, ctx.settings, &st.picker, ctx.font_ui, ctx.font_mono, s);
     st.picker.draw(ctx.engine, ctx.font_mono, s);
     st.file_dialog.draw(ctx.gpa, ctx.engine, ctx.font_ui, ctx.font_mono, s);
     if (build_options.imgui_demo and st.show_demo) c.igShowDemoWindow(&st.show_demo);
+}
+
+/// IME composition text, drawn over the caret of the active text field (ImGui has no preedit of its own).
+fn drawPreedit(ctx: *Context) void {
+    if (ctx.ime_preedit.len == 0) return;
+    const s = ctx.scale;
+    var x: f32 = 0;
+    var y: f32 = 0;
+    var lh: f32 = 0;
+    if (!io_shim.zm_io_ime_data(&x, &y, &lh)) return;
+    const dl = c.igGetForegroundDrawList_Nil();
+    w.pushFont(ctx.font_ui, theme.font_ui);
+    defer w.popFont();
+    const ts = w.textSize(ctx.ime_preedit);
+    const h = @max(lh, c.igGetTextLineHeight());
+    c.ImDrawList_AddRectFilled(dl, w.v2(x, y), w.v2(x + ts.x + 2 * s, y + h), theme.col32(theme.field_bg, 255), 0, 0);
+    c.ImDrawList_AddText_Vec2(dl, w.v2(x + 1 * s, y + (h - ts.y) / 2), theme.col32(theme.text, 255), ctx.ime_preedit.ptr, ctx.ime_preedit.ptr + ctx.ime_preedit.len);
+    c.ImDrawList_AddLine(dl, w.v2(x + 1 * s, y + h - 1), w.v2(x + 1 * s + ts.x, y + h - 1), theme.col32(theme.accent, 255), 1, 0);
 }
 
 // ---------------------------------------------------------------- header

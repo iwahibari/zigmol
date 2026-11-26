@@ -128,6 +128,7 @@ pub const Ui = struct {
 
         if (!ImGui_ImplGlfw_InitForOther(window.handle, true)) return error.GlfwBackend;
         errdefer ImGui_ImplGlfw_Shutdown();
+        io_shim.zm_io_install_ime(); // after the backend: it must not be replaced
 
         var info: WgpuInitInfo = .{ .device = gpu.device, .render_target_format = gpu.format };
         if (!ImGui_ImplWGPU_Init(&info)) return error.WgpuBackend;

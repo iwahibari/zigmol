@@ -24,6 +24,9 @@ extern fn glfwGetWin32Window(window: ?*c.GLFWwindow) ?*anyopaque;
 // src/platform/glfw_wl.c (Linux build only): compositor-driven move / resize on Wayland
 extern fn zm_glfw_wl_move(window: ?*c.GLFWwindow) c_int;
 extern fn zm_glfw_wl_resize(window: ?*c.GLFWwindow, edges: c_int) c_int;
+extern fn zm_glfw_wl_ime_init(window: ?*c.GLFWwindow, debug_log: c_int) c_int;
+extern fn zm_glfw_wl_ime_update(want: c_int, x: c_int, y: c_int, w: c_int, h: c_int) void;
+extern fn zm_glfw_wl_ime_preedit(buf: [*]u8, cap: c_int) c_int;
 
 pub const Error = error{ GlfwInit, WindowCreate, NativeHandle };
 
@@ -117,6 +120,26 @@ pub const Window = struct {
 
     pub fn isWayland() bool {
         return c.glfwGetPlatform() == c.GLFW_PLATFORM_WAYLAND;
+    }
+
+    /// Wayland: connect to the compositor's text input (IME) protocol. False when not offered
+    /// (then typing Japanese needs the X11 platform, where GLFW uses XIM).
+    pub fn imeInit(self: *Window, debug_log: bool) bool {
+        if (@import("builtin").os.tag != .linux or !isWayland()) return false;
+        return zm_glfw_wl_ime_init(self.handle, @intFromBool(debug_log)) != 0;
+    }
+
+    /// Wayland IME: whether a text field is active and where its caret is (window px).
+    pub fn imeUpdate(_: *Window, want: bool, x: i32, y: i32, w: i32, h: i32) void {
+        if (@import("builtin").os.tag != .linux or !isWayland()) return;
+        zm_glfw_wl_ime_update(@intFromBool(want), x, y, w, h);
+    }
+
+    /// Wayland IME: the text being composed (empty when none).
+    pub fn imePreedit(_: *Window, buf: []u8) []const u8 {
+        if (@import("builtin").os.tag != .linux or !isWayland()) return buf[0..0];
+        const n = zm_glfw_wl_ime_preedit(buf.ptr, @intCast(buf.len));
+        return buf[0..@intCast(n)];
     }
 
     /// Wayland: hand the current pointer drag to the compositor as a window move.

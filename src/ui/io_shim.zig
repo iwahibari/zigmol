@@ -3,6 +3,8 @@ const c = @import("c");
 
 pub extern fn zm_io_configure() void;
 pub extern fn zm_io_fonts() [*c]c.ImFontAtlas;
+pub extern fn zm_io_install_ime() void;
+pub extern fn zm_io_ime_data(x: *f32, y: *f32, line_h: *f32) bool;
 pub extern fn zm_io_set_font_default(font: [*c]c.ImFont) void;
 pub extern fn zm_io_want_capture_mouse() bool;
 pub extern fn zm_io_want_capture_keyboard() bool;

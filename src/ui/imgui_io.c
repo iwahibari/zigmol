@@ -14,6 +14,20 @@ void zm_io_configure(void) {
     io->ConfigWindowsMoveFromTitleBarOnly = true;
 }
 
+/* ImGui reports where the text caret is (for IME candidate windows); the app forwards it. */
+static ImGuiPlatformImeData zm_ime_data;
+static void zm_set_ime_data(ImGuiContext* ctx, ImGuiViewport* viewport, ImGuiPlatformImeData* data) {
+    (void)ctx; (void)viewport;
+    zm_ime_data = *data;
+}
+void zm_io_install_ime(void) { igGetPlatformIO_Nil()->Platform_SetImeDataFn = zm_set_ime_data; }
+bool zm_io_ime_data(float* x, float* y, float* line_h) {
+    *x = zm_ime_data.InputPos.x;
+    *y = zm_ime_data.InputPos.y;
+    *line_h = zm_ime_data.InputLineHeight;
+    return zm_ime_data.WantVisible;
+}
+
 ImFontAtlas* zm_io_fonts(void) { return igGetIO_Nil()->Fonts; }
 void zm_io_set_font_default(ImFont* font) { igGetIO_Nil()->FontDefault = font; }
 bool zm_io_want_capture_mouse(void) { return igGetIO_Nil()->WantCaptureMouse; }

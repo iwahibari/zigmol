@@ -140,6 +140,8 @@ pub const App = struct {
     scene: *Scene,
     /// Per-frame tab strip data for the layout (names borrowed from the structures).
     tab_infos: [max_tabs]layout.TabInfo = undefined,
+    /// IME composition text of this frame (Wayland).
+    preedit_buf: [512]u8 = undefined,
     settings: Settings,
     engine: Engine,
     bridge: Bridge,
@@ -282,6 +284,10 @@ pub const App = struct {
             self.engine.help(&aw.writer, null) catch {};
             self.state.right_open = true;
             self.chat.send(q, aw.written()) catch |e| log.err("chat: {s}", .{@errorName(e)});
+        }
+        if (!opts.headless and Window.isWayland()) {
+            const ok = self.window.imeInit(opts.debug_window);
+            log.info("ime: wayland text-input v3 {s}", .{if (ok) "connected" else "not offered by the compositor (Japanese input needs --platform x11)"});
         }
         if (!opts.headless and opts.debug_window) {
             // ZIGMOL_DEBUG_WINDOW: report whether compositor-driven move/resize is wired (no pointer grab: harmless)
@@ -1080,6 +1086,20 @@ pub const App = struct {
         // the terminal panel starts its shell the first time it is shown
         if (self.state.terminalShown() and self.terminal == null) self.startTerminal();
 
+        // --- IME: tell the compositor whether a text field is active and where its caret is
+        if (Window.isWayland()) {
+            var ix: f32 = 0;
+            var iy: f32 = 0;
+            var ih: f32 = 0;
+            const visible = io_shim.zm_io_ime_data(&ix, &iy, &ih);
+            const fb = self.window.framebufferSize();
+            const ws = self.window.size();
+            const kx: f32 = if (fb[0] > 0) @as(f32, @floatFromInt(ws[0])) / @as(f32, @floatFromInt(fb[0])) else 1;
+            const ky: f32 = if (fb[1] > 0) @as(f32, @floatFromInt(ws[1])) / @as(f32, @floatFromInt(fb[1])) else 1;
+            self.window.imeUpdate(visible and io_shim.zm_io_want_text_input(), @intFromFloat(ix * kx), @intFromFloat(iy * ky), 1, @intFromFloat(@max(ih * ky, 1)));
+            if (self.opts.debug_window and self.frame_count % 30 == 5) log.info("ime: frame {d} visible {} want_text {} at {d:.0},{d:.0}", .{ self.frame_count, visible, io_shim.zm_io_want_text_input(), ix * kx, iy * ky });
+        }
+
         // --- UI layout first: it yields the 3D view rectangle and the mouse input in it.
         self.ui.newFrameBackend();
         if (self.opts.drag_test) |d| self.injectDrag(d); // after the backend so the synthetic mouse wins
@@ -1092,6 +1112,7 @@ pub const App = struct {
             .scene = self.scene,
             .tabs = self.tabInfos(),
             .active_tab = self.active,
+            .ime_preedit = self.window.imePreedit(&self.preedit_buf),
             .settings = &self.settings,
             .font_ui = self.ui.font_ui,
             .font_mono = self.ui.font_mono,

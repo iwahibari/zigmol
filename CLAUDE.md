@@ -56,6 +56,11 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   要素がホバーを取る。ドックの子ウィンドウは仕切りの帯の分だけ内側で終える。
 - ウィンドウは既定で OS 装飾なし（GLFW_DECORATED false、setting window.decorations）。ヘッダー右端の窓ボタン・
   ドラッグ移動・縁のリサイズは layout.zig が Context に出力し、app.applyWindowControls が GLFW に適用する。
+- 日本語入力（IME）: Wayland では GLFW に IME 対応がないため、src/platform/glfw_wl.c が zwp_text_input_v3 を自前で
+  話す（プロトコル表は手書き、wayland-scanner 不要）。確定文字列は GLFW の char コールバックへ、変換中の文字列は
+  layout.drawPreedit がキャレット位置に描く（ImGui の Platform_SetImeDataFn で位置を受ける）。
+  ZIGMOL_DEBUG_WINDOW=1 で enter/enabled/commit をログに出す。コンポジタが text-input を出さない場合は
+  --platform x11（GLFW の XIM、ibus-x11 / fcitx が必要）。X11・Windows は GLFW 任せ。
 - ファイル選択は OS のダイアログ（src/platform/native_dialog.zig: zenity / kdialog / comdlg32、別スレッド）を優先し、
   無ければ src/ui/file_dialog.zig の内蔵ブラウザ。--ui open は内蔵ブラウザ、--ui open-native は OS 側（テストは PATH に偽 zenity）。
 - chat の API キーは chat タブの Log in から入力し、記憶する場合は設定ディレクトリの credentials.json（0600）に書く。
