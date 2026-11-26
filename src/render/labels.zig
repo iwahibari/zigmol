@@ -42,14 +42,14 @@ const Uniforms = extern struct {
     params: [4]f32,
 };
 
-const ModelLabels = struct {
+pub const ModelLabels = struct {
     vb: c.WGPUBuffer = null,
     ib: c.WGPUBuffer = null,
     index_count: u32 = 0,
     /// Labels present in the structure (may exceed what is drawn).
     total: usize = 0,
 
-    fn release(m: *ModelLabels) void {
+    pub fn release(m: *ModelLabels) void {
         if (m.vb != null) c.wgpuBufferRelease(m.vb);
         if (m.ib != null) c.wgpuBufferRelease(m.ib);
         m.* = .{};

@@ -13,6 +13,7 @@ const Window = window_mod.Window;
 const gpu_mod = @import("render/gpu.zig");
 const Gpu = gpu_mod.Gpu;
 const MolRenderer = @import("render/mol_renderer.zig").MolRenderer;
+const mol_renderer_mod = @import("render/mol_renderer.zig");
 const RenderRect = @import("render/mol_renderer.zig").Rect;
 const Post = @import("render/post.zig").Post;
 const Labels = @import("render/labels.zig").Labels;
@@ -27,6 +28,7 @@ const structure = @import("core/structure.zig");
 const loader = @import("io/loader.zig");
 const math = @import("render/math.zig");
 const Engine = @import("cmd/engine.zig").Engine;
+const SessionState = @import("cmd/engine.zig").SessionState;
 const Bridge = @import("agent/bridge.zig").Bridge;
 const PluginManager = @import("plugin/manager.zig").Manager;
 const overlay_mod = @import("render/overlay.zig");
@@ -90,6 +92,37 @@ pub const Options = struct {
 
 const SurfaceState = struct { hash: u64, gen: u32, pending: bool };
 
+/// One tab: its own scene, undo / transcript / results, and the GPU buffers of its models.
+/// The active session's buffers are checked out into the renderer and label pass; the others
+/// keep theirs here, so switching tabs uploads nothing.
+pub const max_tabs = 32;
+
+pub const Session = struct {
+    scene: Scene,
+    state: SessionState = .{},
+    render_models: std.ArrayList(mol_renderer_mod.Model) = .empty,
+    label_models: std.ArrayList(labels_mod.ModelLabels) = .empty,
+    free_labels: labels_mod.ModelLabels = .{},
+    labels_scale: f32 = 0,
+
+    fn releaseGpu(s: *Session, gpa: std.mem.Allocator) void {
+        for (s.render_models.items) |*m| {
+            m.releaseSurface();
+            m.release();
+        }
+        s.render_models.deinit(gpa);
+        for (s.label_models.items) |*m| m.release();
+        s.label_models.deinit(gpa);
+        s.free_labels.release();
+    }
+
+    /// Tab title: the first model's name (plus a count), or "untitled".
+    pub fn info(s: *const Session) layout.TabInfo {
+        const n = s.scene.models.items.len;
+        return .{ .name = if (n > 0) s.scene.models.items[0].name else "untitled", .models = n };
+    }
+};
+
 pub const App = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -101,7 +134,12 @@ pub const App = struct {
     renderer: MolRenderer,
     post: Post,
     labels: Labels,
-    scene: Scene,
+    /// Tabs; `scene` and the engine point at `sessions[active]`.
+    sessions: std.ArrayList(*Session) = .empty,
+    active: usize = 0,
+    scene: *Scene,
+    /// Per-frame tab strip data for the layout (names borrowed from the structures).
+    tab_infos: [max_tabs]layout.TabInfo = undefined,
     settings: Settings,
     engine: Engine,
     bridge: Bridge,
@@ -156,7 +194,7 @@ pub const App = struct {
             .renderer = undefined,
             .post = undefined,
             .labels = undefined,
-            .scene = Scene.init(gpa),
+            .scene = undefined,
             .settings = Settings.init(gpa, io),
             .engine = undefined,
             .bridge = undefined,
@@ -169,7 +207,12 @@ pub const App = struct {
         log.info("zigmol {s} started", .{build_options.version});
 
         if (opts.config_dir) |dir| self.settings.attach(dir) catch |e| log.err("settings: {s}", .{@errorName(e)});
-        self.engine = Engine.init(gpa, io, &self.scene, &self.settings);
+        const first = try self.createSession();
+        try self.sessions.append(gpa, first);
+        self.scene = &first.scene;
+        self.engine = try Engine.init(gpa, io, self.scene, &self.settings);
+        self.engine.attach(self.scene, &first.state);
+        self.engine.tab_hook = .{ .ctx = self, .run = tabHookRun };
         self.engine.cache_dir = opts.cache_dir;
         self.engine.echo_results = opts.headless;
         if (opts.environ) |env| self.engine.home_dir = env.get("HOME") orelse env.get("USERPROFILE");
@@ -181,9 +224,8 @@ pub const App = struct {
         self.engine.chat_hook = .{ .ctx = &self.chat, .run = Chat.hookRun };
         self.state.file_dialog.env = opts.environ;
         self.state.file_dialog.prefer_native = std.mem.eql(u8, self.settings.getKey("files.dialog").?.choice, "native");
-        self.plugins = PluginManager.init(gpa, io, &self.bridge, &self.engine, &self.scene, &self.settings, opts.plugin_log);
+        self.plugins = PluginManager.init(gpa, io, &self.bridge, &self.engine, &self.settings, opts.plugin_log);
         self.engine.plugin_hook = .{ .ctx = &self.plugins, .run = PluginManager.hookRun };
-        self.scene.default_repr = opts.repr;
         self.applySettings(true);
 
         self.headless = opts.headless;
@@ -251,6 +293,7 @@ pub const App = struct {
             if (std.mem.eql(u8, ui, "open")) self.state.file_dialog.showBuiltin(.open, self.engine.last_opened_dir); // screenshots use the in-app browser
             if (std.mem.eql(u8, ui, "open-native")) self.state.file_dialog.show(gpa, io, .open, self.engine.last_opened_dir); // tests: the OS dialog (or the fallback)
             if (std.mem.eql(u8, ui, "picker")) self.state.picker.show("Background", "set bg ", self.scene.view.bg, .{ .x = 820, .y = 110 });
+            if (std.mem.eql(u8, ui, "tabs")) _ = self.engine.run(.gui, "tab new; open tests/fixtures/5f2b.cif; tab 1"); // screenshots: two tabs
         }
         return self;
     }
@@ -266,17 +309,19 @@ pub const App = struct {
         self.chat.deinit();
         self.plugins.deinit();
         self.surface_jobs.deinit();
-        self.surface_state.deinit(self.gpa);
         if (self.terminal) |t| t.deinit();
         self.state.file_dialog.deinit(self.gpa);
         self.bridge.deinit();
         self.empty_env.deinit();
         if (!self.headless) self.ui.deinit();
+        self.storeActive();
+        for (self.sessions.items) |s| self.destroySession(s);
+        self.sessions.deinit(self.gpa);
+        self.surface_state.deinit(self.gpa);
         self.labels.deinit();
         self.post.deinit();
         self.renderer.deinit();
         self.engine.deinit();
-        self.scene.deinit();
         self.settings.deinit();
         self.gpu.deinit();
         if (!self.headless) self.window.deinit();
@@ -295,7 +340,7 @@ pub const App = struct {
 
     /// Tool execution context for the bridge (chat worker and MCP connections).
     fn toolHost(self: *App) tools.Host {
-        return .{ .engine = &self.engine, .scene = &self.scene, .capture_ctx = self, .capture = captureForTools, .source = .chat };
+        return .{ .engine = &self.engine, .scene = self.scene, .capture_ctx = self, .capture = captureForTools, .source = .chat };
     }
 
     fn captureForTools(ctx: ?*anyopaque, gpa: std.mem.Allocator, w: u32, h: u32) anyerror!png.Image {
@@ -309,17 +354,124 @@ pub const App = struct {
         const st = &self.settings;
         if (startup or st.generation != self.settings_generation) {
             // render.background seeds the session background; `set bg` can still override it
-            const bg = st.getColor("render.background");
-            if (startup or !std.mem.eql(u8, &bg, &self.scene.view.bg)) self.scene.view.bg = bg;
-            self.scene.view.ambient_occlusion = st.getBool("render.ambient_occlusion");
+            for (self.sessions.items) |s| self.applyViewSettings(&s.scene, startup);
             self.state.file_dialog.prefer_native = std.mem.eql(u8, st.getKey("files.dialog").?.choice, "native");
             if (!self.headless and !startup and self.window.isDecorated() != st.getBool("window.decorations")) self.window.setDecorated(st.getBool("window.decorations"));
-            self.scene.view.outline = st.getBool("render.outline");
-            self.scene.view.quality = std.meta.stringToEnum(scene_mod.Quality, st.getKey("render.quality").?.choice) orelse .high;
             self.settings_generation = st.generation;
             if (!startup) self.chat.resetKey();
             self.pending_frames = @max(self.pending_frames, 2);
         }
+    }
+
+    /// Persistent render settings into one session's view (`set` can still override them).
+    fn applyViewSettings(self: *App, scene: *Scene, force_bg: bool) void {
+        const st = &self.settings;
+        const bg = st.getColor("render.background");
+        if (force_bg or !std.mem.eql(u8, &bg, &scene.view.bg)) scene.view.bg = bg;
+        scene.view.ambient_occlusion = st.getBool("render.ambient_occlusion");
+        scene.view.outline = st.getBool("render.outline");
+        scene.view.quality = std.meta.stringToEnum(scene_mod.Quality, st.getKey("render.quality").?.choice) orelse .high;
+    }
+
+    // ---------------------------------------------------------------- tabs (sessions)
+
+    fn createSession(self: *App) !*Session {
+        const s = try self.gpa.create(Session);
+        s.* = .{ .scene = Scene.init(self.gpa) };
+        s.scene.default_repr = self.opts.repr;
+        self.applyViewSettings(&s.scene, true);
+        return s;
+    }
+
+    fn destroySession(self: *App, s: *Session) void {
+        for (s.scene.models.items) |m| _ = self.surface_state.remove(@intFromPtr(m));
+        s.releaseGpu(self.gpa);
+        s.state.deinit(self.gpa);
+        s.scene.deinit();
+        self.gpa.destroy(s);
+    }
+
+    /// Park the active session's GPU buffers back in its struct (before switching or exiting).
+    fn storeActive(self: *App) void {
+        const s = self.sessions.items[self.active];
+        s.render_models = self.renderer.models;
+        s.label_models = self.labels.models;
+        s.free_labels = self.labels.free;
+        s.labels_scale = self.labels_scale;
+        self.renderer.models = .empty;
+        self.labels.models = .empty;
+        self.labels.free = .{};
+    }
+
+    /// Make `idx` the active session: check out its GPU buffers and point the engine at it.
+    fn loadSession(self: *App, idx: usize) void {
+        const s = self.sessions.items[idx];
+        self.renderer.models = s.render_models;
+        self.labels.models = s.label_models;
+        self.labels.free = s.free_labels;
+        self.labels_scale = s.labels_scale;
+        s.render_models = .empty;
+        s.label_models = .empty;
+        s.free_labels = .{};
+        self.active = idx;
+        self.scene = &s.scene;
+        self.engine.attach(&s.scene, &s.state);
+        self.scene.dirty.measures = true;
+        self.engine.needs_redraw = true;
+        self.engine.models_changed = true;
+        self.pending_frames = @max(self.pending_frames, 2);
+    }
+
+    fn switchSession(self: *App, idx: usize) void {
+        if (idx == self.active) return;
+        self.storeActive();
+        self.loadSession(idx);
+    }
+
+    /// `tab` command (engine hook): new / select n / close [n]. Synchronous, so the rest of the
+    /// command line runs in the chosen tab.
+    fn tabHookRun(ctx: *anyopaque, arena: std.mem.Allocator, sub: []const u8, arg: []const u8) anyerror![]const u8 {
+        const self: *App = @ptrCast(@alignCast(ctx));
+        const n = self.sessions.items.len;
+        if (std.mem.eql(u8, sub, "new")) {
+            if (n >= max_tabs) return error.TooManyTabs;
+            const s = try self.createSession();
+            try self.sessions.append(self.gpa, s);
+            self.switchSession(n);
+            return std.fmt.allocPrint(arena, "tab {d}: new", .{n + 1});
+        }
+        if (std.mem.eql(u8, sub, "select")) {
+            const idx = (std.fmt.parseInt(usize, arg, 10) catch 0);
+            if (idx < 1 or idx > n) return error.NoSuchTab;
+            self.switchSession(idx - 1);
+            return std.fmt.allocPrint(arena, "tab {d}: {s}", .{ idx, self.sessions.items[idx - 1].info().name });
+        }
+        if (std.mem.eql(u8, sub, "close")) {
+            const idx = if (arg.len > 0) (std.fmt.parseInt(usize, arg, 10) catch 0) - 1 else self.active;
+            if (idx >= n) return error.NoSuchTab;
+            if (idx == self.active) {
+                self.storeActive();
+                const s = self.sessions.orderedRemove(idx);
+                self.destroySession(s);
+                if (self.sessions.items.len == 0) try self.sessions.append(self.gpa, try self.createSession());
+                self.loadSession(@min(idx, self.sessions.items.len - 1));
+            } else {
+                const s = self.sessions.orderedRemove(idx);
+                self.destroySession(s);
+                if (idx < self.active) self.active -= 1;
+            }
+            self.pending_frames = @max(self.pending_frames, 2);
+            return std.fmt.allocPrint(arena, "tab {d}: closed", .{idx + 1});
+        }
+        return error.UnknownSubcommand;
+    }
+
+    /// Session owning the structure at `key` (pointer), with its model index.
+    fn sessionOfStructure(self: *App, key: usize) ?struct { sess: *Session, idx: usize, model: usize } {
+        for (self.sessions.items, 0..) |s, si| {
+            for (s.scene.models.items, 0..) |m, mi| if (@intFromPtr(m) == key) return .{ .sess = s, .idx = si, .model = mi };
+        }
+        return null;
     }
 
     /// Headless entry: run `--cmd`, render the view at --size and write `--render`.
@@ -657,11 +809,7 @@ pub const App = struct {
         var stale: std.ArrayList(usize) = .empty;
         defer stale.deinit(self.gpa);
         while (it.next()) |key| {
-            var alive = false;
-            for (self.scene.models.items) |m| if (@intFromPtr(m) == key.*) {
-                alive = true;
-            };
-            if (!alive) try stale.append(self.gpa, key.*);
+            if (self.sessionOfStructure(key.*) == null) try stale.append(self.gpa, key.*);
         }
         for (stale.items) |k| _ = self.surface_state.remove(k);
 
@@ -711,16 +859,18 @@ pub const App = struct {
             const st = self.surface_state.getPtr(done.key) orelse continue;
             if (st.gen != done.gen) continue;
             st.pending = false;
-            for (self.scene.models.items, 0..) |m, mi| if (@intFromPtr(m) == done.key) {
-                if (done.failed) {
-                    log.err("surface: build failed for #{d}", .{mi + 1});
-                    break;
-                }
-                self.renderer.setSurface(mi, done.key, mesh.vertices.items, mesh.indices.items) catch |e| log.err("surface: upload failed: {s}", .{@errorName(e)});
-                log.info("surface: #{d} {d} vertices, {d} triangles in {d:.0} ms", .{ mi + 1, mesh.vertices.items.len, mesh.indices.items.len / 3, done.ms });
-                self.pending_frames = @max(self.pending_frames, 2);
-                break;
-            };
+            const owner = self.sessionOfStructure(done.key) orelse continue;
+            const mi = owner.model;
+            if (done.failed) {
+                log.err("surface: build failed for #{d}", .{mi + 1});
+                continue;
+            }
+            const other = owner.idx != self.active;
+            if (other) std.mem.swap(std.ArrayList(mol_renderer_mod.Model), &self.renderer.models, &owner.sess.render_models);
+            self.renderer.setSurface(mi, done.key, mesh.vertices.items, mesh.indices.items) catch |e| log.err("surface: upload failed: {s}", .{@errorName(e)});
+            if (other) std.mem.swap(std.ArrayList(mol_renderer_mod.Model), &self.renderer.models, &owner.sess.render_models);
+            log.info("surface: #{d} {d} vertices, {d} triangles in {d:.0} ms", .{ mi + 1, mesh.vertices.items.len, mesh.indices.items.len / 3, done.ms });
+            self.pending_frames = @max(self.pending_frames, 2);
         }
     }
 
@@ -883,6 +1033,11 @@ pub const App = struct {
         if (step == 21) log.info("drag test: left dock {d:.0} px, right dock {d:.0} px", .{ self.state.left_w, self.state.right_w });
     }
 
+    fn tabInfos(self: *App) []const layout.TabInfo {
+        for (self.sessions.items, 0..) |s, i| self.tab_infos[i] = s.info();
+        return self.tab_infos[0..self.sessions.items.len];
+    }
+
     fn viewRectPx(self: *App, ctx: *const layout.Context, fb_scale: f32) RenderRect {
         const r = ctx.view_rect;
         const x: u32 = @intFromFloat(@max(r.x * fb_scale, 0));
@@ -934,7 +1089,9 @@ pub const App = struct {
             .state = &self.state,
             .log = &self.log,
             .engine = &self.engine,
-            .scene = &self.scene,
+            .scene = self.scene,
+            .tabs = self.tabInfos(),
+            .active_tab = self.active,
             .settings = &self.settings,
             .font_ui = self.ui.font_ui,
             .font_mono = self.ui.font_mono,
@@ -1066,7 +1223,7 @@ pub const App = struct {
         const elapsed = Window.time() - self.first_frame_time;
         const avg_ms = if (self.frame_count > 1) elapsed * 1000.0 / @as(f64, @floatFromInt(self.frame_count - 1)) else 0;
         const model: ?*structure.Structure = if (self.scene.models.items.len > 0) self.scene.models.items[0] else null;
-        const t = self.engine.last_timing;
+        const t = self.engine.s.last_timing;
         std.debug.print(
             "{{\"app\":\"zigmol\",\"file\":\"{s}\",\"atoms\":{d},\"bonds\":{d},\"backend\":\"{s}\",\"adapter\":\"{s}\",\"startup_ms\":{?d:.1},\"read_ms\":{d:.1},\"parse_ms\":{d:.1},\"bonds_ms\":{d:.1},\"upload_ms\":{d:.1},\"open_to_frame_ms\":{d:.1},\"rss_kb\":{?d},\"frames\":{d},\"avg_frame_ms\":{d:.3},\"fps\":{d:.1}}}\n",
             .{

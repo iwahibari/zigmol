@@ -11,7 +11,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - 画面確認: zigmol <file> --frames 10 --screenshot out.ppm（GPU 読み戻し）。ピッキング確認: --pick x,y、ID バッファのダンプは環境変数 ZIGMOL_DEBUG_PICK=out.pgm。
   ドラッグ確認: --drag x0,y0,x1,y1（論理 px、フレーム 3〜23 で左ドラッグを合成し、終了後にドック幅をログに出す）
 - コマンド確認: zigmol <file> --cmd "select :1-10; color sel red" --frames 6 --ui command --screenshot out.ppm
-  （--ui は view|sequence|command|terminal|log|analysis|plugin|chat|docks-closed|settings|picker|open|open-native）。
+  （--ui は view|sequence|command|terminal|log|analysis|plugin|chat|docks-closed|tabs|settings|picker|open|open-native）。
   テスト中は ZIGMOL_NO_SETTINGS=1 か XDG_CONFIG_HOME を一時ディレクトリにして、実際の setting.json を汚さない。
 - docs/commands.md の再生成: zig build docs（レジストリ src/cmd/commands.zig から生成。手で編集しない）
 - ゴールデン画像テスト: zig build golden（tests/golden/cases.txt をヘッドレスで描画し参照 PNG と比較。描画結果は zig-out/golden/）。
@@ -43,6 +43,12 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - ImGui で SetCursorScreenPos を使って領域を広げた後は必ず Dummy() などのアイテムを置く（デバッグビルドで assert）。
 - ボタン類（w.button / chip / menuItem / outlineButton / tab）のラベルは widgets.zig が先頭を大文字にして描く。
   ラベルは小文字で書いてよい（"OpenAI" のように固有の大文字はそのまま）。
+- タブ＝セッション（src/app.zig の Session）。各タブは独自の Scene・undo・コマンド転記・結果・プリセットを持ち、
+  コマンドも GUI も chat も「今のタブ」に対して効く。Engine は共有で、engine.attach(scene, &state) でタブを切り替える
+  （セッション固有の状態は engine.s: *SessionState）。GPU バッファ（renderer.models / labels.models）はタブごとに
+  Session に退避・復帰するので切り替えで再アップロードしない。`tab new | tab <n> | tab close [n]` は engine.tab_hook
+  経由で同期的に切り替わる（`tab new; open 4hhb` が新しいタブで開く）。File > Open は現在のタブが空でなければ新しいタブに開く。
+  確認: --ui tabs（2 タブで起動）、ヘッドレスは CI の tabs.log を参照。
 - 画面構成（docs/mock、Zed 風）: 22 px ヘッダー / 左ドック（アイコンバーで view・sequence・terminal(command+shell)・log・
   analysis・plugin を切替、layout.State.panel）/ 中央（モデルのタブ＋3Dビュー）/ 右ドック（chat）/ 22 px ステータスバー。
   色と寸法は src/ui/theme.zig にモックの CSS 値をそのまま置く。ボタン・チップ・タブ・アイコンは src/ui/widgets.zig が描く。

@@ -43,7 +43,7 @@ zigmol [file|PDB-ID] [--repr spheres|sticks|ballstick|lines] [--cmd "select liga
 - 設定は `~/.config/zigmol/setting.json`（Windows は `%APPDATA%\zigmol\setting.json`）。setting 画面と
   ファイルは双方向に同期する（外部エディタでの編集は 1 秒以内に反映）。`set` はセッション限り、`setting` が永続。
 - `--cmd` は起動後にコマンドを実行する。`--frames` と `--screenshot` はテスト・CI 用（N フレーム描画して
-  最後の画面を PPM に書き出す）。`--ui view|sequence|command|terminal|log|analysis|plugin|chat|docks-closed|settings|picker` は画面確認用の初期状態。
+  最後の画面を PPM に書き出す）。`--ui view|sequence|command|terminal|log|analysis|plugin|chat|docks-closed|tabs|settings|picker` は画面確認用の初期状態。
 - `--render out.png`（ウィンドウなし、`--size` の大きさ）で画像だけを書き出せる。アプリ内では
   `save figure.png width 3000 transparent supersample 2` のように任意サイズ・透過・スーパーサンプリングで保存できる
   （4096 px ごとのタイル分割で大判に対応）。

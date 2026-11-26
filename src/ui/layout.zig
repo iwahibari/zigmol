@@ -45,8 +45,6 @@ pub const State = struct {
     right_open: bool = true,
     panel: Panel = .view,
     term_tab: TermTab = .command,
-    /// Model whose tab is highlighted in the center strip (index; clamped when models close).
-    active_model: usize = 0,
     scheme: ?Scheme = .chain,
     input: [1024]u8 = @splat(0),
     chat_input: [1024]u8 = @splat(0),
@@ -149,9 +147,15 @@ pub const Context = struct {
     view_input: ViewInput = .{},
     /// Output: the whole viewport width in logical pixels (framebuffer px / UI scale).
     logical_w: f32 = 1,
+    /// Input: the tabs (sessions) and which one is active.
+    tabs: []const TabInfo = &.{},
+    active_tab: usize = 0,
 };
 
 pub const Rect = struct { x: f32 = 0, y: f32 = 0, w: f32 = 0, h: f32 = 0 };
+
+/// One tab of the center strip (a session): its title and how many models it holds.
+pub const TabInfo = struct { name: []const u8, models: usize };
 
 pub const ViewInput = struct {
     hovered: bool = false,
@@ -658,7 +662,7 @@ fn drawViewPanel(ctx: *Context) void {
         var lb: [4]u8 = undefined;
         const label = w.fmtZ(&lb, "{d}", .{i + 1});
         f.place(@max(w.buttonWidth(label, .{}, s), 26 * s));
-        if (w.button(w.fmtZ(&id_buf, "##preset-{d}", .{i}), label, .{ .min_width = 26, .border = if (ctx.engine.preset == i + 1) theme.chip_on_border else null, .text = if (ctx.engine.preset == i + 1) theme.white else theme.text_soft }, s)) {
+        if (w.button(w.fmtZ(&id_buf, "##preset-{d}", .{i}), label, .{ .min_width = 26, .border = if (ctx.engine.s.preset == i + 1) theme.chip_on_border else null, .text = if (ctx.engine.s.preset == i + 1) theme.white else theme.text_soft }, s)) {
             _ = ctx.engine.run(.gui, w.fmtZ(&cb, "preset {d}", .{i + 1}));
         }
         f.next();
@@ -813,7 +817,7 @@ fn drawAnalysisPanel(ctx: *Context) void {
         .{ "align", "superpose #2 onto #1 by CA atoms and report RMSD", "align #2 #1" },
         .{ "sasa", "solvent accessible surface area per residue", "measure sasa" },
     }, "run");
-    const res = &ctx.engine.results;
+    const res = &ctx.engine.s.results;
     const x0 = c.igGetCursorScreenPos().x + 6 * s;
     const x1 = x0 + c.igGetContentRegionAvail().x - 12 * s;
     var y = c.igGetCursorScreenPos().y;
@@ -1069,7 +1073,7 @@ fn drawCommandTranscript(ctx: *Context) void {
     const s = ctx.scale;
     w.pushFont(ctx.font_mono, theme.font_mono);
     c.igPushTextWrapPos(0);
-    for (ctx.engine.transcript.items) |line| {
+    for (ctx.engine.s.transcript.items) |line| {
         switch (line.kind) {
             .input => {
                 w.textColored(theme.text_muted, "> ");
@@ -1406,44 +1410,43 @@ fn submitCommand(ctx: *Context) void {
 
 fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
-    const st = ctx.state;
-    const scene = ctx.scene;
     const strip_h = theme.tab_h * s;
     const strip_y1 = p0.y + strip_h;
     w.rect(p0, w.v2(p1.x, strip_y1), theme.panel_bg, 255, 0);
 
-    // one tab per open model; the active one is black and merges into the view
-    const n = scene.models.items.len;
-    if (st.active_model >= n) st.active_model = if (n == 0) 0 else n - 1;
+    // one tab per session; the active one is black and merges into the view
     var x = p0.x;
     var id_buf: [32]u8 = undefined;
     var lb: [96]u8 = undefined;
     c.igPushClipRect(p0, w.v2(p1.x - 30 * s, strip_y1), true);
-    for (scene.models.items, 0..) |m, i| {
+    for (ctx.tabs, 0..) |tab, i| {
         if (x >= p1.x - 30 * s) break;
         c.igSetCursorScreenPos(w.v2(x, p0.y));
-        const name = if (m.name.len > 28) m.name[0..28] else m.name;
-        if (w.tab(w.fmtZ(&id_buf, "##model-tab-{d}", .{i}), w.fmtZ(&lb, "#{d} {s}", .{ i + 1, name }), i == st.active_model, s)) {
-            st.active_model = i;
+        const name = if (tab.name.len > 28) tab.name[0..28] else tab.name;
+        const label = if (tab.models > 1) w.fmtZ(&lb, "{s} +{d}", .{ name, tab.models - 1 }) else w.fmtZ(&lb, "{s}", .{name});
+        if (w.tab(w.fmtZ(&id_buf, "##tab-{d}", .{i}), label, i == ctx.active_tab, s)) {
             var cb: [32]u8 = undefined;
-            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "view #{d}", .{i + 1}));
+            if (i != ctx.active_tab) _ = ctx.engine.run(.gui, w.fmtZ(&cb, "tab {d}", .{i + 1}));
         }
         if (c.igIsItemHovered(0)) {
-            var tb: [160]u8 = undefined;
-            c.igSetTooltip("%s", w.fmtZ(&tb, "{s}\nclick: fit the view to this model · middle click: close", .{m.name}).ptr);
             if (c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Middle, false)) {
                 var cb: [32]u8 = undefined;
-                _ = ctx.engine.run(.gui, w.fmtZ(&cb, "close #{d}", .{i + 1}));
+                _ = ctx.engine.run(.gui, w.fmtZ(&cb, "tab close {d}", .{i + 1}));
+            } else {
+                var tb: [160]u8 = undefined;
+                c.igSetTooltip("%s", w.fmtZ(&tb, "{s}\nmiddle click: close", .{tab.name}).ptr);
             }
         }
         x = c.igGetItemRectMax().x;
     }
     c.igPopClipRect();
-    // remainder of the strip: bottom border and the "+" (open a file)
+    // remainder of the strip: bottom border and the "+" (new tab, then open a file into it)
     w.hline(x, p1.x, strip_y1 - 1, theme.border);
     c.igSetCursorScreenPos(w.v2(x + 6 * s, p0.y + (strip_h - 1 - 18 * s) / 2));
-    if (w.iconButton("##open-tab", .plus, false, .{ .w = 22, .h = 18, .icon_size = 12 }, s)) menuAction(ctx, "@open");
-    if (c.igIsItemHovered(0)) c.igSetTooltip("%s", "Open a structure…".ptr);
+    if (w.iconButton("##open-tab", .plus, false, .{ .w = 22, .h = 18, .icon_size = 12 }, s)) {
+        if (ctx.engine.run(.gui, "tab new").ok) menuAction(ctx, "@open");
+    }
+    if (c.igIsItemHovered(0)) c.igSetTooltip("%s", "New tab".ptr);
 
     drawView(ctx, w.v2(p0.x, strip_y1), p1);
 }

@@ -267,6 +267,18 @@ pub const all = [_]Command{
         .run = cmdPlugin,
     },
     .{
+        .name = "tab",
+        .summary = "Tabs are independent sessions (structures, camera, selection, undo, results); switch, open or close one",
+        .usage = "tab <n> | tab new | tab close [n]",
+        .args = &.{
+            .{ .name = "what", .kind = .choice, .choices = &.{ "new", "close" }, .optional = true, .desc = "new opens an empty tab and switches to it; close closes tab n (the current one without n); a number alone switches" },
+            .{ .name = "n", .kind = .number, .optional = true, .desc = "tab number, 1-based, as shown in the tab strip" },
+        },
+        .examples = &.{ "tab 2", "tab new; open 4hhb", "tab close" },
+        .undoable = false,
+        .run = cmdTab,
+    },
+    .{
         .name = "quit",
         .summary = "Exit zigmol",
         .usage = "quit",
@@ -340,7 +352,7 @@ fn cmdOpen(ctx: *Context, args: *Args) RunError!Result {
         eng.gpa.destroy(s);
         return ctx.fail(null, "cannot add model: {s}", .{@errorName(e)});
     };
-    eng.last_timing = timing;
+    eng.s.last_timing = timing;
     eng.clearHistory();
     eng.models_changed = true;
     if (std.fs.path.dirname(s.source)) |dir| {
@@ -367,7 +379,7 @@ fn openSession(ctx: *Context, tok: @import("engine.zig").Token) RunError!Result 
     const text = std.Io.Dir.cwd().readFileAlloc(eng.io, tok.text, ctx.arena, .limited(64 << 20)) catch |e| return ctx.fail(tok.pos, "cannot read '{s}': {s}", .{ tok.text, @errorName(e) });
     const sess = session.parse(ctx.arena, text) catch |e| return ctx.fail(tok.pos, "'{s}' is not a zigmol session: {s}", .{ tok.text, @errorName(e) });
     eng.scene.closeAll();
-    eng.results.clear(eng.gpa);
+    eng.s.results.clear(eng.gpa);
     var restyled: usize = 0;
     for (sess.models) |ms| {
         var timing: loader.Timing = .{};
@@ -775,7 +787,7 @@ fn applyPreset(ctx: *Context, n: usize) RunError!void {
             else => return e,
         };
     }
-    ctx.engine.preset = @intCast(n);
+    ctx.engine.s.preset = @intCast(n);
 }
 
 fn cmdSave(ctx: *Context, args: *Args) RunError!Result {
@@ -923,11 +935,11 @@ fn cmdMeasure(ctx: *Context, args: *Args) RunError!Result {
             m.kind = .distance;
             m.value = analysis.distance(refPos(ctx, atoms[0]), refPos(ctx, atoms[1]));
             try sc.addMeasure(m);
-            try ctx.engine.results.begin(ctx.engine.gpa, "distance", &.{ "atom", "atom", "distance" });
+            try ctx.engine.s.results.begin(ctx.engine.gpa, "distance", &.{ "atom", "atom", "distance" });
             var vb: [24]u8 = undefined;
             const v = std.fmt.bufPrint(&vb, "{d:.2} Å", .{m.value}) catch "";
-            try ctx.engine.results.add(ctx.engine.gpa, &.{ names[0], names[1], v }, try std.fmt.allocPrint(ctx.arena, "{s} | {s}", .{ names[0], names[1] }));
-            ctx.engine.results_version +%= 1;
+            try ctx.engine.s.results.add(ctx.engine.gpa, &.{ names[0], names[1], v }, try std.fmt.allocPrint(ctx.arena, "{s} | {s}", .{ names[0], names[1] }));
+            ctx.engine.s.results_version +%= 1;
             ctx.redraw();
             return ctx.ok(2, "{s} – {s}: {d:.2} Å", .{ names[0], names[1], m.value });
         },
@@ -952,7 +964,7 @@ fn measureSasa(ctx: *Context, args: *Args) RunError!Result {
     const set = try specOrSelection(ctx, args);
     try ctx.rejectExtra(args);
     const eng = ctx.engine;
-    try eng.results.begin(eng.gpa, "SASA (probe 1.4 Å)", &.{ "residue", "area Å²", "atoms" });
+    try eng.s.results.begin(eng.gpa, "SASA (probe 1.4 Å)", &.{ "residue", "area Å²", "atoms" });
     var total: f32 = 0;
     var natoms: usize = 0;
     for (ctx.models(), 0..) |m, mi| {
@@ -976,15 +988,15 @@ fn measureSasa(ctx: *Context, args: *Args) RunError!Result {
             var ab: [24]u8 = undefined;
             var cb: [16]u8 = undefined;
             const rs = spec.residueSpec(&rb, mi, m, ri);
-            try eng.results.add(eng.gpa, &.{
+            try eng.s.results.add(eng.gpa, &.{
                 std.fmt.bufPrint(&nb, "{s} {s}", .{ r.compId(), rs }) catch "",
                 std.fmt.bufPrint(&ab, "{d:.1}", .{area}) catch "",
                 std.fmt.bufPrint(&cb, "{d}", .{count}) catch "",
             }, rs);
         }
     }
-    eng.results_version +%= 1;
-    return ctx.ok(natoms, "SASA of {d} atoms: {d:.0} Å² ({d} residues listed in the analysis tab)", .{ natoms, total, eng.results.rows.items.len });
+    eng.s.results_version +%= 1;
+    return ctx.ok(natoms, "SASA of {d} atoms: {d:.0} Å² ({d} residues listed in the analysis tab)", .{ natoms, total, eng.s.results.rows.items.len });
 }
 
 fn cmdHbonds(ctx: *Context, args: *Args) RunError!Result {
@@ -1024,7 +1036,7 @@ fn hbondsRun(ctx: *Context, set: spec.Set, cutoff: f32) RunError!Result {
     const sc = ctx.scene();
     const eng = ctx.engine;
     _ = sc.clearMeasures(.hbond);
-    try eng.results.begin(eng.gpa, "hydrogen bonds", &.{ "donor", "acceptor", "distance" });
+    try eng.s.results.begin(eng.gpa, "hydrogen bonds", &.{ "donor", "acceptor", "distance" });
     var total: usize = 0;
     for (ctx.models(), 0..) |m, mi| {
         if (set.masks[mi].count() == 0) continue;
@@ -1038,11 +1050,11 @@ fn hbondsRun(ctx: *Context, set: spec.Set, cutoff: f32) RunError!Result {
             var vb: [24]u8 = undefined;
             const d = spec.atomSpec(&db, mi, m, hb.donor);
             const a = spec.atomSpec(&ab, mi, m, hb.acceptor);
-            try eng.results.add(eng.gpa, &.{ d, a, std.fmt.bufPrint(&vb, "{d:.2} Å", .{hb.dist}) catch "" }, try std.fmt.allocPrint(ctx.arena, "{s} | {s}", .{ d, a }));
+            try eng.s.results.add(eng.gpa, &.{ d, a, std.fmt.bufPrint(&vb, "{d:.2} Å", .{hb.dist}) catch "" }, try std.fmt.allocPrint(ctx.arena, "{s} | {s}", .{ d, a }));
             total += 1;
         }
     }
-    eng.results_version +%= 1;
+    eng.s.results_version +%= 1;
     ctx.redraw();
     return ctx.ok(total, "{d} hydrogen bond(s) within {d:.1} Å (listed in the analysis tab)", .{ total, cutoff });
 }
@@ -1073,7 +1085,7 @@ fn cmdContacts(ctx: *Context, args: *Args) RunError!Result {
 
 fn contactsRun(ctx: *Context, set: spec.Set, cutoff: f32) RunError!Result {
     const eng = ctx.engine;
-    try eng.results.begin(eng.gpa, "contacts", &.{ "residue", "contact residue", "closest atoms", "distance" });
+    try eng.s.results.begin(eng.gpa, "contacts", &.{ "residue", "contact residue", "closest atoms", "distance" });
     var total: usize = 0;
     for (ctx.models(), 0..) |m, mi| {
         if (set.masks[mi].count() == 0) continue;
@@ -1095,7 +1107,7 @@ fn contactsRun(ctx: *Context, set: spec.Set, cutoff: f32) RunError!Result {
             var r2: [32]u8 = undefined;
             const s1 = spec.residueSpec(&r1, mi, m, ra);
             const s2 = spec.residueSpec(&r2, mi, m, rb);
-            try eng.results.add(eng.gpa, &.{
+            try eng.s.results.add(eng.gpa, &.{
                 std.fmt.bufPrint(&b1, "{s} {s}", .{ m.residues[ra].compId(), s1 }) catch "",
                 std.fmt.bufPrint(&b2, "{s} {s}", .{ m.residues[rb].compId(), s2 }) catch "",
                 std.fmt.bufPrint(&b3, "{s}–{s}", .{ m.atomName(aa), m.atomName(ab) }) catch "",
@@ -1104,7 +1116,7 @@ fn contactsRun(ctx: *Context, set: spec.Set, cutoff: f32) RunError!Result {
             total += 1;
         }
     }
-    eng.results_version +%= 1;
+    eng.s.results_version +%= 1;
     return ctx.ok(total, "{d} residue contact(s) within {d:.1} Å (listed in the analysis tab)", .{ total, cutoff });
 }
 
@@ -1145,18 +1157,18 @@ fn cmdAlign(ctx: *Context, args: *Args) RunError!Result {
         coords[i + 2] = q[2];
     }
     eng.markDirtyPublic(.coords);
-    try eng.results.begin(eng.gpa, "align", &.{ "model", "reference", "CA pairs", "RMSD" });
+    try eng.s.results.begin(eng.gpa, "align", &.{ "model", "reference", "CA pairs", "RMSD" });
     var b1: [16]u8 = undefined;
     var b2: [16]u8 = undefined;
     var b3: [16]u8 = undefined;
     var b4: [24]u8 = undefined;
-    try eng.results.add(eng.gpa, &.{
+    try eng.s.results.add(eng.gpa, &.{
         std.fmt.bufPrint(&b1, "#{d}", .{mob + 1}) catch "",
         std.fmt.bufPrint(&b2, "#{d}", .{ref + 1}) catch "",
         std.fmt.bufPrint(&b3, "{d}", .{sp.pairs}) catch "",
         std.fmt.bufPrint(&b4, "{d:.2} Å", .{sp.rmsd}) catch "",
     }, try std.fmt.allocPrint(ctx.arena, "#{d} | #{d}", .{ mob + 1, ref + 1 }));
-    eng.results_version +%= 1;
+    eng.s.results_version +%= 1;
     return ctx.ok(ms.atomCount(), "aligned #{d} onto #{d}: {d} CA pairs, RMSD {d:.2} Å", .{ mob + 1, ref + 1, sp.pairs, sp.rmsd });
 }
 
@@ -1196,6 +1208,31 @@ fn cmdPlugin(ctx: *Context, args: *Args) RunError!Result {
     };
     const hook = ctx.engine.plugin_hook orelse return ctx.fail(null, "plugin: plugins are not available in this session", .{});
     const msg = hook.run(hook.ctx, ctx.arena, sub, arg) catch |e| return ctx.fail(null, "plugin {s}: {s}", .{ sub, @errorName(e) });
+    return .{ .message = msg };
+}
+
+/// `tab`: the app's hook creates / selects / closes sessions synchronously, so the rest of the
+/// line already runs in the new tab (`tab new; open 4hhb`).
+fn cmdTab(ctx: *Context, args: *Args) RunError!Result {
+    const tok = args.next() orelse return ctx.fail(null, "usage: tab <n> | tab new | tab close [n]", .{});
+    const hook = ctx.engine.tab_hook orelse return ctx.fail(null, "tab: not available in this session", .{});
+    var sub: []const u8 = tok.text;
+    var arg: []const u8 = "";
+    if (std.mem.eql(u8, tok.text, "new")) {
+        try ctx.rejectExtra(args);
+    } else if (std.mem.eql(u8, tok.text, "close")) {
+        if (args.next()) |n| {
+            _ = std.fmt.parseInt(usize, n.text, 10) catch return ctx.fail(n.pos, "tab close: expected a tab number, got '{s}'", .{n.text});
+            arg = n.text;
+        }
+        try ctx.rejectExtra(args);
+    } else {
+        _ = std.fmt.parseInt(usize, tok.text, 10) catch return ctx.failUnknown(tok, "tab subcommand", spec.closest(tok.text, &.{ "new", "close" }, 2));
+        try ctx.rejectExtra(args);
+        sub = "select";
+        arg = tok.text;
+    }
+    const msg = hook.run(hook.ctx, ctx.arena, sub, arg) catch |e| return ctx.fail(null, "tab {s}: {s}", .{ tok.text, @errorName(e) });
     return .{ .message = msg };
 }
 

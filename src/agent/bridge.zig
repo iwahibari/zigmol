@@ -120,7 +120,7 @@ test "bridge hands calls to the draining thread" {
     defer scene.deinit();
     var settings = @import("../platform/settings.zig").Settings.init(gpa, io);
     defer settings.deinit();
-    var engine = @import("../cmd/engine.zig").Engine.init(gpa, io, &scene, &settings);
+    var engine = try @import("../cmd/engine.zig").Engine.init(gpa, io, &scene, &settings);
     defer engine.deinit();
     var bridge = Bridge.init(gpa, io);
     defer bridge.deinit();

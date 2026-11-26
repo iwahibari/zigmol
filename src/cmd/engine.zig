@@ -276,8 +276,8 @@ pub const Context = struct {
 
     /// Record the state of a per-atom array before the command changes it.
     pub fn beginEdit(ctx: *Context, model: usize, kind: EditKind) RunError!void {
-        const e = &ctx.engine.pending;
-        if (!ctx.engine.recording) return;
+        const e = &ctx.engine.s.pending;
+        if (!ctx.engine.s.recording) return;
         for (e.snapshots.items) |s| if (s.model == model and s.kind == kind) return;
         const bytes = ctx.engine.editBytes(model, kind);
         try e.snapshots.append(ctx.arena, .{ .model = model, .kind = kind, .data = try ctx.arena.dupe(u8, bytes) });
@@ -285,27 +285,27 @@ pub const Context = struct {
 
     pub fn beginSelection(ctx: *Context) RunError!void {
         const eng = ctx.engine;
-        if (!eng.recording or eng.pending.selections.items.len > 0) return;
+        if (!eng.s.recording or eng.s.pending.selections.items.len > 0) return;
         for (ctx.models(), 0..) |m, i| {
-            try eng.pending.selections.append(eng.gpa, .{ .model = i, .bits = try m.selected.clone(eng.gpa) });
+            try eng.s.pending.selections.append(eng.gpa, .{ .model = i, .bits = try m.selected.clone(eng.gpa) });
         }
     }
 
     pub fn beginCamera(ctx: *Context) void {
-        if (!ctx.engine.recording or ctx.engine.pending.camera != null) return;
-        ctx.engine.pending.camera = ctx.engine.scene.camera;
+        if (!ctx.engine.s.recording or ctx.engine.s.pending.camera != null) return;
+        ctx.engine.s.pending.camera = ctx.engine.scene.camera;
     }
 
     pub fn beginView(ctx: *Context) void {
-        if (!ctx.engine.recording or ctx.engine.pending.view != null) return;
-        ctx.engine.pending.view = ctx.engine.scene.view;
+        if (!ctx.engine.s.recording or ctx.engine.s.pending.view != null) return;
+        ctx.engine.s.pending.view = ctx.engine.scene.view;
     }
 
     pub fn beginSetting(ctx: *Context, index: usize) RunError!void {
-        if (!ctx.engine.recording or ctx.engine.pending.setting != null) return;
+        if (!ctx.engine.s.recording or ctx.engine.s.pending.setting != null) return;
         var old = ctx.engine.settings.get(index);
         if (old == .string) old = .{ .string = try ctx.engine.gpa.dupe(u8, old.string) };
-        ctx.engine.pending.setting = .{ .index = index, .old = old };
+        ctx.engine.s.pending.setting = .{ .index = index, .old = old };
     }
 
     /// Successful result with a formatted message (allocated in the command arena).
@@ -318,6 +318,41 @@ pub const Context = struct {
     }
 };
 
+/// Everything a tab (session) owns besides its scene: undo/redo, the command transcript,
+/// the analysis results and the quick-bar preset. The engine works on one at a time.
+pub const SessionState = struct {
+    undo_stack: std.ArrayList(UndoEntry) = .empty,
+    redo_stack: std.ArrayList([]u8) = .empty,
+    pending: UndoEntry = .{},
+    recording: bool = false,
+    preview_entry: ?UndoEntry = null,
+    transcript: std.ArrayList(TranscriptLine) = .empty,
+    /// Timing of the last `open` (for the HUD/bench).
+    last_timing: loader.Timing = .{},
+    /// Last preset applied (quick bar highlight).
+    preset: u8 = 1,
+    /// Latest analysis table (analysis panel).
+    results: Results = .{},
+    /// Bumped whenever `results` changes (the UI scrolls to the top).
+    results_version: u32 = 0,
+    /// Current undo group for commands issued by an LLM turn (0 = none); see beginTurn/endTurn.
+    turn_group: u32 = 0,
+    next_group: u32 = 1,
+
+    pub fn deinit(self: *SessionState, gpa: std.mem.Allocator) void {
+        for (self.undo_stack.items) |*e| e.deinit(gpa);
+        self.undo_stack.deinit(gpa);
+        for (self.redo_stack.items) |x| gpa.free(x);
+        self.redo_stack.deinit(gpa);
+        if (self.preview_entry) |*p| p.deinit(gpa);
+        for (self.transcript.items) |x| gpa.free(x.text);
+        self.transcript.deinit(gpa);
+        self.pending.deinit(gpa);
+        self.results.deinit(gpa);
+        self.* = undefined;
+    }
+};
+
 pub const Engine = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -327,15 +362,13 @@ pub const Engine = struct {
     /// Where `open <PDB id>` caches downloads.
     cache_dir: []const u8 = ".",
     arena_state: std.heap.ArenaAllocator,
-    undo_stack: std.ArrayList(UndoEntry) = .empty,
-    redo_stack: std.ArrayList([]u8) = .empty,
+    /// Per-session state (undo, transcript, results, preset); the app points `s` at the active tab.
+    s: *SessionState,
+    /// The state used when no session is attached (headless, tests); owned by the engine.
+    own: *SessionState,
     max_undo: usize = 100,
-    pending: UndoEntry = .{},
-    recording: bool = false,
-    preview_entry: ?UndoEntry = null,
-    /// Input history of the command tab (oldest first).
+    /// Input history of the command panel (oldest first; shared by all tabs).
     history: std.ArrayList([]u8) = .empty,
-    transcript: std.ArrayList(TranscriptLine) = .empty,
     err_text: []const u8 = "",
     err_pos: ?usize = null,
     /// Set by `quit`; the app exits its loop.
@@ -346,10 +379,6 @@ pub const Engine = struct {
     models_changed: bool = false,
     /// Set by `setting` so the app re-applies persistent settings.
     settings_changed: bool = false,
-    /// Timing of the last `open` (for the HUD/bench).
-    last_timing: loader.Timing = .{},
-    /// Last preset applied (quick bar highlight).
-    preset: u8 = 1,
     /// Nesting depth of `run` scripts.
     script_depth: u8 = 0,
     /// Commands added by plugins (names and descriptions are owned by the registrant).
@@ -357,39 +386,37 @@ pub const Engine = struct {
     plugin_hook: ?PluginHook = null,
     /// The chat tab, reached by the `chat` command (login/logout/status; set by the app).
     chat_hook: ?PluginHook = null,
+    /// Tabs (sessions), reached by the `tab` command; set by the app. Switching is synchronous:
+    /// after `tab new` the rest of the line runs in the new tab.
+    tab_hook: ?PluginHook = null,
     /// Directory of the last opened structure file (terminal tab's working directory), gpa-owned.
     last_opened_dir: ?[]u8 = null,
     /// The user's home directory (file dialog "home"), borrowed from the environment.
     home_dir: ?[]const u8 = null,
     /// Log every command result (headless runs, where there is no command tab).
     echo_results: bool = false,
-    /// Latest analysis table (analysis tab).
-    results: Results = .{},
-    /// Bumped whenever `results` changes (the UI scrolls to the top).
-    results_version: u32 = 0,
     /// Set by `save <image>`; the app renders and writes the files, then clears the list.
     pending_saves: std.ArrayList(SaveRequest) = .empty,
-    /// Current undo group for commands issued by an LLM turn (0 = none); see beginTurn/endTurn.
-    turn_group: u32 = 0,
-    next_group: u32 = 1,
 
-    pub fn init(gpa: std.mem.Allocator, io: std.Io, scene: *Scene, settings: *Settings) Engine {
-        return .{ .gpa = gpa, .io = io, .scene = scene, .settings = settings, .arena_state = std.heap.ArenaAllocator.init(gpa) };
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, scene: *Scene, settings: *Settings) !Engine {
+        const own = try gpa.create(SessionState);
+        own.* = .{};
+        return .{ .gpa = gpa, .io = io, .scene = scene, .settings = settings, .s = own, .own = own, .arena_state = std.heap.ArenaAllocator.init(gpa) };
+    }
+
+    /// Work on another tab's state and scene (the app calls this when the active tab changes).
+    pub fn attach(self: *Engine, scene: *Scene, state: *SessionState) void {
+        self.scene = scene;
+        self.s = state;
     }
 
     pub fn deinit(self: *Engine) void {
-        self.clearHistory();
-        self.undo_stack.deinit(self.gpa);
-        self.redo_stack.deinit(self.gpa);
-        if (self.preview_entry) |*p| p.deinit(self.gpa);
+        self.own.deinit(self.gpa);
+        self.gpa.destroy(self.own);
         for (self.history.items) |h| self.gpa.free(h);
         self.history.deinit(self.gpa);
-        for (self.transcript.items) |t| self.gpa.free(t.text);
-        self.transcript.deinit(self.gpa);
-        self.pending.deinit(self.gpa);
         self.pending_saves.deinit(self.gpa);
         self.dynamic.deinit(self.gpa);
-        self.results.deinit(self.gpa);
         if (self.last_opened_dir) |d| self.gpa.free(d);
         self.arena_state.deinit();
     }
@@ -430,18 +457,18 @@ pub const Engine = struct {
 
     /// Forget undo/redo history (after open/close, when model indices change).
     pub fn clearHistory(self: *Engine) void {
-        for (self.undo_stack.items) |*e| e.deinit(self.gpa);
-        self.undo_stack.clearRetainingCapacity();
-        for (self.redo_stack.items) |t| self.gpa.free(t);
-        self.redo_stack.clearRetainingCapacity();
+        for (self.s.undo_stack.items) |*e| e.deinit(self.gpa);
+        self.s.undo_stack.clearRetainingCapacity();
+        for (self.s.redo_stack.items) |t| self.gpa.free(t);
+        self.s.redo_stack.clearRetainingCapacity();
     }
 
     pub fn canUndo(self: *const Engine) bool {
-        return self.undo_stack.items.len > 0;
+        return self.s.undo_stack.items.len > 0;
     }
 
     pub fn canRedo(self: *const Engine) bool {
-        return self.redo_stack.items.len > 0;
+        return self.s.redo_stack.items.len > 0;
     }
 
     /// Run a line (possibly several `;`-separated commands) from `source`,
@@ -558,20 +585,20 @@ pub const Engine = struct {
             return ctx.failUnknown(name_tok, "command", self.registry.suggest(name_tok.text));
         };
 
-        self.pending.deinit(self.gpa);
-        self.recording = cmd.undoable;
-        defer self.recording = false;
+        self.s.pending.deinit(self.gpa);
+        self.s.recording = cmd.undoable;
+        defer self.s.recording = false;
 
         const result = cmd.run(&ctx, &args) catch |e| {
             // roll back partial edits so a failed command leaves no trace
             self.rollbackPending();
-            self.pending.deinit(self.gpa);
+            self.s.pending.deinit(self.gpa);
             return e;
         };
         if (cmd.undoable) {
             try self.finalizePending(text);
         } else {
-            self.pending.deinit(self.gpa);
+            self.s.pending.deinit(self.gpa);
         }
         return result;
     }
@@ -609,17 +636,17 @@ pub const Engine = struct {
     }
 
     fn rollbackPending(self: *Engine) void {
-        for (self.pending.snapshots.items) |s| {
+        for (self.s.pending.snapshots.items) |s| {
             if (s.model >= self.scene.models.items.len) continue;
             @memcpy(self.editBytes(s.model, s.kind), s.data);
             self.markDirty(s.kind);
         }
-        self.applyEntry(&self.pending);
+        self.applyEntry(&self.s.pending);
     }
 
     /// Turn full snapshots into sparse deltas and push the entry on the undo stack.
     fn finalizePending(self: *Engine, text: []const u8) RunError!void {
-        var e = &self.pending;
+        var e = &self.s.pending;
         for (e.snapshots.items) |s| {
             if (s.model >= self.scene.models.items.len) continue;
             const now = self.editBytes(s.model, s.kind);
@@ -664,16 +691,16 @@ pub const Engine = struct {
             return;
         }
         e.text = try self.gpa.dupe(u8, text);
-        e.group = self.turn_group;
+        e.group = self.s.turn_group;
         const entry = e.*;
-        self.pending = .{};
-        if (self.undo_stack.items.len >= self.max_undo) {
-            var first = self.undo_stack.orderedRemove(0);
+        self.s.pending = .{};
+        if (self.s.undo_stack.items.len >= self.max_undo) {
+            var first = self.s.undo_stack.orderedRemove(0);
             first.deinit(self.gpa);
         }
-        try self.undo_stack.append(self.gpa, entry);
-        for (self.redo_stack.items) |t| self.gpa.free(t);
-        self.redo_stack.clearRetainingCapacity();
+        try self.s.undo_stack.append(self.gpa, entry);
+        for (self.s.redo_stack.items) |t| self.gpa.free(t);
+        self.s.redo_stack.clearRetainingCapacity();
     }
 
     /// Restore the state recorded in `e`.
@@ -706,35 +733,35 @@ pub const Engine = struct {
 
     /// Start grouping subsequent commands into one undo step (an LLM turn).
     pub fn beginTurn(self: *Engine) void {
-        self.turn_group = self.next_group;
-        self.next_group +%= 1;
-        if (self.next_group == 0) self.next_group = 1;
+        self.s.turn_group = self.s.next_group;
+        self.s.next_group +%= 1;
+        if (self.s.next_group == 0) self.s.next_group = 1;
     }
 
     pub fn endTurn(self: *Engine) void {
-        self.turn_group = 0;
+        self.s.turn_group = 0;
     }
 
     /// Undo the last command (or the whole group of a chat turn); returns the text
     /// of the last undone command (arena) or null when nothing to undo.
     pub fn undo(self: *Engine) ?[]const u8 {
-        var e = self.undo_stack.pop() orelse return null;
+        var e = self.s.undo_stack.pop() orelse return null;
         const group = e.group;
         var count: usize = 1;
         self.applyEntry(&e);
-        self.redo_stack.append(self.gpa, e.text) catch self.gpa.free(e.text);
+        self.s.redo_stack.append(self.gpa, e.text) catch self.gpa.free(e.text);
         e.text = &.{};
         e.deinit(self.gpa);
-        while (group != 0 and self.undo_stack.items.len > 0 and self.undo_stack.items[self.undo_stack.items.len - 1].group == group) {
-            var g = self.undo_stack.pop().?;
+        while (group != 0 and self.s.undo_stack.items.len > 0 and self.s.undo_stack.items[self.s.undo_stack.items.len - 1].group == group) {
+            var g = self.s.undo_stack.pop().?;
             self.applyEntry(&g);
             // keep redo order: the first undone (last run) command must be redone last
-            self.redo_stack.insert(self.gpa, self.redo_stack.items.len - count, g.text) catch self.gpa.free(g.text);
+            self.s.redo_stack.insert(self.gpa, self.s.redo_stack.items.len - count, g.text) catch self.gpa.free(g.text);
             g.text = &.{};
             g.deinit(self.gpa);
             count += 1;
         }
-        const last = self.redo_stack.items[self.redo_stack.items.len - 1];
+        const last = self.s.redo_stack.items[self.s.redo_stack.items.len - 1];
         if (count > 1) {
             const arena = self.arena_state.allocator();
             return std.fmt.allocPrint(arena, "{s} (+{d} more in the same turn)", .{ last, count - 1 }) catch last;
@@ -744,14 +771,14 @@ pub const Engine = struct {
 
     /// Re-run the last undone command (returns its text or null).
     pub fn redo(self: *Engine, source: log.Source) RunError!?[]const u8 {
-        const text = self.redo_stack.pop() orelse return null;
+        const text = self.s.redo_stack.pop() orelse return null;
         defer self.gpa.free(text);
         // execute() clears the redo stack on success; keep the remaining entries
-        const keep = try self.gpa.dupe([]u8, self.redo_stack.items);
+        const keep = try self.gpa.dupe([]u8, self.s.redo_stack.items);
         defer self.gpa.free(keep);
-        self.redo_stack.clearRetainingCapacity();
+        self.s.redo_stack.clearRetainingCapacity();
         _ = try self.execute(source, text);
-        try self.redo_stack.appendSlice(self.gpa, keep);
+        try self.s.redo_stack.appendSlice(self.gpa, keep);
         const arena = self.arena_state.allocator();
         return try arena.dupe(u8, text);
     }
@@ -763,17 +790,17 @@ pub const Engine = struct {
         self.cancelPreview();
         _ = self.execute(.gui, text) catch return;
         // move the entry just pushed on the undo stack into the preview slot
-        if (self.undo_stack.items.len > 0) {
-            const e = self.undo_stack.pop().?;
-            self.preview_entry = e;
+        if (self.s.undo_stack.items.len > 0) {
+            const e = self.s.undo_stack.pop().?;
+            self.s.preview_entry = e;
         }
     }
 
     pub fn cancelPreview(self: *Engine) void {
-        if (self.preview_entry) |*e| {
+        if (self.s.preview_entry) |*e| {
             self.applyEntry(e);
             e.deinit(self.gpa);
-            self.preview_entry = null;
+            self.s.preview_entry = null;
         }
     }
 
@@ -786,8 +813,8 @@ pub const Engine = struct {
 
     fn addTranscript(self: *Engine, kind: @FieldType(TranscriptLine, "kind"), text: []const u8) void {
         const dup = self.gpa.dupe(u8, text) catch return;
-        if (self.transcript.items.len >= 2000) self.gpa.free(self.transcript.orderedRemove(0).text);
-        self.transcript.append(self.gpa, .{ .kind = kind, .text = dup }) catch self.gpa.free(dup);
+        if (self.s.transcript.items.len >= 2000) self.gpa.free(self.s.transcript.orderedRemove(0).text);
+        self.s.transcript.append(self.gpa, .{ .kind = kind, .text = dup }) catch self.gpa.free(dup);
     }
 
     /// Add a line to the transcript from outside (e.g. completion candidates).
@@ -818,7 +845,7 @@ const TestEnv = struct {
         const env = try gpa.create(TestEnv);
         env.scene = Scene.init(gpa);
         env.settings = Settings.init(gpa, std.testing.io);
-        env.engine = Engine.init(gpa, std.testing.io, &env.scene, &env.settings);
+        env.engine = try Engine.init(gpa, std.testing.io, &env.scene, &env.settings);
         const s = try gpa.create(Structure);
         s.* = Structure.init(gpa);
         try pdb.parse(gpa, s, fixtures.crn_pdb);
@@ -965,11 +992,11 @@ test "a chat turn is one undo step" {
     _ = env.run("color sel red");
     _ = env.run("show sel spheres");
     env.engine.endTurn();
-    try std.testing.expectEqual(@as(usize, 3), env.engine.undo_stack.items.len);
+    try std.testing.expectEqual(@as(usize, 3), env.engine.s.undo_stack.items.len);
     const o = env.run("undo");
     try std.testing.expect(o.ok);
     try std.testing.expect(std.mem.indexOf(u8, o.message, "+2 more") != null);
-    try std.testing.expectEqual(@as(usize, 0), env.engine.undo_stack.items.len);
+    try std.testing.expectEqual(@as(usize, 0), env.engine.s.undo_stack.items.len);
     try std.testing.expectEqual(@as(usize, 0), s.selectedCount());
     try std.testing.expect(!s.atom_repr[0].spheres);
 }
@@ -986,7 +1013,7 @@ test "preview runs silently and commit logs once" {
     const o = env.engine.commitPreview(.gui, "set bg #0000ff");
     try std.testing.expect(o.ok);
     try std.testing.expectEqual([3]u8{ 0, 0, 255 }, env.scene.view.bg);
-    try std.testing.expectEqual(@as(usize, 1), env.engine.undo_stack.items.len);
+    try std.testing.expectEqual(@as(usize, 1), env.engine.s.undo_stack.items.len);
     env.engine.preview("set bg #ffffff");
     env.engine.cancelPreview();
     try std.testing.expectEqual([3]u8{ 0, 0, 255 }, env.scene.view.bg);

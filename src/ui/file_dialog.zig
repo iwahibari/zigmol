@@ -208,8 +208,9 @@ pub const FileDialog = struct {
     /// Confirm with `path` (absolute or relative to the dialog folder).
     fn confirm(d: *FileDialog, engine: *Engine, path: []const u8) void {
         var cb: [std.fs.max_path_bytes + 32]u8 = undefined;
+        // a structure opens in a new tab unless the current one is still empty (File > Open)
         const cmd = switch (d.mode) {
-            .open => std.fmt.bufPrint(&cb, "open \"{s}\"", .{path}) catch return,
+            .open => if (engine.scene.models.items.len > 0) std.fmt.bufPrint(&cb, "tab new; open \"{s}\"", .{path}) catch return else std.fmt.bufPrint(&cb, "open \"{s}\"", .{path}) catch return,
             .save_image, .save_session => std.fmt.bufPrint(&cb, "save \"{s}\"", .{path}) catch return,
         };
         const out = engine.run(.gui, cmd);

@@ -32,7 +32,7 @@ pub const Plugin = struct {
     dir: []u8,
     man: manifest.Manifest,
     wasm: []u8,
-    status: std.atomic.Value(u8) = .init(@intFromEnum(Status.loading)),
+    status: std.atomic.Value(u8) = .init(@backingInt(Status.loading)),
     err_buf: [256]u8 = @splat(0),
     binding: host.Binding,
     // worker side
@@ -52,11 +52,11 @@ pub const Plugin = struct {
     failures: u32 = 0,
 
     pub fn getStatus(p: *const Plugin) Status {
-        return @enumFromInt(p.status.load(.acquire));
+        return @fromBackingInt(@intCast(p.status.load(.acquire)));
     }
 
     fn setStatus(p: *Plugin, s: Status) void {
-        p.status.store(@intFromEnum(s), .release);
+        p.status.store(@backingInt(s), .release);
     }
 
     pub fn errorText(p: *const Plugin) []const u8 {
@@ -158,7 +158,6 @@ pub const Manager = struct {
     io: std.Io,
     bridge: *Bridge,
     engine: *Engine,
-    scene: *Scene,
     settings: *Settings,
     plugins: std.ArrayList(*Plugin) = .empty,
     /// Unloaded plugins whose worker threads have not exited yet.
@@ -171,8 +170,8 @@ pub const Manager = struct {
     /// The user's plugins folder (`plugin rescan`), gpa-owned.
     home_dir: ?[]u8 = null,
 
-    pub fn init(gpa: std.mem.Allocator, io: std.Io, bridge: *Bridge, engine: *Engine, scene: *Scene, settings: *Settings, log_level: runtime.LogLevel) Manager {
-        var m: Manager = .{ .gpa = gpa, .io = io, .bridge = bridge, .engine = engine, .scene = scene, .settings = settings };
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, bridge: *Bridge, engine: *Engine, settings: *Settings, log_level: runtime.LogLevel) Manager {
+        var m: Manager = .{ .gpa = gpa, .io = io, .bridge = bridge, .engine = engine, .settings = settings };
         runtime.init(&host.natives, log_level) catch |e| {
             log.err("plugins: WAMR init failed: {s}", .{@errorName(e)});
             return m;
@@ -576,7 +575,7 @@ pub const Manager = struct {
         var ctx: Ctx = .{ .p = p };
         p.mgr.onMain(Ctx, &ctx, struct {
             fn f(x: *Ctx) void {
-                x.n = if (x.p.mgr.scene.models.items.len > 0) x.p.mgr.scene.models.items[0].atomCount() else 0;
+                x.n = if (x.p.mgr.engine.scene.models.items.len > 0) x.p.mgr.engine.scene.models.items[0].atomCount() else 0;
             }
         }.f);
         return ctx.n;
@@ -588,7 +587,7 @@ pub const Manager = struct {
         var ctx: Ctx = .{ .p = p };
         p.mgr.onMain(Ctx, &ctx, struct {
             fn f(x: *Ctx) void {
-                x.n = if (x.p.mgr.scene.models.items.len > 0) x.p.mgr.scene.models.items[0].residues.len else 0;
+                x.n = if (x.p.mgr.engine.scene.models.items.len > 0) x.p.mgr.engine.scene.models.items[0].residues.len else 0;
             }
         }.f);
         return ctx.n;
@@ -600,7 +599,7 @@ pub const Manager = struct {
         var ctx: Ctx = .{ .p = p, .out = out };
         p.mgr.onMain(Ctx, &ctx, struct {
             fn f(x: *Ctx) void {
-                const models = x.p.mgr.scene.models.items;
+                const models = x.p.mgr.engine.scene.models.items;
                 if (models.len == 0) return;
                 const src = models[0].coords();
                 const n = @min(src.len, x.out.len);
@@ -617,7 +616,7 @@ pub const Manager = struct {
         var ctx: Ctx = .{ .p = p, .field = field, .out = out };
         p.mgr.onMain(Ctx, &ctx, struct {
             fn f(x: *Ctx) void {
-                const models = x.p.mgr.scene.models.items;
+                const models = x.p.mgr.engine.scene.models.items;
                 if (models.len == 0) return;
                 const m = models[0];
                 const count = m.atomCount();
@@ -627,7 +626,7 @@ pub const Manager = struct {
                         for (0..n) |i| x.out[i] = switch (x.field) {
                             .element => m.atom_element[i],
                             .hetero => @intFromBool(m.atom_hetero[i]),
-                            else => @intFromEnum(m.residueOfAtom(i).ss),
+                            else => @backingInt(m.residueOfAtom(i).ss),
                         };
                         x.n = n;
                     },
@@ -666,7 +665,7 @@ pub const Manager = struct {
         var ctx: Ctx = .{ .p = p, .out = out };
         p.mgr.onMain(Ctx, &ctx, struct {
             fn f(x: *Ctx) void {
-                const models = x.p.mgr.scene.models.items;
+                const models = x.p.mgr.engine.scene.models.items;
                 if (models.len == 0) return;
                 const m = models[0];
                 const n = @min(m.atomCount(), x.out.len);
@@ -683,7 +682,7 @@ pub const Manager = struct {
         var ctx: Ctx = .{ .p = p, .rgba = rgba };
         p.mgr.onMain(Ctx, &ctx, struct {
             fn f(x: *Ctx) void {
-                const scene = x.p.mgr.scene;
+                const scene = x.p.mgr.engine.scene;
                 if (scene.models.items.len == 0) return;
                 const m = scene.models.items[0];
                 const n = @min(m.atomCount(), x.rgba.len);
@@ -703,7 +702,7 @@ pub const Manager = struct {
         var ctx: Ctx = .{ .p = p, .flags = flags };
         p.mgr.onMain(Ctx, &ctx, struct {
             fn f(x: *Ctx) void {
-                const scene = x.p.mgr.scene;
+                const scene = x.p.mgr.engine.scene;
                 if (scene.models.items.len == 0) return;
                 const m = scene.models.items[0];
                 const n = @min(m.atomCount(), x.flags.len);

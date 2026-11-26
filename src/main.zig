@@ -31,7 +31,7 @@ const usage =
     \\  --screenshot <file.ppm>             save the last frame (with --frames) as PPM
     \\  --pick <x,y>                        test hook: click the view at this point on frame 2
     \\  --drag <x0,y0,x1,y1>                test hook: left-drag between these points (logical px) over frames 3-23
-    \\  --ui <view|sequence|command|terminal|log|analysis|plugin|chat|docks-closed|settings|picker|open|open-native>
+    \\  --ui <view|sequence|command|terminal|log|analysis|plugin|chat|docks-closed|tabs|settings|picker|open|open-native>
     \\                                      test hook: initial panel / window for screenshots
     \\  --ask "<message>"                   test hook: send one chat message, print the transcript, exit
     \\  --plugin-dir <dir>                  also load plugins from <dir>/*/plugin.toml with permissions pre-approved

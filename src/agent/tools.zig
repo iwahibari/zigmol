@@ -450,7 +450,7 @@ test "tools run against a headless engine" {
     defer scene.deinit();
     var settings = Settings.init(gpa, std.testing.io);
     defer settings.deinit();
-    var engine = Engine.init(gpa, std.testing.io, &scene, &settings);
+    var engine = try Engine.init(gpa, std.testing.io, &scene, &settings);
     defer engine.deinit();
     const s = try gpa.create(structure.Structure);
     s.* = structure.Structure.init(gpa);

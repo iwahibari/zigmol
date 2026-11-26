@@ -34,6 +34,7 @@
 | `align` | `align <model> [to] <reference>` | Superpose a model onto a reference model by CA atoms (Kabsch) and report the RMSD | ○ |
 | `chat` | `chat login [key] | chat code <code> | chat logout | chat status | chat cancel` | Chat tab account: log in (Claude subscription / GitHub Copilot / API key), log out, or show the status | — |
 | `plugin` | `plugin list | plugin rescan | plugin load <dir> | plugin unload <name> | plugin reload <name> | plugin approve <name> | plugin deny <name>` | List, load, unload, reload, approve or deny WASM plugins | — |
+| `tab` | `tab <n> | tab new | tab close [n]` | Tabs are independent sessions (structures, camera, selection, undo, results); switch, open or close one | — |
 | `quit` | `quit` | Exit zigmol | — |
 
 ## 各コマンド
@@ -439,6 +440,25 @@ chat logout
 `plugin list | plugin rescan | plugin load <dir> | plugin unload <name> | plugin reload <name> | plugin approve <name> | plugin deny <name>`
 
 List, load, unload, reload, approve or deny WASM plugins
+
+### tab
+
+`tab <n> | tab new | tab close [n]`
+
+Tabs are independent sessions (structures, camera, selection, undo, results); switch, open or close one
+
+| 引数 | 種類 | 説明 |
+| --- | --- | --- |
+| `what`（省略可） | choice: `new` / `close` | new opens an empty tab and switches to it; close closes tab n (the current one without n); a number alone switches |
+| `n`（省略可） | number | tab number, 1-based, as shown in the tab strip |
+
+例:
+
+```
+tab 2
+tab new; open 4hhb
+tab close
+```
 
 ### quit
 

@@ -75,7 +75,7 @@ pub const Model = struct {
     /// Structure the surface mesh belongs to (pointer), so a model swap drops it.
     surf_key: usize = 0,
 
-    fn release(m: *Model) void {
+    pub fn release(m: *Model) void {
         inline for (.{ "positions", "colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms", "info", "mesh_vb", "mesh_ib" }) |f| {
             if (@field(m, f) != null) c.wgpuBufferRelease(@field(m, f));
         }
@@ -87,7 +87,7 @@ pub const Model = struct {
         m.* = .{ .surf_vb = keep_vb, .surf_ib = keep_ib, .surf_index_count = keep_n, .surf_key = keep_key };
     }
 
-    fn releaseSurface(m: *Model) void {
+    pub fn releaseSurface(m: *Model) void {
         if (m.surf_vb != null) c.wgpuBufferRelease(m.surf_vb);
         if (m.surf_ib != null) c.wgpuBufferRelease(m.surf_ib);
         m.surf_vb = null;
