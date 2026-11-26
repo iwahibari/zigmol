@@ -96,22 +96,20 @@ pub fn draw(ctx: *Context) void {
     const cell_w = avail_w / @as(f32, @floatFromInt(per_row));
     const cell_h = 19 * s;
     const tick_h = 13 * s;
-    const row_pitch = tick_h + cell_h + 2 * s;
+    const row_pitch = tick_h + cell_h + 4 * s;
     const dl = c.igGetWindowDrawList();
     const mouse = io_shim.mousePos();
     const ctrl = io_shim.zm_io_key_ctrl();
     var id_buf: [48]u8 = undefined;
     var cmd_buf: [160]u8 = undefined;
-    var waters_total: usize = 0;
 
     for (scene.models.items, 0..) |m, mi| {
         for (m.chains, 0..) |*ch, ci| {
             displayedResidues(m, ch, &list, gpa) catch return;
             const n = list.items.len;
-            waters_total += ch.residue_count - n;
             if (n == 0) continue;
             const rows = (n + per_row - 1) / per_row;
-            const header_h = 22 * s;
+            const header_h = 26 * s;
             const block_h = header_h + @as(f32, @floatFromInt(rows)) * row_pitch + 10 * s;
             const y0 = c.igGetCursorScreenPos().y;
             if (y0 + block_h < win_y0 or y0 > win_y1) {
@@ -251,11 +249,6 @@ pub fn draw(ctx: *Context) void {
         c.igSetCursorScreenPos(w.v2(lx + 14 * s, ly + 2 * s));
         w.textColored(theme.text_muted, item.label);
         lx = c.igGetItemRectMax().x + 12 * s;
-    }
-    if (waters_total > 0) {
-        var wb: [48]u8 = undefined;
-        c.igSetCursorScreenPos(w.v2(lx, ly + 2 * s));
-        w.textColored(theme.text_dim, w.fmtZ(&wb, "{d} waters not shown", .{waters_total}));
     }
     w.popFont();
     const btn_w = w.buttonWidth("select clear", .{ .pad_x = 10 }, s);

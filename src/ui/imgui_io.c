@@ -31,6 +31,9 @@ void zm_io_mouse_pos(float* x, float* y) {
     *y = io->MousePos.y;
 }
 float zm_io_mouse_wheel(void) { return igGetIO_Nil()->MouseWheel; }
+/* Test hooks (--drag): synthetic mouse events in ImGui coordinates. */
+void zm_io_add_mouse_pos(float x, float y) { ImGuiIO_AddMousePosEvent(igGetIO_Nil(), x, y); }
+void zm_io_add_mouse_button(int button, bool down) { ImGuiIO_AddMouseButtonEvent(igGetIO_Nil(), button, down); }
 bool zm_io_key_ctrl(void) { return igGetIO_Nil()->KeyCtrl; }
 bool zm_io_key_shift(void) { return igGetIO_Nil()->KeyShift; }
 bool zm_io_key_alt(void) { return igGetIO_Nil()->KeyAlt; }

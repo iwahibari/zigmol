@@ -175,28 +175,33 @@ pub fn swatch(id: [:0]const u8, rgb: theme.Rgb, size: f32, scale: f32) bool {
 
 pub const Axis = enum { x, y };
 
-/// Draggable divider: a 1 px line that thickens to 3 px white when hovered or dragged.
-/// Returns the drag delta along the axis for this frame (0 when idle).
-pub fn splitter(id: [:0]const u8, axis: Axis, pos: Vec2, length: f32, scale: f32) f32 {
+pub const SplitterState = struct { hovered: bool = false, active: bool = false };
+
+/// Hit area of a draggable divider. Submit it BEFORE the items it overlaps: ImGui gives the hover
+/// to the first item submitted at a position. Draw the line afterwards with `splitterLine`.
+pub fn splitterHit(id: [:0]const u8, axis: Axis, pos: Vec2, length: f32, scale: f32) SplitterState {
     const t = theme.splitter_w * scale;
     const size = if (axis == .x) v2(t, length) else v2(length, t);
     c.igSetCursorScreenPos(pos);
     _ = c.igInvisibleButton(id.ptr, size, 0);
-    const hovered = c.igIsItemHovered(0);
-    const active = c.igIsItemActive();
-    if (hovered or active) c.igSetMouseCursor(if (axis == .x) c.ImGuiMouseCursor_ResizeEW else c.ImGuiMouseCursor_ResizeNS);
+    const st: SplitterState = .{ .hovered = c.igIsItemHovered(0), .active = c.igIsItemActive() };
+    if (st.hovered or st.active) c.igSetMouseCursor(if (axis == .x) c.ImGuiMouseCursor_ResizeEW else c.ImGuiMouseCursor_ResizeNS);
+    return st;
+}
+
+/// The divider line: 1 px, lighter and 2 px wide while hovered or dragged.
+pub fn splitterLine(axis: Axis, pos: Vec2, length: f32, st: SplitterState, scale: f32) void {
+    const t = theme.splitter_w * scale;
     const dl = c.igGetWindowDrawList();
-    const thick: f32 = if (hovered or active) 3 * scale else 1;
-    const col = theme.col32(if (hovered or active) theme.white else theme.border, 255);
+    const lit = st.hovered or st.active;
+    const thick: f32 = if (lit) @max(2, @round(2 * scale)) else 1;
+    const col = theme.col32(if (lit) theme.border_active else theme.border, 255);
     const mid = @floor(t / 2);
     if (axis == .x) {
         c.ImDrawList_AddRectFilled(dl, v2(pos.x + mid - @floor(thick / 2), pos.y), v2(pos.x + mid - @floor(thick / 2) + thick, pos.y + length), col, 0, 0);
     } else {
         c.ImDrawList_AddRectFilled(dl, v2(pos.x, pos.y + mid - @floor(thick / 2)), v2(pos.x + length, pos.y + mid - @floor(thick / 2) + thick), col, 0, 0);
     }
-    if (!active) return 0;
-    const d = io_shim.mouseDelta();
-    return if (axis == .x) d.x else d.y;
 }
 
 /// Filled rectangle on the current window's draw list.

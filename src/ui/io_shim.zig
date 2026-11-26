@@ -11,6 +11,8 @@ pub extern fn zm_io_framerate() f32;
 pub extern fn zm_io_mouse_delta(dx: *f32, dy: *f32) void;
 pub extern fn zm_io_mouse_pos(x: *f32, y: *f32) void;
 pub extern fn zm_io_mouse_wheel() f32;
+pub extern fn zm_io_add_mouse_pos(x: f32, y: f32) void;
+pub extern fn zm_io_add_mouse_button(button: c_int, down: bool) void;
 pub extern fn zm_io_key_ctrl() bool;
 pub extern fn zm_io_key_shift() bool;
 pub extern fn zm_io_key_alt() bool;

@@ -8,7 +8,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - テスト: zig build test
 - ベンチ: zig build bench -Doptimize=ReleaseFast（1crn/4hhb/1aon/3j3q を RCSB から取得して計測。結果は docs/bench.md に記録）
 - 単体テスト用フィクスチャは tests/fixtures/fixtures.zig 経由で @import("fixtures")（@embedFile はモジュール外を参照できない）
-- 画面確認: zigmol <file> --frames 10 --screenshot out.ppm（GPU 読み戻し）。ピッキング確認: --pick x,y、ID バッファのダンプは環境変数 ZIGMOL_DEBUG_PICK=out.pgm
+- 画面確認: zigmol <file> --frames 10 --screenshot out.ppm（GPU 読み戻し）。ピッキング確認: --pick x,y、ID バッファのダンプは環境変数 ZIGMOL_DEBUG_PICK=out.pgm。
+  ドラッグ確認: --drag x0,y0,x1,y1（論理 px、フレーム 3〜23 で左ドラッグを合成し、終了後にドック幅をログに出す）
 - コマンド確認: zigmol <file> --cmd "select :1-10; color sel red" --frames 6 --ui command --screenshot out.ppm
   （--ui は view|sequence|command|terminal|log|analysis|plugin|chat|docks-closed|settings|picker|open|open-native）。
   テスト中は ZIGMOL_NO_SETTINGS=1 か XDG_CONFIG_HOME を一時ディレクトリにして、実際の setting.json を汚さない。
@@ -45,6 +46,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - 画面構成（docs/mock、Zed 風）: 22 px ヘッダー / 左ドック（アイコンバーで view・sequence・terminal(command+shell)・log・
   analysis・plugin を切替、layout.State.panel）/ 中央（モデルのタブ＋3Dビュー）/ 右ドック（chat）/ 22 px ステータスバー。
   色と寸法は src/ui/theme.zig にモックの CSS 値をそのまま置く。ボタン・チップ・タブ・アイコンは src/ui/widgets.zig が描く。
+  説明文はUIに置かない（ツールチップまで）。仕切り（splitterHit）は重なる要素より先に出す：ImGui は同じ位置では先に出した
+  要素がホバーを取る。ドックの子ウィンドウは仕切りの帯の分だけ内側で終える。
 - ウィンドウは既定で OS 装飾なし（GLFW_DECORATED false、setting window.decorations）。ヘッダー右端の窓ボタン・
   ドラッグ移動・縁のリサイズは layout.zig が Context に出力し、app.applyWindowControls が GLFW に適用する。
 - ファイル選択は OS のダイアログ（src/platform/native_dialog.zig: zenity / kdialog / comdlg32、別スレッド）を優先し、

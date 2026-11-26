@@ -19,6 +19,7 @@ const Labels = @import("render/labels.zig").Labels;
 const post_mod = @import("render/post.zig");
 const Ui = @import("ui/imgui.zig").Ui;
 const layout = @import("ui/layout.zig");
+const io_shim = @import("ui/io_shim.zig");
 const theme = @import("ui/theme.zig");
 const scene_mod = @import("core/scene.zig");
 const Scene = scene_mod.Scene;
@@ -75,6 +76,8 @@ pub const Options = struct {
     plugin_log: @import("plugin/runtime.zig").LogLevel = .err,
     /// Test hook: pick the atom at this view-relative logical pixel on frame 2 and log it.
     pick_test: ?[2]f32 = null,
+    /// Test hook: left-drag from (x0,y0) to (x1,y1) in logical px over frames 3-23, then log the dock widths.
+    drag_test: ?[4]f32 = null,
     /// Commands to run after the file is opened (`;`-separated).
     cmd: ?[]const u8 = null,
     /// Test hook: initial UI state (lower tab name, "settings" or "picker") for screenshots.
@@ -865,6 +868,21 @@ pub const App = struct {
         if (changed) self.pending_frames = @max(self.pending_frames, 2);
     }
 
+    /// `--drag`: synthetic left-button drag through ImGui's input queue (ImGui px = logical px × UI scale).
+    fn injectDrag(self: *App, d: [4]f32) void {
+        const s = self.ui.scale;
+        const f = self.frame_count;
+        if (f < 3 or f > 24) return;
+        const step = f - 3; // 0: move there, 1: press, 2..19: move, 20: release, 21: report
+        const k: f32 = @min(1, @as(f32, @floatFromInt(step -| 2)) / 17.0);
+        const x = (d[0] + (d[2] - d[0]) * k) * s;
+        const y = (d[1] + (d[3] - d[1]) * k) * s;
+        if (step <= 20) io_shim.zm_io_add_mouse_pos(x, y);
+        if (step == 1) io_shim.zm_io_add_mouse_button(0, true);
+        if (step == 20) io_shim.zm_io_add_mouse_button(0, false);
+        if (step == 21) log.info("drag test: left dock {d:.0} px, right dock {d:.0} px", .{ self.state.left_w, self.state.right_w });
+    }
+
     fn viewRectPx(self: *App, ctx: *const layout.Context, fb_scale: f32) RenderRect {
         const r = ctx.view_rect;
         const x: u32 = @intFromFloat(@max(r.x * fb_scale, 0));
@@ -908,6 +926,8 @@ pub const App = struct {
         if (self.state.terminalShown() and self.terminal == null) self.startTerminal();
 
         // --- UI layout first: it yields the 3D view rectangle and the mouse input in it.
+        self.ui.newFrameBackend();
+        if (self.opts.drag_test) |d| self.injectDrag(d); // after the backend so the synthetic mouse wins
         self.ui.newFrame();
         var ctx: layout.Context = .{
             .gpa = self.gpa,

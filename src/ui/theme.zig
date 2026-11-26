@@ -52,8 +52,10 @@ pub const app_bg = hex("#333333");
 pub const panel_bg = hex("#2b2b2b");
 /// Editors and fields: command transcript input, shell, JSON, composer.
 pub const field_bg = hex("#1e1e1e");
-/// Strong 1 px borders between docks and bars.
-pub const border = hex("#bdbdbd");
+/// 1 px borders between docks and bars (dark, so they do not draw the eye).
+pub const border = hex("#474747");
+/// Splitter line while hovered or dragged.
+pub const border_active = hex("#8a8a8a");
 /// Row separators inside a dock.
 pub const border_soft = hex("#555555");
 /// Card borders (chat tool cards, user bubbles).
@@ -94,19 +96,21 @@ pub const white = hex("#ffffff");
 pub const black = hex("#000000");
 
 /// Layout metrics (logical pixels; scaled by UI scale at runtime).
-pub const menubar_h: f32 = 22;
-pub const footer_h: f32 = 22;
-pub const bar_h: f32 = 22;
-pub const tab_h: f32 = 22;
+pub const menubar_h: f32 = 28;
+pub const footer_h: f32 = 24;
+pub const bar_h: f32 = 26;
+pub const tab_h: f32 = 26;
 pub const tab_min_w: f32 = 112;
-pub const chip_h: f32 = 22;
-pub const icon_btn_w: f32 = 22;
-pub const icon_btn_h: f32 = 20;
-pub const input_h: f32 = 26;
-pub const composer_h: f32 = 80;
-pub const splitter_w: f32 = 11;
-pub const dock_collapsed_w: f32 = 27;
-pub const dock_toggle_w: f32 = 26;
+pub const chip_h: f32 = 24;
+pub const chip_gap: f32 = 3;
+pub const section_gap: f32 = 14;
+pub const icon_btn_w: f32 = 24;
+pub const icon_btn_h: f32 = 22;
+pub const input_h: f32 = 30;
+pub const composer_h: f32 = 88;
+pub const splitter_w: f32 = 10;
+pub const dock_collapsed_w: f32 = 30;
+pub const dock_toggle_w: f32 = 30;
 pub const left_default_w: f32 = 360;
 pub const left_min_w: f32 = 200;
 pub const left_max_w: f32 = 640;
@@ -114,7 +118,7 @@ pub const right_default_w: f32 = 430;
 pub const right_min_w: f32 = 240;
 pub const right_max_w: f32 = 720;
 pub const center_min_w: f32 = 200;
-pub const row_h: f32 = 28;
+pub const row_h: f32 = 34;
 pub const dock_pad: f32 = 10;
 pub const radius: f32 = 2;
 pub const font_ui: f32 = 12;
@@ -133,8 +137,8 @@ pub fn apply(style: *c.ImGuiStyle) void {
     style.PopupBorderSize = 1;
     style.FrameRounding = radius;
     style.FrameBorderSize = 0;
-    style.FramePadding = .{ .x = 6, .y = 3 };
-    style.ItemSpacing = .{ .x = 2, .y = 2 };
+    style.FramePadding = .{ .x = 6, .y = 4 };
+    style.ItemSpacing = .{ .x = 4, .y = 4 };
     style.ItemInnerSpacing = .{ .x = 6, .y = 4 };
     style.ScrollbarSize = 6;
     style.ScrollbarRounding = 0;

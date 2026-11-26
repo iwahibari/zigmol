@@ -30,6 +30,7 @@ const usage =
     \\  --frames <N>                        exit after N frames (tests)
     \\  --screenshot <file.ppm>             save the last frame (with --frames) as PPM
     \\  --pick <x,y>                        test hook: click the view at this point on frame 2
+    \\  --drag <x0,y0,x1,y1>                test hook: left-drag between these points (logical px) over frames 3-23
     \\  --ui <view|sequence|command|terminal|log|analysis|plugin|chat|docks-closed|settings|picker|open|open-native>
     \\                                      test hook: initial panel / window for screenshots
     \\  --ask "<message>"                   test hook: send one chat message, print the transcript, exit
@@ -167,6 +168,13 @@ pub fn parseArgs(args: []const [:0]const u8) ParseError!Cli {
                 std.fmt.parseFloat(f32, args[i][0..comma]) catch return error.InvalidArgument,
                 std.fmt.parseFloat(f32, args[i][comma + 1 ..]) catch return error.InvalidArgument,
             };
+        } else if (std.mem.eql(u8, a, "--drag")) {
+            i += 1;
+            if (i >= args.len) return error.MissingValue;
+            var it = std.mem.splitScalar(u8, args[i], ',');
+            var vals: [4]f32 = undefined;
+            for (&vals) |*v| v.* = std.fmt.parseFloat(f32, it.next() orelse return error.InvalidArgument) catch return error.InvalidArgument;
+            opts.drag_test = vals;
         } else if (std.mem.eql(u8, a, "--cmd")) {
             i += 1;
             if (i >= args.len) return error.MissingValue;

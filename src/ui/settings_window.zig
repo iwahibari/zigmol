@@ -45,7 +45,7 @@ pub const SettingsWindow = struct {
         const win_h = c.igGetWindowHeight();
 
         // header (24 px bar)
-        const head_h = 24 * s;
+        const head_h = theme.bar_h * s;
         w.rect(win_pos, w.v2(win_pos.x + win_w, win_pos.y + head_h), theme.panel_bg, 255, 0);
         w.hline(win_pos.x, win_pos.x + win_w, win_pos.y + head_h - 1, theme.border);
         c.igSetCursorScreenPos(w.v2(win_pos.x + 10 * s, win_pos.y + (head_h - c.igGetTextLineHeight()) / 2));
@@ -58,17 +58,13 @@ pub const SettingsWindow = struct {
         if (w.iconButton("##setting-close", .close, false, .{ .icon_size = 11 }, s)) self.open = false;
 
         // body: left = generated controls, right = JSON
-        const foot_h = 22 * s;
+        const foot_h = theme.footer_h * s;
         const body_y = win_pos.y + head_h;
         const body_h = win_h - head_h - foot_h;
         const left_w = @max(@round(win_w * 0.5), 300 * s);
         c.igSetCursorScreenPos(w.v2(win_pos.x, body_y));
         c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(12 * s, 8 * s));
         if (c.igBeginChild_Str("##setting-left", w.v2(left_w, body_h), c.ImGuiChildFlags_AlwaysUseWindowPadding, c.ImGuiWindowFlags_NoSavedSettings | c.ImGuiWindowFlags_NoBackground)) {
-            w.pushFont(font_ui, theme.font_small);
-            w.textColored(theme.text_muted, "Setting screen — every change runs `setting <key> <value>` and is written to setting.json");
-            w.popFont();
-            c.igDummy(w.v2(0, 2 * s));
             drawRows(engine, settings, picker, font_mono, s);
         }
         c.igEndChild();
@@ -80,10 +76,6 @@ pub const SettingsWindow = struct {
         c.igSetCursorScreenPos(w.v2(win_pos.x + left_w + 1, body_y));
         c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(12 * s, 8 * s));
         if (c.igBeginChild_Str("##setting-right", w.v2(win_w - left_w - 1, body_h), c.ImGuiChildFlags_AlwaysUseWindowPadding, c.ImGuiWindowFlags_NoSavedSettings | c.ImGuiWindowFlags_NoBackground)) {
-            w.pushFont(font_ui, theme.font_small);
-            w.textColored(theme.text_muted, "setting.json (editable; applied when the field loses focus)");
-            w.popFont();
-            c.igDummy(w.v2(0, 2 * s));
             self.drawJson(engine, settings, font_mono, s, c.igGetContentRegionAvail());
         }
         c.igEndChild();
@@ -100,7 +92,7 @@ pub const SettingsWindow = struct {
         } else if (settings.error_text) |e| {
             w.textColored(theme.err_red, e);
         } else {
-            w.textColored(theme.text_muted, "in sync: the setting screen and setting.json have the same content");
+            w.textColored(theme.text_muted, "Synced");
         }
         w.popFont();
     }
@@ -109,7 +101,7 @@ pub const SettingsWindow = struct {
         const x0 = c.igGetCursorScreenPos().x;
         const x1 = x0 + c.igGetContentRegionAvail().x;
         var y = c.igGetCursorScreenPos().y;
-        const row_h = 32 * s;
+        const row_h = theme.row_h * s;
         var id_buf: [64]u8 = undefined;
         var cmd_buf: [256]u8 = undefined;
         inline for (settings_mod.schema, 0..) |e, i| {

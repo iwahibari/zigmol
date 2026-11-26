@@ -148,9 +148,14 @@ pub const Ui = struct {
         c.igGetStyle().*.FontScaleDpi = scale;
     }
 
-    pub fn newFrame(_: *Ui) void {
+    /// Backend part of the frame start (reads the real mouse / keyboard into ImGui's queue).
+    pub fn newFrameBackend(_: *Ui) void {
         ImGui_ImplWGPU_NewFrame();
         ImGui_ImplGlfw_NewFrame();
+    }
+
+    /// ImGui part of the frame start; events queued after `newFrameBackend` (test hooks) win.
+    pub fn newFrame(_: *Ui) void {
         c.igNewFrame();
     }
 
