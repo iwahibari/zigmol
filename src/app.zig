@@ -235,7 +235,7 @@ pub const App = struct {
             var aw: std.Io.Writer.Allocating = .init(gpa);
             defer aw.deinit();
             self.engine.help(&aw.writer, null) catch {};
-            self.state.lower_tab = .chat;
+            self.state.right_open = true;
             self.chat.send(q, aw.written()) catch |e| log.err("chat: {s}", .{@errorName(e)});
         }
         if (!opts.headless and opts.debug_window) {
@@ -243,8 +243,7 @@ pub const App = struct {
             log.info("window: platform {s}, decorated {}, native move {s}", .{ Window.platformName(), self.window.isDecorated(), if (self.window.beginNativeMove()) "available" else "unavailable" });
         }
         if (opts.ui) |ui| {
-            if (std.meta.stringToEnum(layout.LowerTab, ui)) |t| self.state.lower_tab = t;
-            if (std.meta.stringToEnum(layout.UpperTab, ui)) |t| self.state.upper_tab = t;
+            _ = self.state.selectUi(ui);
             if (std.mem.eql(u8, ui, "settings")) self.state.settings_win.open = true;
             if (std.mem.eql(u8, ui, "open")) self.state.file_dialog.showBuiltin(.open, self.engine.last_opened_dir); // screenshots use the in-app browser
             if (std.mem.eql(u8, ui, "open-native")) self.state.file_dialog.show(gpa, io, .open, self.engine.last_opened_dir); // tests: the OS dialog (or the fallback)
@@ -551,7 +550,7 @@ pub const App = struct {
             const Ctx = struct { gpa: std.mem.Allocator, mesh: *overlay_mod.Mesh };
             self.plugins.eachGeometry(Ctx{ .gpa = self.gpa, .mesh = &mesh }, struct {
                 fn f(ctx: Ctx, g: @import("plugin/host.zig").GeometryBatch) void {
-                    overlay_mod.addBatch(ctx.gpa, ctx.mesh, @enumFromInt(@intFromEnum(g.kind)), g.data, g.color) catch {};
+                    overlay_mod.addBatch(ctx.gpa, ctx.mesh, @fromBackingInt(@intCast(@backingInt(g.kind))), g.data, g.color) catch {};
                 }
             }.f);
             self.renderer.setExtra(0, mesh.vertices.items, mesh.indices.items);
@@ -905,8 +904,8 @@ pub const App = struct {
         const frame_opt = try self.gpu.beginFrame();
         const fr = frame_opt orelse return;
 
-        // the terminal tab starts its shell the first time it is shown
-        if (self.state.lower_tab == .terminal and self.terminal == null) self.startTerminal();
+        // the terminal panel starts its shell the first time it is shown
+        if (self.state.terminalShown() and self.terminal == null) self.startTerminal();
 
         // --- UI layout first: it yields the 3D view rectangle and the mouse input in it.
         self.ui.newFrame();
@@ -935,8 +934,8 @@ pub const App = struct {
         self.applyWindowControls(&ctx);
         if (ctx.restart_terminal) self.restartTerminal();
         if (ctx.terminal_input) |line| {
-            // "Log in with Claude": run the CLI's login in the terminal tab
-            self.state.lower_tab = .terminal;
+            // a command line for the shell: show the terminal panel and type it there
+            _ = self.state.selectUi("terminal");
             if (self.terminal == null or !self.terminal.?.running()) self.restartTerminal();
             if (self.terminal) |t| {
                 t.write(line);
@@ -949,7 +948,7 @@ pub const App = struct {
         }
 
         // --- input → camera / selection (framebuffer px per logical px)
-        const fb_scale = @as(f32, @floatFromInt(self.gpu.width)) / @max(ctx.view_rect.w + self.state.panel_w, 1);
+        const fb_scale = @as(f32, @floatFromInt(self.gpu.width)) / ctx.logical_w;
         self.handleViewInput(&ctx, fb_scale);
         self.pollEngine();
         try self.syncRenderer();

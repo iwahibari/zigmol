@@ -30,7 +30,8 @@ const usage =
     \\  --frames <N>                        exit after N frames (tests)
     \\  --screenshot <file.ppm>             save the last frame (with --frames) as PPM
     \\  --pick <x,y>                        test hook: click the view at this point on frame 2
-    \\  --ui <command|log|view|settings|picker>  test hook: initial tab / window for screenshots
+    \\  --ui <view|sequence|command|terminal|log|analysis|plugin|chat|docks-closed|settings|picker|open|open-native>
+    \\                                      test hook: initial panel / window for screenshots
     \\  --ask "<message>"                   test hook: send one chat message, print the transcript, exit
     \\  --plugin-dir <dir>                  also load plugins from <dir>/*/plugin.toml with permissions pre-approved
     \\  zigmol open <file>                  open a file in the already running window (used from the terminal tab)

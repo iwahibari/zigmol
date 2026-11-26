@@ -84,22 +84,21 @@ GUI・コマンド入力・チャット・プラグインの4経路は、すべ�
 
 ## 5. UI仕様
 
-画面は添付モックどおり「左：3Dビュー（約6割）／右：操作パネル（約4割）」の2ペインで、境界はドラッグで変更できる。詳細な見た目はUIモック（[zigmol UIモック](https://claude.ai/artifact/LjuQAqUchBLVuGUsj5cb9x)）を正とする。
+画面は docs/mock/Main.dc.html（Zed 風のドック構成）を正とする。22 px のヘッダー、左ドック（アイコンバーでパネルを切り替え）、中央（開いているモデルのタブ＋3Dビュー）、右ドック（chat）、22 px のステータスバー。ドックは境界のドラッグで幅を変え、ヘッダー端のボタンで折りたためる（折りたたみ時は 27 px）。影や角丸カードは使わず、1 px の境界線（#bdbdbd）で領域を区切る。配色は灰色基調（#333333 / #2b2b2b / #1e1e1e、アクセント #e5c07b）、書体は Inter 12 px と JetBrains Mono 11.5 px。
 
 | 領域 | 内容 | 動作 |
 | --- | --- | --- |
-| メニューバー | file / select / actions / save / tools / setting / help | 各項目は対応するコマンドを発行するだけ。独自の状態を持たない |
-| 3Dビュー | 構造の描画、左下にステータス（原子数・選択数・fps・メモリ）、右下に軸ギズモ | 左ドラッグ＝回転、中ドラッグ＝平行移動、ホイール＝ズーム、クリック＝選択、Ctrl+クリック＝選択に追加、ダブルクリック＝そこを中心に |
-| クイックバー | Preset 1–4 と ＋、Background、Colored by（chain / heteroatom / electrostatic / hydrophobic / b-factor） | ワンクリックで適用。選択があれば選択範囲に、なければ全体に効く |
-| 上段タブ | sequence / view / analysis / plugin | sequence：鎖ごとの配列。二次構造で背景色分け、クリックやドラッグで3Dと双方向に選択同期。view：表示形式とライティング。analysis：距離・水素結合・接触など。plugin：導入済みプラグインの一覧とそのパネル |
-| 下段タブ | chat / command / terminal / log | chat：LLMへの指示と実行されたコマンドの表示。command：コマンド入力・履歴・補完。log：読み込みやエラーの記録。terminal：OS既定のシェルを読み込んだ端末 |
-| 入力欄 | 下段タブに応じた1行入力 | Enterで送信、↑↓で履歴、Tabで補完 |
+| ヘッダー | ロゴ、File / Select / Actions / Save / Tools / Setting / Help、右端に窓の操作（OS装飾なしのとき） | 各項目は対応するコマンドを発行するだけ。独自の状態を持たない。空き領域のドラッグで窓を移動 |
+| 左ドック | アイコンバー：view / sequence / command・terminal / log / analysis / plugin。既定幅 360 px | view：Preset 1–4 と＋、Background、Colored by、Representation、Effects、Projection、Quality、Labels のチップ。sequence：鎖ごとの配列（幅に応じて 50 / 25 / 10 残基ずつ）、二次構造で背景色分け、クリックやドラッグで3Dと双方向に選択同期。command：コマンドの転記と下端の入力行（Enter で送信、↑↓で履歴、Tab で補完）。terminal：OS既定のシェル。log：読み込みやエラーの記録と下端のフィルタ。analysis：距離・水素結合・接触など。plugin：導入済みプラグインの一覧とそのパネル |
+| 中央 | モデルごとのタブ（#1 1crn.pdb …）と＋、その下に3Dビュー。右下に軸ギズモ | タブのクリックでそのモデルにビューを合わせる（`view #N`）、中クリックで閉じる（`close #N`）、＋で File > Open。左ドラッグ＝回転、中ドラッグ＝平行移動、ホイール＝ズーム、クリック＝選択、Ctrl+クリック＝選択に追加、ダブルクリック＝そこを中心に |
+| 右ドック | chat。ヘッダーに新規スレッドと「…」メニュー（ログイン/ログアウト、undo、クリア）、本文に会話、下端に入力欄（80 px）と接続先チップ、送信ボタン。既定幅 430 px | ユーザーの発言は枠付きの吹き出し、エージェントが実行したコマンドはカード（copy / undo 付き）、応答はそのままの文。ログインは本文上部のボックスから（設定画面ではない） |
+| ステータスバー | 左：モデル名、鎖数・残基数、選択数、undo 数。右：原子数、fps、メモリ、MCP 接続、GPU バックエンド | 表示のみ |
 
 **UIの原則**
 
 - GUI操作は必ずコマンド文字列に変換して実行し、logタブに残す。ユーザーはGUI操作からコマンドを学べる。
 - 選択状態は3D・sequence・コマンド（`sel`）で3者共通の1つだけを持つ。
-- フォントは等幅、配色はダークを既定とする。モックのタブ表記 “commamnd” は “command” に修正した。
+- 配色はダークを既定とする。UI の書体は Inter、配列・コマンド・ログは等幅（JetBrains Mono）。
 - 描画は変化があったときだけ行う（静止中はGPUを使わない）。
 
 ### 設定（setting.json と setting画面）

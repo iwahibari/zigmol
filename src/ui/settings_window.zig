@@ -22,15 +22,15 @@ pub const SettingsWindow = struct {
         if (!self.open) return;
         const s = scale;
         const vp = c.igGetMainViewport();
-        const width = @min(940 * s, vp.*.Size.x - 40 * s);
-        const height = @min(600 * s, vp.*.Size.y - 80 * s);
+        const width = @min(900 * s, vp.*.Size.x - 48 * s);
+        const height = @min(600 * s, vp.*.Size.y - 48 * s);
         c.igSetNextWindowPos(w.v2(vp.*.Pos.x + (vp.*.Size.x - width) / 2, vp.*.Pos.y + (vp.*.Size.y - height) / 2), c.ImGuiCond_Appearing, w.v2(0, 0));
         c.igSetNextWindowSize(w.v2(width, height), c.ImGuiCond_Appearing);
         c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(0, 0));
-        c.igPushStyleVar_Float(c.ImGuiStyleVar_WindowRounding, 10 * s);
+        c.igPushStyleVar_Float(c.ImGuiStyleVar_WindowRounding, 0);
         c.igPushStyleVar_Float(c.ImGuiStyleVar_WindowBorderSize, 1);
-        c.igPushStyleColor_Vec4(c.ImGuiCol_WindowBg, theme.vec4(theme.panel_bg, 1));
-        c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.field_border, 1));
+        c.igPushStyleColor_Vec4(c.ImGuiCol_WindowBg, theme.vec4(theme.app_bg, 1));
+        c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.border, 1));
         const flags: c.ImGuiWindowFlags = c.ImGuiWindowFlags_NoTitleBar | c.ImGuiWindowFlags_NoCollapse | c.ImGuiWindowFlags_NoSavedSettings | c.ImGuiWindowFlags_NoScrollbar;
         var keep_open = true;
         _ = c.igBegin("##setting", &keep_open, flags);
@@ -44,50 +44,55 @@ pub const SettingsWindow = struct {
         const win_w = c.igGetWindowWidth();
         const win_h = c.igGetWindowHeight();
 
-        // header
-        const head_h = 40 * s;
+        // header (24 px bar)
+        const head_h = 24 * s;
+        w.rect(win_pos, w.v2(win_pos.x + win_w, win_pos.y + head_h), theme.panel_bg, 255, 0);
         w.hline(win_pos.x, win_pos.x + win_w, win_pos.y + head_h - 1, theme.border);
-        c.igSetCursorScreenPos(w.v2(win_pos.x + 14 * s, win_pos.y + (head_h - c.igGetTextLineHeight()) / 2));
-        w.textSlice("setting");
+        c.igSetCursorScreenPos(w.v2(win_pos.x + 10 * s, win_pos.y + (head_h - c.igGetTextLineHeight()) / 2));
+        w.textSlice("Setting");
         c.igSameLine(0, 12 * s);
         w.pushFont(font_mono, theme.font_small);
         w.textColored(theme.text_muted, if (settings.path.len > 0) settings.path else "(not saved: no config directory)");
         w.popFont();
-        c.igSetCursorScreenPos(w.v2(win_pos.x + win_w - 36 * s, win_pos.y + (head_h - 26 * s) / 2));
-        if (w.menuItem("##setting-close", "x", s)) self.open = false;
+        c.igSetCursorScreenPos(w.v2(win_pos.x + win_w - 4 * s - theme.icon_btn_w * s, win_pos.y + (head_h - 1 - theme.icon_btn_h * s) / 2));
+        if (w.iconButton("##setting-close", .close, false, .{ .icon_size = 11 }, s)) self.open = false;
 
         // body: left = generated controls, right = JSON
-        const foot_h = 30 * s;
+        const foot_h = 22 * s;
         const body_y = win_pos.y + head_h;
         const body_h = win_h - head_h - foot_h;
-        const left_w = @max(win_w * 0.52, 300 * s);
+        const left_w = @max(@round(win_w * 0.5), 300 * s);
         c.igSetCursorScreenPos(w.v2(win_pos.x, body_y));
-        c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(14 * s, 12 * s));
+        c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(12 * s, 8 * s));
         if (c.igBeginChild_Str("##setting-left", w.v2(left_w, body_h), c.ImGuiChildFlags_AlwaysUseWindowPadding, c.ImGuiWindowFlags_NoSavedSettings | c.ImGuiWindowFlags_NoBackground)) {
             w.pushFont(font_ui, theme.font_small);
-            w.textColored(theme.text_muted, "setting screen — every change runs `setting <key> <value>` and is written to setting.json");
+            w.textColored(theme.text_muted, "Setting screen — every change runs `setting <key> <value>` and is written to setting.json");
             w.popFont();
-            c.igDummy(w.v2(0, 4 * s));
+            c.igDummy(w.v2(0, 2 * s));
             drawRows(engine, settings, picker, font_mono, s);
         }
         c.igEndChild();
         c.igPopStyleVar(1);
 
-        c.igSetCursorScreenPos(w.v2(win_pos.x + left_w, body_y));
-        c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(14 * s, 12 * s));
-        if (c.igBeginChild_Str("##setting-right", w.v2(win_w - left_w, body_h), c.ImGuiChildFlags_AlwaysUseWindowPadding, c.ImGuiWindowFlags_NoSavedSettings | c.ImGuiWindowFlags_NoBackground)) {
+        // right: JSON on the editor background with a left border
+        w.rect(w.v2(win_pos.x + left_w, body_y), w.v2(win_pos.x + win_w, body_y + body_h), theme.field_bg, 255, 0);
+        w.vline(win_pos.x + left_w, body_y, body_y + body_h, theme.border);
+        c.igSetCursorScreenPos(w.v2(win_pos.x + left_w + 1, body_y));
+        c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(12 * s, 8 * s));
+        if (c.igBeginChild_Str("##setting-right", w.v2(win_w - left_w - 1, body_h), c.ImGuiChildFlags_AlwaysUseWindowPadding, c.ImGuiWindowFlags_NoSavedSettings | c.ImGuiWindowFlags_NoBackground)) {
             w.pushFont(font_ui, theme.font_small);
             w.textColored(theme.text_muted, "setting.json (editable; applied when the field loses focus)");
             w.popFont();
-            c.igDummy(w.v2(0, 4 * s));
+            c.igDummy(w.v2(0, 2 * s));
             self.drawJson(engine, settings, font_mono, s, c.igGetContentRegionAvail());
         }
         c.igEndChild();
         c.igPopStyleVar(1);
 
         // footer: sync status
+        w.rect(w.v2(win_pos.x, win_pos.y + win_h - foot_h), w.v2(win_pos.x + win_w, win_pos.y + win_h), theme.panel_bg, 255, 0);
         w.hline(win_pos.x, win_pos.x + win_w, win_pos.y + win_h - foot_h, theme.border);
-        c.igSetCursorScreenPos(w.v2(win_pos.x + 14 * s, win_pos.y + win_h - foot_h + (foot_h - c.igGetTextLineHeight()) / 2));
+        c.igSetCursorScreenPos(w.v2(win_pos.x + 10 * s, win_pos.y + win_h - foot_h + (foot_h - c.igGetTextLineHeight()) / 2));
         w.pushFont(font_ui, theme.font_small);
         const json_err = std.mem.sliceTo(&self.json_error, 0);
         if (json_err.len > 0) {
@@ -104,7 +109,7 @@ pub const SettingsWindow = struct {
         const x0 = c.igGetCursorScreenPos().x;
         const x1 = x0 + c.igGetContentRegionAvail().x;
         var y = c.igGetCursorScreenPos().y;
-        const row_h = 38 * s;
+        const row_h = 32 * s;
         var id_buf: [64]u8 = undefined;
         var cmd_buf: [256]u8 = undefined;
         inline for (settings_mod.schema, 0..) |e, i| {
@@ -209,7 +214,7 @@ pub const SettingsWindow = struct {
                 },
             }
             y += row_h;
-            w.hline(x0, x1, y - 1, theme.border);
+            w.hline(x0, x1, y - 1, theme.border_soft);
         }
         c.igSetCursorScreenPos(w.v2(x0, y));
         c.igDummy(w.v2(0, 8 * s));
@@ -226,7 +231,7 @@ pub const SettingsWindow = struct {
                 @memcpy(self.json_buf[0..n], text[0..n]);
             } else |_| {}
         }
-        c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBg, theme.vec4(theme.app_bg, 1));
+        c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBg, theme.vec4(theme.field_bg, 1));
         w.pushFont(font_mono, theme.font_mono);
         _ = io_shim.zm_input_text_multiline("##json", &self.json_buf, self.json_buf.len, avail.x, @max(avail.y - 4 * s, 80 * s), c.ImGuiInputTextFlags_AllowTabInput);
         w.popFont();

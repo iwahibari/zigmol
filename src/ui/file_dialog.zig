@@ -236,10 +236,10 @@ pub const FileDialog = struct {
         c.igSetNextWindowPos(w.v2(vp.*.WorkPos.x + (vp.*.WorkSize.x - win_w) / 2, vp.*.WorkPos.y + (vp.*.WorkSize.y - win_h) / 2), c.ImGuiCond_Appearing, w.v2(0, 0));
         c.igSetNextWindowSize(w.v2(win_w, win_h), c.ImGuiCond_Appearing);
         c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(14 * s, 12 * s));
-        c.igPushStyleVar_Float(c.ImGuiStyleVar_WindowRounding, 10 * s);
+        c.igPushStyleVar_Float(c.ImGuiStyleVar_WindowRounding, 0);
         c.igPushStyleVar_Float(c.ImGuiStyleVar_WindowBorderSize, 1);
-        c.igPushStyleColor_Vec4(c.ImGuiCol_WindowBg, theme.vec4(theme.panel_bg, 1));
-        c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.field_border, 1));
+        c.igPushStyleColor_Vec4(c.ImGuiCol_WindowBg, theme.vec4(theme.app_bg, 1));
+        c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.border, 1));
         const flags: c.ImGuiWindowFlags = c.ImGuiWindowFlags_NoTitleBar | c.ImGuiWindowFlags_NoCollapse | c.ImGuiWindowFlags_NoSavedSettings;
         var keep_open = true;
         _ = c.igBegin("##file-dialog", &keep_open, flags);

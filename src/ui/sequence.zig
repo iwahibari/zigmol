@@ -1,5 +1,5 @@
-//! Sequence panel (docs/SPEC.md §5 上段タブ sequence): one block per chain,
-//! 50 residues per row, backgrounds by secondary structure and selection.
+//! Sequence panel (docs/SPEC.md §5): one block per chain, 50 / 25 / 10 residues per
+//! row depending on the dock width, backgrounds by secondary structure and selection.
 //! Clicks and drags issue `select` commands; the highlight comes straight from
 //! the shared selection, so 3D and sequence never disagree.
 const std = @import("std");
@@ -14,7 +14,14 @@ const Engine = @import("../cmd/engine.zig").Engine;
 const Picker = @import("color_picker.zig").Picker;
 const spec = @import("../cmd/spec.zig");
 
-pub const per_row = 50;
+pub const max_per_row = 50;
+
+/// Residues per row for the available width: 50 in a wide dock, else 25, else 10 (ticks every 5).
+pub fn pickPerRow(avail_w: f32, scale: f32) usize {
+    if (avail_w / 50 >= 11 * scale) return 50;
+    if (avail_w / 25 >= 10 * scale) return 25;
+    return 10;
+}
 
 pub const DragState = struct {
     model: usize,
@@ -85,9 +92,10 @@ pub fn draw(ctx: *Context) void {
     const win_y1 = win_y0 + c.igGetWindowHeight();
     const x0 = c.igGetCursorScreenPos().x;
     const avail_w = c.igGetContentRegionAvail().x;
-    const cell_w = avail_w / per_row;
-    const cell_h = 20 * s;
-    const tick_h = 14 * s;
+    const per_row = pickPerRow(avail_w, s);
+    const cell_w = avail_w / @as(f32, @floatFromInt(per_row));
+    const cell_h = 19 * s;
+    const tick_h = 13 * s;
     const row_pitch = tick_h + cell_h + 2 * s;
     const dl = c.igGetWindowDrawList();
     const mouse = io_shim.mousePos();
@@ -103,7 +111,7 @@ pub fn draw(ctx: *Context) void {
             waters_total += ch.residue_count - n;
             if (n == 0) continue;
             const rows = (n + per_row - 1) / per_row;
-            const header_h = 26 * s;
+            const header_h = 22 * s;
             const block_h = header_h + @as(f32, @floatFromInt(rows)) * row_pitch + 10 * s;
             const y0 = c.igGetCursorScreenPos().y;
             if (y0 + block_h < win_y0 or y0 > win_y1) {
@@ -113,8 +121,8 @@ pub fn draw(ctx: *Context) void {
 
             // header: swatch, "Chain A", "N residues"
             const col = chainColor(m, ch);
-            c.igSetCursorScreenPos(w.v2(x0, y0 + (header_h - 14 * s) / 2));
-            if (w.swatch(w.fmtZ(&id_buf, "##chain-sw-{d}-{d}", .{ mi, ci }), col, 14, s)) {
+            c.igSetCursorScreenPos(w.v2(x0, y0 + (header_h - 12 * s) / 2));
+            if (w.swatch(w.fmtZ(&id_buf, "##chain-sw-{d}-{d}", .{ mi, ci }), col, 12, s)) {
                 var lb: [32]u8 = undefined;
                 var pb: [48]u8 = undefined;
                 ctx.picker.show(
@@ -125,7 +133,7 @@ pub fn draw(ctx: *Context) void {
                 );
             }
             c.igSameLine(0, 8 * s);
-            c.igSetCursorPosY(c.igGetCursorPosY() + (header_h - c.igGetTextLineHeight()) / 2 - (header_h - 14 * s) / 2);
+            c.igSetCursorPosY(c.igGetCursorPosY() + (header_h - c.igGetTextLineHeight()) / 2 - (header_h - 12 * s) / 2);
             var hb: [64]u8 = undefined;
             w.textSlice(if (scene.models.items.len > 1) w.fmtZ(&hb, "#{d} Chain {s}", .{ mi + 1, ch.name() }) else w.fmtZ(&hb, "Chain {s}", .{ch.name()}));
             c.igSameLine(0, 8 * s);
@@ -146,7 +154,7 @@ pub fn draw(ctx: *Context) void {
                 const row: isize = @intFromFloat(@floor(rel_y / row_pitch));
                 const in_cells = rel_y - @as(f32, @floatFromInt(row)) * row_pitch >= tick_h;
                 const colf = @floor((mouse.x - x0) / cell_w);
-                if (row >= 0 and colf >= 0 and colf < per_row and (in_cells or active)) {
+                if (row >= 0 and colf >= 0 and colf < @as(f32, @floatFromInt(per_row)) and (in_cells or active)) {
                     const idx: usize = @as(usize, @intCast(row)) * per_row + @as(usize, @intFromFloat(colf));
                     if (idx < n) hover_idx = idx;
                 }
@@ -177,7 +185,7 @@ pub fn draw(ctx: *Context) void {
             };
 
             // rows
-            w.pushFont(ctx.font_mono, theme.font_small);
+            w.pushFont(ctx.font_mono, theme.font_mono);
             for (0..rows) |row| {
                 const ry = grid_y0 + @as(f32, @floatFromInt(row)) * row_pitch;
                 if (ry + row_pitch < win_y0 or ry > win_y1) continue;
@@ -188,9 +196,11 @@ pub fn draw(ctx: *Context) void {
                     const r = &m.residues[list.items[idx]];
                     var tb: [16]u8 = undefined;
                     const txt = std.fmt.bufPrint(&tb, "{d}", .{r.seq}) catch "";
+                    w.pushFont(ctx.font_mono, theme.font_tiny);
                     const tw = w.textSize(txt).x;
-                    const tx = x0 + cell_w * @as(f32, @floatFromInt(idx % per_row + 1)) - tw - 1;
-                    c.ImDrawList_AddText_Vec2(dl, w.v2(tx, ry), theme.col32(theme.text_dim, 255), txt.ptr, txt.ptr + txt.len);
+                    const tx = x0 + cell_w * @as(f32, @floatFromInt(idx % per_row + 1)) - tw - 2 * s;
+                    c.ImDrawList_AddText_Vec2(dl, w.v2(tx, ry), theme.col32(theme.text_muted, 255), txt.ptr, txt.ptr + txt.len);
+                    w.popFont();
                 }
                 // residue cells
                 const cy = ry + tick_h;
@@ -202,10 +212,10 @@ pub fn draw(ctx: *Context) void {
                     const selected = residueSelected(m, r);
                     const in_drag = if (ctx.state.drag) |d| d.model == mi and d.chain == ci and idx >= @min(d.start, d.current) and idx <= @max(d.start, d.current) else false;
                     var bg: ?theme.Rgb = null;
-                    var fg = theme.hex("#d7dae0");
+                    var fg = theme.hex("#e0e0e0");
                     if (selected or in_drag) {
                         bg = theme.accent;
-                        fg = theme.hex("#111111");
+                        fg = theme.accent_text;
                     } else if (r.ss == .helix) {
                         bg = theme.helix;
                         fg = theme.white;
@@ -237,10 +247,10 @@ pub fn draw(ctx: *Context) void {
     var lx = x0;
     const legend = [_]struct { col: theme.Rgb, label: []const u8 }{ .{ .col = theme.helix, .label = "helix" }, .{ .col = theme.strand, .label = "strand" }, .{ .col = theme.accent, .label = "selected" } };
     for (legend) |item| {
-        c.ImDrawList_AddRectFilled(dl, w.v2(lx, ly + 5 * s), w.v2(lx + 10 * s, ly + 15 * s), theme.col32(item.col, 255), 2 * s, 0);
-        c.igSetCursorScreenPos(w.v2(lx + 16 * s, ly + 2 * s));
+        c.ImDrawList_AddRectFilled(dl, w.v2(lx, ly + 5 * s), w.v2(lx + 9 * s, ly + 14 * s), theme.col32(item.col, 255), 0, 0);
+        c.igSetCursorScreenPos(w.v2(lx + 14 * s, ly + 2 * s));
         w.textColored(theme.text_muted, item.label);
-        lx = c.igGetItemRectMax().x + 14 * s;
+        lx = c.igGetItemRectMax().x + 12 * s;
     }
     if (waters_total > 0) {
         var wb: [48]u8 = undefined;
@@ -248,7 +258,7 @@ pub fn draw(ctx: *Context) void {
         w.textColored(theme.text_dim, w.fmtZ(&wb, "{d} waters not shown", .{waters_total}));
     }
     w.popFont();
-    const btn_w = w.textSize("select clear").x + 20 * s;
+    const btn_w = w.buttonWidth("select clear", .{ .pad_x = 10 }, s);
     c.igSetCursorScreenPos(w.v2(x0 + avail_w - btn_w, ly - 2 * s));
     if (w.outlineButton("##seq-clear", "select clear", s)) _ = ctx.engine.run(.gui, "select clear");
     c.igDummy(w.v2(0, 8 * s));

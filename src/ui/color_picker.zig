@@ -109,16 +109,16 @@ pub const Picker = struct {
     pub fn draw(p: *Picker, engine: *Engine, font_mono: [*c]c.ImFont, scale: f32) void {
         if (!p.open) return;
         const s = scale;
-        const width = 220 * s;
+        const width = 216 * s;
         const vp = c.igGetMainViewport();
         var pos = p.anchor;
         pos.x = std.math.clamp(pos.x, vp.*.Pos.x + 8 * s, vp.*.Pos.x + vp.*.Size.x - width - 8 * s);
         if (pos.y + 300 * s > vp.*.Pos.y + vp.*.Size.y) pos.y = @max(vp.*.Pos.y + 8 * s, p.anchor.y - 310 * s);
         c.igSetNextWindowPos(pos, c.ImGuiCond_Always, w.v2(0, 0));
         c.igSetNextWindowSize(w.v2(width, 0), c.ImGuiCond_Always);
-        c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(12 * s, 12 * s));
-        c.igPushStyleColor_Vec4(c.ImGuiCol_WindowBg, theme.vec4(theme.panel_bg, 1));
-        c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.field_border, 1));
+        c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(8 * s, 8 * s));
+        c.igPushStyleColor_Vec4(c.ImGuiCol_WindowBg, theme.vec4(theme.app_bg, 1));
+        c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.border, 1));
         const flags: c.ImGuiWindowFlags = c.ImGuiWindowFlags_NoTitleBar | c.ImGuiWindowFlags_NoResize | c.ImGuiWindowFlags_AlwaysAutoResize |
             c.ImGuiWindowFlags_NoSavedSettings | c.ImGuiWindowFlags_NoMove | c.ImGuiWindowFlags_NoScrollbar | c.ImGuiWindowFlags_NoCollapse;
         c.igSetNextWindowFocus();
@@ -137,13 +137,14 @@ pub const Picker = struct {
         var hb: [7]u8 = undefined;
         const hex = color.hex(&hb, p.current);
         const hex_w = w.textSize(hex).x;
-        c.igSetCursorPosX(c.igGetWindowWidth() - 12 * s - hex_w);
+        c.igSetCursorPosX(c.igGetWindowWidth() - 8 * s - hex_w);
         w.pushFont(font_mono, theme.font_small);
         w.textColored(theme.text_muted, hex);
         w.popFont();
 
         // saturation / value square
-        const sq = 196 * s;
+        const sq = 200 * s;
+        const sq_h = 120 * s;
         const sq_pos = c.igGetCursorScreenPos();
         var hr: f32 = 0;
         var hg: f32 = 0;
@@ -153,28 +154,28 @@ pub const Picker = struct {
         const white = theme.col32(theme.white, 255);
         const black = theme.col32(theme.black, 255);
         const black0 = theme.col32(theme.black, 0);
-        const sq_max = w.v2(sq_pos.x + sq, sq_pos.y + 150 * s);
+        const sq_max = w.v2(sq_pos.x + sq, sq_pos.y + sq_h);
         c.ImDrawList_AddRectFilledMultiColor(dl, sq_pos, sq_max, white, hue_col, hue_col, white);
         c.ImDrawList_AddRectFilledMultiColor(dl, sq_pos, sq_max, black0, black0, black, black);
-        c.ImDrawList_AddRect(dl, sq_pos, sq_max, theme.col32(theme.field_border, 255), 4 * s, 1, 0);
-        _ = c.igInvisibleButton("##sv", w.v2(sq, 150 * s), 0);
+        c.ImDrawList_AddRect(dl, sq_pos, sq_max, theme.col32(theme.border_mid, 255), 0, 1, 0);
+        _ = c.igInvisibleButton("##sv", w.v2(sq, sq_h), 0);
         if (c.igIsItemActive()) {
             const mp = io_shim.mousePos();
             const ns = std.math.clamp((mp.x - sq_pos.x) / sq, 0, 1);
-            const nv = std.math.clamp(1 - (mp.y - sq_pos.y) / (150 * s), 0, 1);
+            const nv = std.math.clamp(1 - (mp.y - sq_pos.y) / sq_h, 0, 1);
             if (ns != p.s or nv != p.v) {
                 p.setHsv(p.h, ns, nv);
                 p.preview(engine);
             }
         }
-        const mark = w.v2(sq_pos.x + p.s * sq, sq_pos.y + (1 - p.v) * 150 * s);
+        const mark = w.v2(sq_pos.x + p.s * sq, sq_pos.y + (1 - p.v) * sq_h);
         c.ImDrawList_AddCircle(dl, mark, 6 * s, white, 0, 2 * s, 0);
         c.ImDrawList_AddCircle(dl, mark, 7 * s, black, 0, 1, 0);
 
         // hue bar
-        c.igDummy(w.v2(0, 4 * s));
+        c.igDummy(w.v2(0, 6 * s));
         const bar_pos = c.igGetCursorScreenPos();
-        const bar_h = 12 * s;
+        const bar_h = 10 * s;
         const seg = sq / 6;
         const stops = [_]theme.Rgb{ .{ .r = 255, .g = 0, .b = 0 }, .{ .r = 255, .g = 255, .b = 0 }, .{ .r = 0, .g = 255, .b = 0 }, .{ .r = 0, .g = 255, .b = 255 }, .{ .r = 0, .g = 0, .b = 255 }, .{ .r = 255, .g = 0, .b = 255 }, .{ .r = 255, .g = 0, .b = 0 } };
         for (0..6) |i| {
@@ -193,15 +194,20 @@ pub const Picker = struct {
             }
         }
         const hx = bar_pos.x + p.h * sq;
-        c.ImDrawList_AddRectFilled(dl, w.v2(hx - 2 * s, bar_pos.y - 2 * s), w.v2(hx + 2 * s, bar_pos.y + bar_h + 2 * s), white, 1, 0);
+        c.ImDrawList_AddRectFilled(dl, w.v2(hx - 5 * s, bar_pos.y - 3 * s), w.v2(hx + 5 * s, bar_pos.y + bar_h + 3 * s), white, 0, 0);
+        c.ImDrawList_AddRect(dl, w.v2(hx - 5 * s, bar_pos.y - 3 * s), w.v2(hx + 5 * s, bar_pos.y + bar_h + 3 * s), theme.col32(theme.field_bg, 255), 0, 1, 0);
 
         // hex field
-        c.igDummy(w.v2(0, 6 * s));
+        c.igDummy(w.v2(0, 8 * s));
         const sw_pos = c.igGetCursorScreenPos();
-        c.ImDrawList_AddRectFilled(dl, sw_pos, w.v2(sw_pos.x + 24 * s, sw_pos.y + 24 * s), theme.col32(.{ .r = p.current[0], .g = p.current[1], .b = p.current[2] }, 255), 4 * s, 0);
-        c.ImDrawList_AddRect(dl, sw_pos, w.v2(sw_pos.x + 24 * s, sw_pos.y + 24 * s), theme.col32(theme.swatch_border, 255), 4 * s, 1, 0);
-        c.igSetCursorScreenPos(w.v2(sw_pos.x + 32 * s, sw_pos.y));
-        c.igSetNextItemWidth(sq - 32 * s);
+        c.ImDrawList_AddRectFilled(dl, sw_pos, w.v2(sw_pos.x + 22 * s, sw_pos.y + 22 * s), theme.col32(.{ .r = p.current[0], .g = p.current[1], .b = p.current[2] }, 255), 0, 0);
+        c.ImDrawList_AddRect(dl, sw_pos, w.v2(sw_pos.x + 22 * s, sw_pos.y + 22 * s), theme.col32(theme.swatch_border, 255), 0, 1, 0);
+        c.igSetCursorScreenPos(w.v2(sw_pos.x + 30 * s, sw_pos.y));
+        c.igSetNextItemWidth(sq - 30 * s);
+        c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.field_border, 1));
+        c.igPushStyleVar_Float(c.ImGuiStyleVar_FrameBorderSize, 1);
+        defer c.igPopStyleVar(1);
+        defer c.igPopStyleColor(1);
         w.pushFont(font_mono, theme.font_mono);
         if (c.igInputText("##hex", &p.hex_buf, p.hex_buf.len, c.ImGuiInputTextFlags_CharsNoBlank, null, null)) {
             if (color.parse(std.mem.sliceTo(&p.hex_buf, 0))) |rgb| {
@@ -215,11 +221,12 @@ pub const Picker = struct {
         }
         w.popFont();
 
-        // palette + recent
-        c.igDummy(w.v2(0, 6 * s));
+        // palette + recent (8 columns across the width)
+        c.igDummy(w.v2(0, 8 * s));
         var id_buf: [24]u8 = undefined;
+        const sw_gap = (sq - 8 * 18 * s) / 7;
         for (palette, 0..) |rgb, i| {
-            if (i > 0) c.igSameLine(0, 6 * s);
+            if (i > 0) c.igSameLine(0, sw_gap);
             if (w.swatch(w.fmtZ(&id_buf, "##pal-{d}", .{i}), .{ .r = rgb[0], .g = rgb[1], .b = rgb[2] }, 18, s)) {
                 p.setRgb(rgb);
                 p.preview(engine);
@@ -237,7 +244,7 @@ pub const Picker = struct {
             var shown: usize = 0;
             for (p.recent, 0..) |maybe, i| {
                 const rgb = maybe orelse continue;
-                if (shown > 0) c.igSameLine(0, 6 * s);
+                if (shown > 0) c.igSameLine(0, sw_gap);
                 shown += 1;
                 if (w.swatch(w.fmtZ(&id_buf, "##rec-{d}", .{i}), .{ .r = rgb[0], .g = rgb[1], .b = rgb[2] }, 18, s)) {
                     p.setRgb(rgb);
