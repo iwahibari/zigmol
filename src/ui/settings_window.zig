@@ -65,7 +65,7 @@ pub const SettingsWindow = struct {
         c.igSetCursorScreenPos(w.v2(win_pos.x, body_y));
         c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(12 * s, 8 * s));
         if (c.igBeginChild_Str("##setting-left", w.v2(left_w, body_h), c.ImGuiChildFlags_AlwaysUseWindowPadding, c.ImGuiWindowFlags_NoSavedSettings | c.ImGuiWindowFlags_NoBackground)) {
-            drawRows(engine, settings, picker, font_mono, s);
+            drawRows(engine, settings, picker, font_ui, font_mono, s);
         }
         c.igEndChild();
         c.igPopStyleVar(1);
@@ -97,7 +97,7 @@ pub const SettingsWindow = struct {
         w.popFont();
     }
 
-    fn drawRows(engine: *Engine, settings: *Settings, picker: *Picker, font_mono: [*c]c.ImFont, s: f32) void {
+    fn drawRows(engine: *Engine, settings: *Settings, picker: *Picker, font_ui: [*c]c.ImFont, font_mono: [*c]c.ImFont, s: f32) void {
         const x0 = c.igGetCursorScreenPos().x;
         const x1 = x0 + c.igGetContentRegionAvail().x;
         var y = c.igGetCursorScreenPos().y;
@@ -116,7 +116,7 @@ pub const SettingsWindow = struct {
                 w.textColored(theme.text_dim, e.since);
                 w.popFont();
             }
-            if (c.igIsItemHovered(0)) c.igSetTooltip("%s", e.desc.ptr);
+            if (c.igIsItemHovered(0)) w.tooltip(font_ui, e.desc);
             // control, right-aligned
             switch (e.kind) {
                 .boolean => {

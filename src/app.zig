@@ -136,6 +136,8 @@ pub const App = struct {
     labels: Labels,
     /// Tabs; `scene` and the engine point at `sessions[active]`.
     sessions: std.ArrayList(*Session) = .empty,
+    /// Closed tabs, destroyed after the frame (the layout of the closing frame still reads them).
+    closed_sessions: std.ArrayList(*Session) = .empty,
     active: usize = 0,
     scene: *Scene,
     /// Per-frame tab strip data for the layout (names borrowed from the structures).
@@ -321,6 +323,8 @@ pub const App = struct {
         self.empty_env.deinit();
         if (!self.headless) self.ui.deinit();
         self.storeActive();
+        self.reapSessions();
+        self.closed_sessions.deinit(self.gpa);
         for (self.sessions.items) |s| self.destroySession(s);
         self.sessions.deinit(self.gpa);
         self.surface_state.deinit(self.gpa);
@@ -458,18 +462,24 @@ pub const App = struct {
             if (idx == self.active) {
                 self.storeActive();
                 const s = self.sessions.orderedRemove(idx);
-                self.destroySession(s);
+                try self.closed_sessions.append(self.gpa, s);
                 if (self.sessions.items.len == 0) try self.sessions.append(self.gpa, try self.createSession());
                 self.loadSession(@min(idx, self.sessions.items.len - 1));
             } else {
                 const s = self.sessions.orderedRemove(idx);
-                self.destroySession(s);
+                try self.closed_sessions.append(self.gpa, s);
                 if (idx < self.active) self.active -= 1;
             }
             self.pending_frames = @max(self.pending_frames, 2);
             return std.fmt.allocPrint(arena, "tab {d}: closed", .{idx + 1});
         }
         return error.UnknownSubcommand;
+    }
+
+    /// Free the tabs closed during this frame (called once the frame no longer touches them).
+    fn reapSessions(self: *App) void {
+        for (self.closed_sessions.items) |s| self.destroySession(s);
+        self.closed_sessions.clearRetainingCapacity();
     }
 
     /// Session owning the structure at `key` (pointer), with its model index.
@@ -1035,12 +1045,12 @@ pub const App = struct {
     fn injectDrag(self: *App, d: [4]f32) void {
         const s = self.ui.scale;
         const f = self.frame_count;
-        if (f < 3 or f > 24) return;
-        const step = f - 3; // 0: move there, 1: press, 2..19: move, 20: release, 21: report
+        if (f < 3) return;
+        const step = f - 3; // 0: move there, 1: press, 2..19: move, 20: release, 21: report; the pointer then stays
         const k: f32 = @min(1, @as(f32, @floatFromInt(step -| 2)) / 17.0);
         const x = (d[0] + (d[2] - d[0]) * k) * s;
         const y = (d[1] + (d[3] - d[1]) * k) * s;
-        if (step <= 20) io_shim.zm_io_add_mouse_pos(x, y);
+        io_shim.zm_io_add_mouse_pos(x, y); // every frame: the real pointer must not take over
         if (step == 1) io_shim.zm_io_add_mouse_button(0, true);
         if (step == 20) io_shim.zm_io_add_mouse_button(0, false);
         if (step == 21) log.info("drag test: left dock {d:.0} px, right dock {d:.0} px", .{ self.state.left_w, self.state.right_w });
@@ -1182,6 +1192,7 @@ pub const App = struct {
         const ui_pass = self.gpu.beginUiPass(fr);
         self.ui.render(ui_pass);
         self.gpu.endPass(ui_pass);
+        self.reapSessions();
         self.gpu.endFrame(fr);
         if (fr.capture != null) self.saveScreenshot(fr) catch |e| log.err("screenshot failed: {s}", .{@errorName(e)});
 

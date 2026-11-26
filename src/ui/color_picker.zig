@@ -117,6 +117,7 @@ pub const Picker = struct {
         c.igSetNextWindowPos(pos, c.ImGuiCond_Always, w.v2(0, 0));
         c.igSetNextWindowSize(w.v2(width, 0), c.ImGuiCond_Always);
         c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(8 * s, 8 * s));
+        c.igPushStyleVar_Float(c.ImGuiStyleVar_WindowRounding, 0);
         c.igPushStyleColor_Vec4(c.ImGuiCol_WindowBg, theme.vec4(theme.app_bg, 1));
         c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.border, 1));
         const flags: c.ImGuiWindowFlags = c.ImGuiWindowFlags_NoTitleBar | c.ImGuiWindowFlags_NoResize | c.ImGuiWindowFlags_AlwaysAutoResize |
@@ -126,7 +127,7 @@ pub const Picker = struct {
         defer {
             c.igEnd();
             c.igPopStyleColor(2);
-            c.igPopStyleVar(1);
+            c.igPopStyleVar(2);
         }
         p.frames_open += 1;
         const dl = c.igGetWindowDrawList();

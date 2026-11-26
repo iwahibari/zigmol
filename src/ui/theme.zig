@@ -124,6 +124,8 @@ pub const radius: f32 = 2;
 pub const font_ui: f32 = 12;
 pub const font_mono: f32 = 11.5;
 pub const font_small: f32 = 11;
+pub const font_tooltip: f32 = 13;
+pub const tooltip_rounding: f32 = 6;
 pub const font_tiny: f32 = 10;
 
 /// Apply global ImGui style values. Colors for custom widgets are pushed per widget.

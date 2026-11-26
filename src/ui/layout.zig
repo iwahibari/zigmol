@@ -192,8 +192,9 @@ pub fn draw(ctx: *Context) void {
     c.igSetNextWindowPos(vp.*.Pos, c.ImGuiCond_Always, w.v2(0, 0));
     c.igSetNextWindowSize(vp.*.Size, c.ImGuiCond_Always);
     c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(0, 0));
+    c.igPushStyleVar_Float(c.ImGuiStyleVar_WindowRounding, 0);
     _ = c.igBegin("##root", null, root_flags);
-    c.igPopStyleVar(1);
+    c.igPopStyleVar(2);
 
     const menubar_h = theme.menubar_h * s;
     const footer_h = theme.footer_h * s;
@@ -514,7 +515,7 @@ fn dockHeader(p0: w.Vec2, x1: f32, s: f32) f32 {
 }
 
 /// The 26 px cell with the dock open/close toggle. `left_side` puts its border on the right.
-fn dockToggle(id: [:0]const u8, x: f32, y: f32, open: bool, icon: w.Icon, left_side: bool, s: f32) bool {
+fn dockToggle(id: [:0]const u8, x: f32, y: f32, open: bool, icon: w.Icon, left_side: bool, font: [*c]c.ImFont, s: f32) bool {
     const cell_w = theme.dock_toggle_w * s;
     const h = theme.bar_h * s;
     if (open) {
@@ -522,7 +523,7 @@ fn dockToggle(id: [:0]const u8, x: f32, y: f32, open: bool, icon: w.Icon, left_s
     }
     c.igSetCursorScreenPos(w.v2(x + (cell_w - 22 * s) / 2, y + (h - 1 - 20 * s) / 2));
     const clicked = w.iconButton(id, icon, false, .{ .w = 22, .h = 20, .icon_size = 15 }, s);
-    if (c.igIsItemHovered(0)) c.igSetTooltip("%s", if (open) "Hide panel".ptr else "Show panel".ptr);
+    if (c.igIsItemHovered(0)) w.tooltip(font, if (open) "Hide panel" else "Show panel");
     return clicked;
 }
 
@@ -546,14 +547,11 @@ fn drawLeftDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
                 st.panel = pnl;
                 if (pnl == .terminal and st.term_tab == .command) st.focus_input = true;
             }
-            if (c.igIsItemHovered(0)) {
-                var tb: [48]u8 = undefined;
-                c.igSetTooltip("%s", w.fmtZ(&tb, "{s}", .{label}).ptr);
-            }
+            if (c.igIsItemHovered(0)) w.tooltip(ctx.font_ui, label);
             x = c.igGetItemRectMax().x + 3 * s;
         }
     }
-    if (dockToggle("##left-toggle", toggle_x, p0.y, st.left_open, .sidebar_left, true, s)) st.left_open = !st.left_open;
+    if (dockToggle("##left-toggle", toggle_x, p0.y, st.left_open, .sidebar_left, true, ctx.font_ui, s)) st.left_open = !st.left_open;
     if (!st.left_open) return;
 
     // body (stops short of the splitter band so the splitter keeps the hover)
@@ -1466,7 +1464,7 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     if (w.iconButton("##open-tab", .plus, false, .{ .w = 22, .h = 18, .icon_size = 12 }, s)) {
         if (ctx.engine.run(.gui, "tab new").ok) menuAction(ctx, "@open");
     }
-    if (c.igIsItemHovered(0)) c.igSetTooltip("%s", "New tab".ptr);
+    if (c.igIsItemHovered(0)) w.tooltip(ctx.font_ui, "New tab");
 
     drawView(ctx, w.v2(p0.x, strip_y1), p1);
 }
@@ -1540,7 +1538,7 @@ fn drawRightDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const chat = ctx.chat;
     w.rect(p0, p1, theme.app_bg, 255, 0);
     const body_y = dockHeader(p0, p1.x, s);
-    if (dockToggle("##right-toggle", p0.x, p0.y, st.right_open, .sidebar_right, false, s)) st.right_open = !st.right_open;
+    if (dockToggle("##right-toggle", p0.x, p0.y, st.right_open, .sidebar_right, false, ctx.font_ui, s)) st.right_open = !st.right_open;
     if (!st.right_open) return;
 
     // header actions, right-aligned: new thread, more
@@ -1548,7 +1546,7 @@ fn drawRightDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     var bx = p1.x - 6 * s - theme.icon_btn_w * s;
     c.igSetCursorScreenPos(w.v2(bx, by));
     if (w.iconButton("##chat-more", .dots, false, .{}, s)) _ = c.igOpenPopup_Str("##chat-more-menu", 0);
-    if (c.igIsItemHovered(0)) c.igSetTooltip("%s", "More".ptr);
+    if (c.igIsItemHovered(0)) w.tooltip(ctx.font_ui, "More");
     c.igSetNextWindowPos(w.v2(p1.x - 6 * s, body_y), c.ImGuiCond_Always, w.v2(1, 0));
     c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(0, 2 * s));
     c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.border, 1));
@@ -1582,7 +1580,7 @@ fn drawRightDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     bx -= 4 * s + theme.icon_btn_w * s;
     c.igSetCursorScreenPos(w.v2(bx, by));
     if (w.iconButton("##chat-new", .plus, false, .{ .icon_size = 13 }, s)) chat.clear();
-    if (c.igIsItemHovered(0)) c.igSetTooltip("%s", "New thread".ptr);
+    if (c.igIsItemHovered(0)) w.tooltip(ctx.font_ui, "New thread");
 
     // body (transcript) above the composer
     const composer_h = theme.composer_h * s;
@@ -1921,7 +1919,7 @@ fn drawComposer(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     c.igPopClipRect();
     w.icon(dl, .chevron_down, w.v2(c.igGetItemRectMax().x - 14 * s, chip_pos.y + (theme.chip_h * s - 10 * s) / 2), 10 * s, theme.col32(if (chip_hover) theme.white else theme.text_soft, 255), s);
     if (chip_clicked) st.chat_show_login = !st.chat_show_login;
-    if (chip_hover) c.igSetTooltip("%s", "Provider and login".ptr);
+    if (chip_hover) w.tooltip(ctx.font_ui, "Provider and login");
 
     // send / stop
     c.igSetCursorScreenPos(w.v2(p1.x - pad_x - 24 * s, row_y + (row_h - 22 * s) / 2));

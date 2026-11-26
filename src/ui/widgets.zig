@@ -221,6 +221,15 @@ pub fn splitterLine(axis: Axis, pos: Vec2, length: f32, st: SplitterState, scale
     }
 }
 
+/// Tooltip in the UI font one step larger than the panels (theme.font_tooltip).
+pub fn tooltip(font: [*c]c.ImFont, text: []const u8) void {
+    if (!c.igBeginTooltip()) return;
+    pushFont(font, theme.font_tooltip);
+    textSlice(text);
+    popFont();
+    c.igEndTooltip();
+}
+
 /// Filled rectangle on the current window's draw list.
 pub fn rect(p_min: Vec2, p_max: Vec2, rgb: theme.Rgb, alpha: u8, rounding: f32) void {
     c.ImDrawList_AddRectFilled(c.igGetWindowDrawList(), p_min, p_max, theme.col32(rgb, alpha), rounding, 0);

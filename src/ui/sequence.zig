@@ -230,7 +230,7 @@ pub fn draw(ctx: *Context) void {
                     if (hover_idx != null and hover_idx.? == idx) {
                         c.ImDrawList_AddRect(dl, w.v2(cx + 0.5, cy + 0.5), w.v2(cx + cell_w - 0.5, cy + cell_h - 0.5), theme.col32(theme.text, 255), 0, 1, 0);
                         var tip: [64]u8 = undefined;
-                        c.igSetTooltip("%s", w.fmtZ(&tip, "{s} {d}{s} /{s}", .{ r.compId(), r.seq, if (r.ins_code != 0) &[_]u8{r.ins_code} else "", ch.name() }).ptr);
+                        w.tooltip(ctx.font_ui, w.fmtZ(&tip, "{s} {d}{s} /{s}", .{ r.compId(), r.seq, if (r.ins_code != 0) &[_]u8{r.ins_code} else "", ch.name() }));
                     }
                 }
             }

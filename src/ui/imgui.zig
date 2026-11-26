@@ -154,6 +154,7 @@ pub const Ui = struct {
         const style = c.igGetStyle();
         style.*.FontScaleDpi = scale;
         style.*.WindowPadding = .{ .x = 10 * scale, .y = 7 * scale };
+        style.*.WindowRounding = theme.tooltip_rounding * scale; // tooltips; other windows push 0
     }
 
     /// Backend part of the frame start (reads the real mouse / keyboard into ImGui's queue).
