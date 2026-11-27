@@ -67,6 +67,11 @@ pub const Model = struct {
     surf_vb: c.WGPUBuffer = null,
     surf_ib: c.WGPUBuffer = null,
     bind_group: c.WGPUBindGroup = null,
+    /// Selected atoms that have no atom geometry are drawn as lines (same pipeline, a bind
+    /// group whose line list is the selection's bonds); rebuilt whenever the selection changes.
+    sel_line_atoms: c.WGPUBuffer = null,
+    sel_bind_group: c.WGPUBindGroup = null,
+    sel_line_count: u32 = 0,
     sphere_count: u32 = 0,
     bond_count: u32 = 0,
     line_count: u32 = 0,
@@ -76,10 +81,11 @@ pub const Model = struct {
     surf_key: usize = 0,
 
     pub fn release(m: *Model) void {
-        inline for (.{ "positions", "colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms", "info", "mesh_vb", "mesh_ib" }) |f| {
+        inline for (.{ "positions", "colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms", "sel_line_atoms", "info", "mesh_vb", "mesh_ib" }) |f| {
             if (@field(m, f) != null) c.wgpuBufferRelease(@field(m, f));
         }
         if (m.bind_group != null) c.wgpuBindGroupRelease(m.bind_group);
+        if (m.sel_bind_group != null) c.wgpuBindGroupRelease(m.sel_bind_group);
         const keep_vb = m.surf_vb;
         const keep_ib = m.surf_ib;
         const keep_n = m.surf_index_count;
@@ -291,6 +297,9 @@ pub const MolRenderer = struct {
         const bonded = try self.gpa.alloc(bool, n);
         defer self.gpa.free(bonded);
         @memset(bonded, false);
+        const line_bonded = try self.gpa.alloc(bool, n);
+        defer self.gpa.free(line_bonded);
+        @memset(line_bonded, false);
 
         for (s.bonds) |b| {
             const ra = s.atom_repr[b.a];
@@ -300,7 +309,11 @@ pub const MolRenderer = struct {
                 bonded[b.a] = true;
                 bonded[b.b] = true;
             }
-            if (ra.lines and rb.lines) try line_atoms.appendSlice(self.gpa, &.{ b.a, b.b });
+            if (ra.lines and rb.lines) {
+                try line_atoms.appendSlice(self.gpa, &.{ b.a, b.b });
+                line_bonded[b.a] = true;
+                line_bonded[b.b] = true;
+            }
         }
         for (0..n) |i| {
             const r = s.atom_repr[i];
@@ -312,8 +325,9 @@ pub const MolRenderer = struct {
                 radius = vdw * self.style.ball_scale;
             } else if (r.sticks) {
                 radius = if (bonded[i]) self.style.stick_radius else self.style.stick_radius * 1.5;
-            } else if (r.lines and !bonded[i] and s.atom_element[i] != 1) {
-                // isolated atoms in line mode: tiny ball so ions/water are visible
+            } else if (r.lines and !bonded[i] and !line_bonded[i] and s.atom_element[i] != 1) {
+                // lines draw no atom balls; only an atom with no bond at all (ion, water oxygen)
+                // gets a tiny one so it stays visible
                 radius = 0.15;
             }
             radii[i] = radius;
@@ -369,6 +383,43 @@ pub const MolRenderer = struct {
             .{ .binding = 6, .buffer = m.info, .offset = 0, .size = 16 },
         };
         m.bind_group = c.wgpuDeviceCreateBindGroup(self.gpu.device, &.{ .label = gpu_mod.str("model"), .layout = self.model_layout, .entryCount = bind_count, .entries = &entries }) orelse return error.Layout;
+        try self.updateSelectionLines(index, s);
+    }
+
+    /// Lines for the selected atoms that are not drawn as atoms (hidden or cartoon-only): the
+    /// bonds touching a selected atom that no stick or line already shows.
+    pub fn updateSelectionLines(self: *MolRenderer, index: usize, s: *const Structure) !void {
+        if (index >= self.models.items.len) return;
+        const m = &self.models.items[index];
+        if (m.bind_group == null) return;
+        var list: std.ArrayList(u32) = .empty;
+        defer list.deinit(self.gpa);
+        if (s.selected.count() > 0) {
+            for (s.bonds) |b| {
+                if (!s.selected.isSet(b.a) and !s.selected.isSet(b.b)) continue;
+                const ra = s.atom_repr[b.a];
+                const rb = s.atom_repr[b.b];
+                const drawn = ((ra.sticks or ra.ballstick) and (rb.sticks or rb.ballstick)) or (ra.lines and rb.lines) or (ra.spheres and rb.spheres);
+                if (!drawn) try list.appendSlice(self.gpa, &.{ b.a, b.b });
+            }
+        }
+        if (m.sel_line_atoms != null) c.wgpuBufferRelease(m.sel_line_atoms);
+        if (m.sel_bind_group != null) c.wgpuBindGroupRelease(m.sel_bind_group);
+        m.sel_line_atoms = null;
+        m.sel_bind_group = null;
+        m.sel_line_count = @intCast(list.items.len / 2);
+        if (m.sel_line_count == 0) return;
+        m.sel_line_atoms = try self.makeStorage("sel_line_atoms", std.mem.sliceAsBytes(list.items));
+        const entries = [bind_count]c.WGPUBindGroupEntry{
+            .{ .binding = 0, .buffer = m.positions, .offset = 0, .size = c.wgpuBufferGetSize(m.positions) },
+            .{ .binding = 1, .buffer = m.colors, .offset = 0, .size = c.wgpuBufferGetSize(m.colors) },
+            .{ .binding = 2, .buffer = m.radii, .offset = 0, .size = c.wgpuBufferGetSize(m.radii) },
+            .{ .binding = 3, .buffer = m.sphere_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.sphere_atoms) },
+            .{ .binding = 4, .buffer = m.bond_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.bond_atoms) },
+            .{ .binding = 5, .buffer = m.sel_line_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.sel_line_atoms) },
+            .{ .binding = 6, .buffer = m.info, .offset = 0, .size = 16 },
+        };
+        m.sel_bind_group = c.wgpuDeviceCreateBindGroup(self.gpu.device, &.{ .label = gpu_mod.str("model selection"), .layout = self.model_layout, .entryCount = bind_count, .entries = &entries }) orelse return error.Layout;
     }
 
     /// Replace the surface mesh of model `index` (empty = none). Same vertex layout as the cartoon.
@@ -447,6 +498,12 @@ pub const MolRenderer = struct {
             if (m.line_count > 0) {
                 c.wgpuRenderPassEncoderSetPipeline(pass, if (for_pick) self.pick_line else self.pipe_line);
                 c.wgpuRenderPassEncoderDraw(pass, 6, m.line_count * 2, 0, 0);
+            }
+            if (m.sel_line_count > 0 and m.sel_bind_group != null) {
+                c.wgpuRenderPassEncoderSetBindGroup(pass, 1, m.sel_bind_group, 0, null);
+                c.wgpuRenderPassEncoderSetPipeline(pass, if (for_pick) self.pick_line else self.pipe_line);
+                c.wgpuRenderPassEncoderDraw(pass, 6, m.sel_line_count * 2, 0, 0);
+                c.wgpuRenderPassEncoderSetBindGroup(pass, 1, m.bind_group, 0, null);
             }
             if (m.mesh_index_count > 0) {
                 c.wgpuRenderPassEncoderSetPipeline(pass, if (for_pick) self.pick_mesh else self.pipe_mesh);

@@ -711,10 +711,11 @@ pub const App = struct {
         }
         self.collectSurfaces();
         if (d.colors) {
-            for (self.scene.models.items, 0..) |_, i| {
+            for (self.scene.models.items, 0..) |m, i| {
                 const cols = try self.scene.displayColors(self.gpa, i);
                 defer self.gpa.free(cols);
                 self.renderer.updateColors(i, cols);
+                try self.renderer.updateSelectionLines(i, m); // selection changes arrive as color changes
             }
             d.colors = false;
         }

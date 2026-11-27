@@ -2,6 +2,7 @@
 crn_cartoon   | tests/fixtures/1crn.pdb | color rainbow; set bg white
 crn_effects   | tests/fixtures/1crn.pdb | set ao on; set outline on; set depthcue on; color rainbow
 crn_gap       | tests/fixtures/1crn_gap.pdb | color rainbow; set bg white
+crn_sel_lines | tests/fixtures/1crn.pdb | select :5-9; set bg white; zoom 1.4
 crn_sticks    | tests/fixtures/1crn.pdb | hide; show sticks; color byelement
 crn_spheres   | tests/fixtures/1crn.pdb | hide; show spheres; set lighting flat; set outline off
 f2b_preset2   | tests/fixtures/5f2b.cif | preset 2
