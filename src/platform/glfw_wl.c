@@ -53,7 +53,18 @@ int zm_glfw_wl_resize(GLFWwindow* handle, int edges) {
  * GLFW 3.4 has no IME support on Wayland, so Japanese (ibus / fcitx) cannot be typed at all.
  * The protocol is small; its interface tables are written here by hand (no wayland-scanner
  * at build time) in the same layout wayland-scanner generates. Committed text is fed to
- * GLFW's char callback (and so to ImGui); the preedit text is kept for the UI to draw. */
+ * GLFW's char callback (and so to ImGui); the preedit text is kept for the UI to draw.
+ *
+ * The tables follow text-input-unstable-v3.xml from wayland-protocols (MIT license):
+ *   Copyright © 2012, 2013 Intel Corporation
+ *   Copyright © 2015, 2016 Jan Arne Petersen
+ *   Copyright © 2017, 2018 Red Hat, Inc.
+ *   Copyright © 2018       Purism SPC
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this
+ * software and associated documentation files (the "Software"), to deal in the Software
+ * without restriction, subject to the condition that the above copyright notice and this
+ * permission notice (including the next paragraph) appear in all copies or substantial
+ * portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. */
 #include <string.h>
 
 extern const struct wl_interface zm_text_input_v3_interface;
