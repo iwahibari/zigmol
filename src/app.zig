@@ -311,7 +311,6 @@ pub const App = struct {
         }
         if (opts.ui) |ui| {
             _ = self.state.selectUi(ui);
-            if (std.mem.eql(u8, ui, "settings")) self.state.settings_win.open = true;
             if (std.mem.eql(u8, ui, "open")) self.state.file_dialog.showBuiltin(.open, self.engine.last_opened_dir); // screenshots use the in-app browser
             if (std.mem.eql(u8, ui, "open-native")) self.state.file_dialog.show(gpa, io, .open, self.engine.last_opened_dir); // tests: the OS dialog (or the fallback)
             if (std.mem.eql(u8, ui, "picker")) self.state.picker.show("Background", "set bg ", self.scene.view.bg, .{ .x = 820, .y = 110 });
@@ -377,6 +376,11 @@ pub const App = struct {
     fn applySettings(self: *App, startup: bool) void {
         const st = &self.settings;
         if (startup or st.generation != self.settings_generation) {
+            const light = std.mem.eql(u8, st.getKey("appearance.theme").?.choice, "light");
+            if (light != theme.is_light) {
+                theme.setTheme(light);
+                if (!self.headless) self.ui.applyTheme();
+            }
             // render.background seeds the session background; `set bg` can still override it
             for (self.sessions.items) |s| self.applyViewSettings(&s.scene, startup);
             self.state.file_dialog.prefer_native = std.mem.eql(u8, st.getKey("files.dialog").?.choice, "native");

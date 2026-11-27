@@ -53,6 +53,9 @@ pub const State = struct {
     show_demo: bool = false,
     picker: Picker = .{},
     settings_win: SettingsWindow = .{},
+    /// The setting page as a center tab (exists / is the active tab).
+    settings_tab: bool = false,
+    settings_active: bool = false,
     file_dialog: FileDialog = .{},
     /// Chat login box: typed key / code and the "remember" choice.
     chat_key_buf: [256]u8 = @splat(0),
@@ -88,6 +91,11 @@ pub const State = struct {
         }
         if (std.mem.eql(u8, name, "chat")) {
             st.right_open = true;
+            return true;
+        }
+        if (std.mem.eql(u8, name, "settings")) {
+            st.settings_tab = true;
+            st.settings_active = true;
             return true;
         }
         if (std.mem.eql(u8, name, "command")) {
@@ -255,18 +263,11 @@ pub fn draw(ctx: *Context) void {
     if (!sl.active and !sr.active) st.split_drag = null;
 
     drawFooter(ctx, w.v2(0, main_y1), w.v2(W, H));
-    if (st.settings_win.open) {
-        // modal dim behind the setting screen; swallows clicks on the docks
-        c.igSetCursorScreenPos(w.v2(0, 0));
-        _ = c.igInvisibleButton("##modal-dim", w.v2(W, H), 0);
-        w.rect(w.v2(0, 0), w.v2(W, H), theme.black, 140, 0);
-    }
     handleEdgeResize(ctx, W, H); // inside the root window (items after igEnd would open ImGui's "Debug" window)
     c.igEnd();
     drawPreedit(ctx);
 
     // floating windows on top of the root
-    st.settings_win.draw(ctx.engine, ctx.settings, &st.picker, ctx.font_ui, ctx.font_mono, s);
     st.picker.draw(ctx.engine, ctx.font_mono, s);
     st.file_dialog.draw(ctx.gpa, ctx.engine, ctx.font_ui, ctx.font_mono, s);
     if (build_options.imgui_demo and st.show_demo) c.igShowDemoWindow(&st.show_demo);
@@ -344,7 +345,6 @@ const menus = [_]struct { label: []const u8, items: []const MenuEntry }{
 
 fn drawMenuBar(ctx: *Context, W: f32, h: f32) void {
     const s = ctx.scale;
-    const st = ctx.state;
     w.rect(w.v2(0, 0), w.v2(W, h), theme.panel_bg, 255, 0);
     w.hline(0, W, h - 1, theme.border);
 
@@ -358,15 +358,14 @@ fn drawMenuBar(ctx: *Context, W: f32, h: f32) void {
         const item_pos = c.igGetCursorScreenPos();
         var ib: [32]u8 = undefined;
         if (w.menuItem(w.fmtZ(&ib, "##menu-btn-{d}", .{i}), menu.label, s)) {
-            if (std.mem.eql(u8, menu.label, "setting")) {
-                st.settings_win.open = !st.settings_win.open;
-                log.command(.gui, if (st.settings_win.open) "setting (open screen)" else "setting (close screen)");
-            } else {
-                _ = c.igOpenPopup_Str(popup_id.ptr, 0);
-            }
+            _ = c.igOpenPopup_Str(popup_id.ptr, 0);
         }
         x = c.igGetItemRectMax().x;
         if (i + 1 == menus.len) drawWindowControls(ctx, x, W, h);
+        if (std.mem.eql(u8, menu.label, "setting")) {
+            drawSettingMenu(ctx, popup_id, item_pos.x, h);
+            continue;
+        }
         if (menu.items.len == 0) continue;
         c.igSetNextWindowPos(w.v2(item_pos.x, h - 1), c.ImGuiCond_Always, w.v2(0, 0));
         c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(0, 2 * s));
@@ -389,6 +388,43 @@ fn drawMenuBar(ctx: *Context, W: f32, h: f32) void {
         }
         c.igPopStyleColor(2);
         c.igPopStyleVar(1);
+    }
+}
+
+/// The Setting menu: theme switch, the setting.json path, and the setting page as a tab.
+fn drawSettingMenu(ctx: *Context, popup_id: [:0]const u8, x: f32, h: f32) void {
+    const s = ctx.scale;
+    const st = ctx.state;
+    c.igSetNextWindowPos(w.v2(x, h - 1), c.ImGuiCond_Always, w.v2(0, 0));
+    c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(0, 2 * s));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_PopupBg, theme.vec4(theme.panel_bg, 1));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.border, 1));
+    defer {
+        c.igPopStyleColor(2);
+        c.igPopStyleVar(1);
+    }
+    if (!c.igBeginPopup(popup_id.ptr, c.ImGuiWindowFlags_NoMove)) return;
+    defer c.igEndPopup();
+    const item: w.ButtonStyle = .{ .pad_x = 10, .min_width = 200, .height = theme.bar_h, .rounding = 0, .align_x = 0, .bg_hover = theme.btn_hover_bg };
+    // theme row: label + switch (the whole row toggles)
+    const row_y = c.igGetCursorScreenPos().y;
+    const row_x = c.igGetCursorScreenPos().x;
+    const light = std.mem.eql(u8, ctx.settings.getKey("appearance.theme").?.choice, "light");
+    var flip = w.button("##sm-theme", "light theme", .{ .pad_x = 10, .min_width = 200, .height = theme.bar_h, .rounding = 0, .align_x = 0, .bg_hover = theme.btn_hover_bg }, s);
+    c.igSetCursorScreenPos(w.v2(row_x + 200 * s - 10 * s - 32 * s, row_y + (theme.bar_h * s - 18 * s) / 2));
+    flip = w.toggle("##sm-theme-switch", light, s) or flip;
+    if (flip) _ = ctx.engine.run(.gui, if (light) "setting appearance.theme dark" else "setting appearance.theme light");
+    c.igSetCursorScreenPos(w.v2(row_x, row_y + theme.bar_h * s));
+    if (w.button("##sm-copy", "copy setting.json path", item, s)) {
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        c.igSetClipboardText(w.fmtZ(&pb, "{s}", .{if (ctx.settings.path.len > 0) ctx.settings.path else "(no config directory)"}));
+        c.igCloseCurrentPopup();
+    }
+    if (w.button("##sm-open", "open settings", item, s)) {
+        st.settings_tab = true;
+        st.settings_active = true;
+        log.command(.gui, "setting (open page)");
+        c.igCloseCurrentPopup();
     }
 }
 
@@ -690,7 +726,7 @@ fn drawViewPanel(ctx: *Context) void {
         var lb: [4]u8 = undefined;
         const label = w.fmtZ(&lb, "{d}", .{i + 1});
         f.place(@max(w.buttonWidth(label, .{}, s), 26 * s));
-        if (w.button(w.fmtZ(&id_buf, "##preset-{d}", .{i}), label, .{ .min_width = 26, .border = if (ctx.engine.s.preset == i + 1) theme.chip_on_border else null, .text = if (ctx.engine.s.preset == i + 1) theme.white else theme.text_soft }, s)) {
+        if (w.button(w.fmtZ(&id_buf, "##preset-{d}", .{i}), label, .{ .min_width = 26, .border = if (ctx.engine.s.preset == i + 1) theme.chip_on_border else null, .text = if (ctx.engine.s.preset == i + 1) theme.text_strong else theme.text_soft }, s)) {
             _ = ctx.engine.run(.gui, w.fmtZ(&cb, "preset {d}", .{i + 1}));
         }
         f.next();
@@ -1192,7 +1228,7 @@ fn drawCommandReference(ctx: *Context) void {
         }
         shown += 1;
         w.pushFont(ctx.font_mono, theme.font_mono);
-        w.textColored(theme.white, cmd.name);
+        w.textColored(theme.text_strong, cmd.name);
         w.popFont();
         c.igSameLine(0, 10 * s);
         w.pushFont(ctx.font_mono, theme.font_small);
@@ -1224,7 +1260,7 @@ fn drawCommandReference(ctx: *Context) void {
         }
         shown += 1;
         w.pushFont(ctx.font_mono, theme.font_mono);
-        w.textColored(theme.white, d.name);
+        w.textColored(theme.text_strong, d.name);
         w.popFont();
         c.igSameLine(0, 10 * s);
         w.pushFont(ctx.font_ui, theme.font_small);
@@ -1376,7 +1412,7 @@ fn drawShell(ctx: *Context) void {
                 bg = tmp;
             }
             if (cell.attrs.dim) fg = dimColor(fg);
-            if (cell.attrs.bold and cell.fg.set == 0) fg = theme.col32(theme.white, 255);
+            if (cell.attrs.bold and cell.fg.set == 0) fg = theme.col32(theme.text_strong, 255);
             if (bg) |b| c.ImDrawList_AddRectFilled(dl, w.v2(px, py), w.v2(px1, py + lh), b, 0, 0);
             // text (skip pure spaces)
             var tb: [1024]u8 = undefined;
@@ -1523,16 +1559,20 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     var id_buf: [32]u8 = undefined;
     var lb: [96]u8 = undefined;
     c.igPushClipRect(p0, w.v2(p1.x - 30 * s, strip_y1), true);
+    const st = ctx.state;
     for (ctx.tabs, 0..) |tab, i| {
         if (x >= p1.x - 30 * s) break;
         c.igSetCursorScreenPos(w.v2(x, p0.y));
         const name = if (tab.name.len > 28) tab.name[0..28] else tab.name;
         const label = if (tab.models > 1) w.fmtZ(&lb, "{s} +{d}", .{ name, tab.models - 1 }) else w.fmtZ(&lb, "{s}", .{name});
-        const tr = w.tab(w.fmtZ(&id_buf, "##tab-{d}", .{i}), label, i == ctx.active_tab, s);
+        const tr = w.tab(w.fmtZ(&id_buf, "##tab-{d}", .{i}), label, i == ctx.active_tab and !st.settings_active, s);
         const tab_x1 = c.igGetItemRectMax().x;
-        if (tr.clicked and i != ctx.active_tab) {
-            var cb: [32]u8 = undefined;
-            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "tab {d}", .{i + 1}));
+        if (tr.clicked) {
+            st.settings_active = false;
+            if (i != ctx.active_tab) {
+                var cb: [32]u8 = undefined;
+                _ = ctx.engine.run(.gui, w.fmtZ(&cb, "tab {d}", .{i + 1}));
+            }
         }
         if (tr.close or (c.igIsItemHovered(0) and c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Middle, false))) {
             var cb: [32]u8 = undefined;
@@ -1540,6 +1580,16 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
             break; // the strip changed
         }
         x = tab_x1;
+    }
+    if (st.settings_tab and x < p1.x - 30 * s) {
+        c.igSetCursorScreenPos(w.v2(x, p0.y));
+        const tr = w.tab("##tab-settings", "Settings", st.settings_active, s);
+        x = c.igGetItemRectMax().x;
+        if (tr.clicked) st.settings_active = true;
+        if (tr.close or (c.igIsItemHovered(0) and c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Middle, false))) {
+            st.settings_tab = false;
+            st.settings_active = false;
+        }
     }
     c.igPopClipRect();
     // remainder of the strip: bottom border and the "+" (new tab, then open a file into it)
@@ -1550,6 +1600,11 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     }
     if (w.itemTooltip(ctx.font_ui, "New tab")) ctx.keep_awake = true;
 
+    if (st.settings_active) {
+        ctx.view_rect = .{};
+        st.settings_win.drawInline(ctx.engine, ctx.settings, &st.picker, ctx.font_ui, ctx.font_mono, s, w.v2(p0.x, strip_y1), p1);
+        return;
+    }
     drawView(ctx, w.v2(p0.x, strip_y1), p1);
 }
 
@@ -1729,7 +1784,7 @@ fn drawChatLogin(ctx: *Context) void {
             c.igSameLine(0, 8 * s);
             if (copilot and chat.deviceCode().len > 0) {
                 w.pushFont(ctx.font_mono, theme.font_ui);
-                w.textColored(theme.white, "Code:");
+                w.textColored(theme.text_strong, "Code:");
                 c.igSameLine(0, 6 * s);
                 w.textColored(theme.accent, chat.deviceCode());
                 w.popFont();
@@ -2003,9 +2058,9 @@ fn drawComposer(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     if (chip_hover) c.ImDrawList_AddRectFilled(dl, chip_pos, c.igGetItemRectMax(), theme.col32(theme.hover_bg, 255), theme.radius * s, 0);
     c.ImDrawList_AddCircleFilled(dl, w.v2(chip_pos.x + 9 * s, chip_pos.y + theme.chip_h * s / 2), 3 * s, theme.col32(dot, 255), 0);
     c.igPushClipRect(chip_pos, w.v2(c.igGetItemRectMax().x - 14 * s, c.igGetItemRectMax().y), true);
-    c.ImDrawList_AddText_Vec2(dl, w.v2(chip_pos.x + 17 * s, chip_pos.y + (theme.chip_h * s - c.igGetTextLineHeight()) / 2), theme.col32(if (chip_hover) theme.white else theme.text_soft, 255), label.ptr, label.ptr + label.len);
+    c.ImDrawList_AddText_Vec2(dl, w.v2(chip_pos.x + 17 * s, chip_pos.y + (theme.chip_h * s - c.igGetTextLineHeight()) / 2), theme.col32(if (chip_hover) theme.text_strong else theme.text_soft, 255), label.ptr, label.ptr + label.len);
     c.igPopClipRect();
-    w.icon(dl, .chevron_down, w.v2(c.igGetItemRectMax().x - 14 * s, chip_pos.y + (theme.chip_h * s - 10 * s) / 2), 10 * s, theme.col32(if (chip_hover) theme.white else theme.text_soft, 255), s);
+    w.icon(dl, .chevron_down, w.v2(c.igGetItemRectMax().x - 14 * s, chip_pos.y + (theme.chip_h * s - 10 * s) / 2), 10 * s, theme.col32(if (chip_hover) theme.text_strong else theme.text_soft, 255), s);
     if (chip_clicked) st.chat_show_login = !st.chat_show_login;
     if (w.itemTooltip(ctx.font_ui, "Provider and login")) ctx.keep_awake = true;
 

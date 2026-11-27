@@ -210,7 +210,7 @@ pub fn draw(ctx: *Context) void {
                     const selected = residueSelected(m, r);
                     const in_drag = if (ctx.state.drag) |d| d.model == mi and d.chain == ci and idx >= @min(d.start, d.current) and idx <= @max(d.start, d.current) else false;
                     var bg: ?theme.Rgb = null;
-                    var fg = theme.hex("#e0e0e0");
+                    var fg = theme.text;
                     if (selected or in_drag) {
                         bg = theme.selection;
                         fg = theme.selection_text;

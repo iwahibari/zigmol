@@ -45,56 +45,184 @@ pub fn luminance(rgb: Rgb) f32 {
     return (0.2126 * @as(f32, @floatFromInt(rgb.r)) + 0.7152 * @as(f32, @floatFromInt(rgb.g)) + 0.0722 * @as(f32, @floatFromInt(rgb.b))) / 255.0;
 }
 
-// --- palette (mock)
+// --- palette: dark follows the mock's CSS; light is the same structure on a light ground.
+// The colors are runtime variables so the theme can switch (`setting appearance.theme`).
+
+pub const Palette = struct {
+    app_bg: Rgb,
+    panel_bg: Rgb,
+    field_bg: Rgb,
+    border: Rgb,
+    border_active: Rgb,
+    border_soft: Rgb,
+    border_mid: Rgb,
+    text: Rgb,
+    text_strong: Rgb,
+    text_soft: Rgb,
+    text_muted: Rgb,
+    text_dim: Rgb,
+    hover_bg: Rgb,
+    row_hover_bg: Rgb,
+    chip_on_bg: Rgb,
+    chip_on_border: Rgb,
+    field_border: Rgb,
+    btn_hover_bg: Rgb,
+    btn_hover_border: Rgb,
+    icon_hover_bg: Rgb,
+    icon_on_bg: Rgb,
+    tab_on_bg: Rgb,
+    swatch_border: Rgb,
+    scrollbar: Rgb,
+    accent_text: Rgb,
+    ok_green: Rgb,
+    err_red: Rgb,
+    warn_yellow: Rgb,
+    cmd_green: Rgb,
+    pre_text: Rgb,
+    link_blue: Rgb,
+    logo_gray: Rgb,
+    logo_ink: Rgb,
+};
+
+pub const dark: Palette = .{
+    .app_bg = hex("#333333"),
+    .panel_bg = hex("#2b2b2b"),
+    .field_bg = hex("#1e1e1e"),
+    .border = hex("#474747"),
+    .border_active = hex("#8a8a8a"),
+    .border_soft = hex("#555555"),
+    .border_mid = hex("#777777"),
+    .text = hex("#ececec"),
+    .text_strong = hex("#ffffff"),
+    .text_soft = hex("#c4c4c4"),
+    .text_muted = hex("#b0b0b0"),
+    .text_dim = hex("#8f8f8f"),
+    .hover_bg = hex("#444444"),
+    .row_hover_bg = hex("#3d3d3d"),
+    .chip_on_bg = hex("#4a4a4a"),
+    .chip_on_border = hex("#bdbdbd"),
+    .field_border = hex("#8a8a8a"),
+    .btn_hover_bg = hex("#4a4a4a"),
+    .btn_hover_border = hex("#ffffff"),
+    .icon_hover_bg = hex("#555555"),
+    .icon_on_bg = hex("#5e5e5e"),
+    .tab_on_bg = hex("#000000"),
+    .swatch_border = hex("#bdbdbd"),
+    .scrollbar = hex("#6a6a6a"),
+    .accent_text = hex("#1e1e1e"),
+    .ok_green = hex("#9fd89f"),
+    .err_red = hex("#ff9a92"),
+    .warn_yellow = hex("#e5c07b"),
+    .cmd_green = hex("#9fd89f"),
+    .pre_text = hex("#d8d8d8"),
+    .link_blue = hex("#9cc4ff"),
+    .logo_gray = hex("#a0a0a0"),
+    .logo_ink = hex("#ffffff"),
+};
+
+pub const light: Palette = .{
+    .app_bg = hex("#f4f4f4"),
+    .panel_bg = hex("#e9e9e9"),
+    .field_bg = hex("#ffffff"),
+    .border = hex("#cfcfcf"),
+    .border_active = hex("#8a8a8a"),
+    .border_soft = hex("#dcdcdc"),
+    .border_mid = hex("#bdbdbd"),
+    .text = hex("#1f1f1f"),
+    .text_strong = hex("#000000"),
+    .text_soft = hex("#3a3a3a"),
+    .text_muted = hex("#6b6b6b"),
+    .text_dim = hex("#8c8c8c"),
+    .hover_bg = hex("#dedede"),
+    .row_hover_bg = hex("#e4e4e4"),
+    .chip_on_bg = hex("#d6d6d6"),
+    .chip_on_border = hex("#5a5a5a"),
+    .field_border = hex("#9a9a9a"),
+    .btn_hover_bg = hex("#dedede"),
+    .btn_hover_border = hex("#000000"),
+    .icon_hover_bg = hex("#d8d8d8"),
+    .icon_on_bg = hex("#cfcfcf"),
+    .tab_on_bg = hex("#ffffff"),
+    .swatch_border = hex("#7a7a7a"),
+    .scrollbar = hex("#b5b5b5"),
+    .accent_text = hex("#1e1e1e"),
+    .ok_green = hex("#2e8b2e"),
+    .err_red = hex("#c43b2f"),
+    .warn_yellow = hex("#9a6b00"),
+    .cmd_green = hex("#2e8b2e"),
+    .pre_text = hex("#2a2a2a"),
+    .link_blue = hex("#1f5fbf"),
+    .logo_gray = hex("#777777"),
+    .logo_ink = hex("#1f1f1f"),
+};
+
 /// Dock / window background.
-pub const app_bg = hex("#333333");
+pub var app_bg: Rgb = dark.app_bg;
 /// Bars: header, dock headers, tab strips, user bubbles.
-pub const panel_bg = hex("#2b2b2b");
+pub var panel_bg: Rgb = dark.panel_bg;
 /// Editors and fields: command transcript input, shell, JSON, composer.
-pub const field_bg = hex("#1e1e1e");
-/// 1 px borders between docks and bars (dark, so they do not draw the eye).
-pub const border = hex("#474747");
+pub var field_bg: Rgb = dark.field_bg;
+/// 1 px borders between docks and bars.
+pub var border: Rgb = dark.border;
 /// Splitter line while hovered or dragged.
-pub const border_active = hex("#8a8a8a");
+pub var border_active: Rgb = dark.border_active;
 /// Row separators inside a dock.
-pub const border_soft = hex("#555555");
+pub var border_soft: Rgb = dark.border_soft;
 /// Card borders (chat tool cards, user bubbles).
-pub const border_mid = hex("#777777");
-pub const text = hex("#ececec");
-pub const text_soft = hex("#c4c4c4");
-pub const text_muted = hex("#b0b0b0");
-pub const text_dim = hex("#8f8f8f");
-pub const hover_bg = hex("#444444");
-pub const row_hover_bg = hex("#3d3d3d");
-pub const chip_on_bg = hex("#4a4a4a");
-pub const chip_on_border = hex("#bdbdbd");
-pub const field_border = hex("#8a8a8a");
-pub const btn_hover_bg = hex("#4a4a4a");
-pub const btn_hover_border = hex("#ffffff");
-pub const icon_hover_bg = hex("#555555");
-pub const icon_on_bg = hex("#5e5e5e");
-pub const tab_on_bg = hex("#000000");
-pub const swatch_border = hex("#bdbdbd");
-pub const scrollbar = hex("#6a6a6a");
+pub var border_mid: Rgb = dark.border_mid;
+pub var text: Rgb = dark.text;
+/// Highlighted text (hovered / selected chips, tab titles).
+pub var text_strong: Rgb = dark.text_strong;
+pub var text_soft: Rgb = dark.text_soft;
+pub var text_muted: Rgb = dark.text_muted;
+pub var text_dim: Rgb = dark.text_dim;
+pub var hover_bg: Rgb = dark.hover_bg;
+pub var row_hover_bg: Rgb = dark.row_hover_bg;
+pub var chip_on_bg: Rgb = dark.chip_on_bg;
+pub var chip_on_border: Rgb = dark.chip_on_border;
+pub var field_border: Rgb = dark.field_border;
+pub var btn_hover_bg: Rgb = dark.btn_hover_bg;
+pub var btn_hover_border: Rgb = dark.btn_hover_border;
+pub var icon_hover_bg: Rgb = dark.icon_hover_bg;
+pub var icon_on_bg: Rgb = dark.icon_on_bg;
+/// The active tab (opens into the view).
+pub var tab_on_bg: Rgb = dark.tab_on_bg;
+pub var swatch_border: Rgb = dark.swatch_border;
+pub var scrollbar: Rgb = dark.scrollbar;
+/// Text on the accent / primary button fill.
+pub var accent_text: Rgb = dark.accent_text;
+pub var ok_green: Rgb = dark.ok_green;
+pub var err_red: Rgb = dark.err_red;
+pub var warn_yellow: Rgb = dark.warn_yellow;
+pub var cmd_green: Rgb = dark.cmd_green;
+pub var pre_text: Rgb = dark.pre_text;
+pub var link_blue: Rgb = dark.link_blue;
+pub var logo_gray: Rgb = dark.logo_gray;
+/// The logo mark.
+pub var logo_ink: Rgb = dark.logo_ink;
+
+/// True while the light palette is active.
+pub var is_light: bool = false;
+
+/// Switch every palette variable to the dark or light set (ImGui's own style is re-applied by the caller).
+pub fn setTheme(light_on: bool) void {
+    const p = if (light_on) light else dark;
+    inline for (@typeInfo(Palette).@"struct".field_names) |name| @field(@This(), name) = @field(p, name);
+    is_light = light_on;
+}
+
+// --- fixed colors (the same in both themes)
 pub const accent = hex("#e5c07b");
-pub const accent_text = hex("#1e1e1e");
 /// Selection color (same as scene.accent): sequence cells, the status-bar square.
 pub const selection = hex("#39ff14");
 pub const selection_text = hex("#102000");
-pub const ok_green = hex("#9fd89f");
-pub const err_red = hex("#ff9a92");
-pub const warn_yellow = hex("#e5c07b");
 pub const helix = hex("#0b7a7a");
 pub const strand = hex("#a3229a");
 pub const chain_a = hex("#f08a7e");
 pub const chain_b = hex("#7b74f0");
-pub const cmd_green = hex("#9fd89f");
-pub const pre_text = hex("#d8d8d8");
-pub const link_blue = hex("#9cc4ff");
 pub const axis_x = hex("#e5484d");
 pub const axis_y = hex("#46a758");
 pub const axis_z = hex("#5b8def");
-pub const logo_gray = hex("#a0a0a0");
 pub const white = hex("#ffffff");
 pub const black = hex("#000000");
 

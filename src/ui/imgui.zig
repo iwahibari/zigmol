@@ -149,6 +149,12 @@ pub const Ui = struct {
         applyScale(scale);
     }
 
+    /// Re-apply the palette to ImGui's own style (after theme.setTheme).
+    pub fn applyTheme(self: *Ui) void {
+        theme.apply(c.igGetStyle());
+        applyScale(self.scale);
+    }
+
     /// Style values are in framebuffer pixels: scale the few that are not pushed per window (tooltips).
     fn applyScale(scale: f32) void {
         const style = c.igGetStyle();

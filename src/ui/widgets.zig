@@ -45,14 +45,17 @@ pub fn textSize(s: []const u8) Vec2 {
     return c.igCalcTextSize(s.ptr, s.ptr + s.len, false, -1);
 }
 
+/// Colors left null take the theme's defaults at draw time (the palette is a runtime variable,
+/// so it cannot appear in field defaults). `no_hover_bg` suppresses the hover fill.
 pub const ButtonStyle = struct {
     bg: ?theme.Rgb = null,
-    bg_hover: ?theme.Rgb = theme.hover_bg,
-    bg_active: ?theme.Rgb = theme.chip_on_bg,
+    bg_hover: ?theme.Rgb = null,
+    bg_active: ?theme.Rgb = null,
+    no_hover_bg: bool = false,
     border: ?theme.Rgb = null,
     border_hover: ?theme.Rgb = null,
-    text: theme.Rgb = theme.text_soft,
-    text_hover: theme.Rgb = theme.white,
+    text: ?theme.Rgb = null,
+    text_hover: ?theme.Rgb = null,
     rounding: f32 = theme.radius,
     pad_x: f32 = 8,
     height: f32 = theme.chip_h,
@@ -82,11 +85,13 @@ pub fn button(id: [:0]const u8, label_in: []const u8, style: ButtonStyle, scale:
     const active = c.igIsItemActive();
     const dl = c.igGetWindowDrawList();
     const p_max = add(pos, v2(w, h));
-    const bg = if (active) style.bg_active else if (hovered) style.bg_hover else style.bg;
+    const bg_hover: ?theme.Rgb = if (style.no_hover_bg) null else (style.bg_hover orelse theme.hover_bg);
+    const bg_active: ?theme.Rgb = if (style.no_hover_bg) null else (style.bg_active orelse theme.chip_on_bg);
+    const bg = if (active) bg_active else if (hovered) bg_hover else style.bg;
     if (bg) |col| c.ImDrawList_AddRectFilled(dl, pos, p_max, theme.col32(col, 255), style.rounding * scale, 0);
     const border = if (hovered and style.border_hover != null) style.border_hover else style.border;
     if (border) |col| c.ImDrawList_AddRect(dl, pos, p_max, theme.col32(col, 255), style.rounding * scale, 1, 0);
-    const tcol = if (hovered or active) style.text_hover else style.text;
+    const tcol = if (hovered or active) (style.text_hover orelse theme.text_strong) else (style.text orelse theme.text_soft);
     const tx = pos.x + style.pad_x * scale + (w - 2 * style.pad_x * scale - ts.x) * style.align_x;
     c.ImDrawList_AddText_Vec2(dl, v2(tx, pos.y + (h - ts.y) / 2), theme.col32(tcol, 255), label.ptr, label.ptr + label.len);
     return clicked;
@@ -103,7 +108,7 @@ pub fn buttonWidth(label_in: []const u8, style: ButtonStyle, scale: f32) f32 {
 pub fn chip(id: [:0]const u8, label: []const u8, on: bool, scale: f32) bool {
     return button(id, label, .{
         .border = if (on) theme.chip_on_border else null,
-        .text = if (on) theme.white else theme.text_soft,
+        .text = if (on) theme.text_strong else theme.text_soft,
     }, scale);
 }
 
@@ -129,9 +134,9 @@ pub fn outlineButton(id: [:0]const u8, label: []const u8, scale: f32) bool {
 pub fn primaryButton(id: [:0]const u8, label: []const u8, scale: f32) bool {
     return button(id, label, .{
         .bg = theme.text,
-        .bg_hover = theme.white,
+        .bg_hover = theme.text_strong,
         .bg_active = theme.text_soft,
-        .border = theme.white,
+        .border = theme.text_strong,
         .text = theme.accent_text,
         .text_hover = theme.accent_text,
         .pad_x = 10,
@@ -170,12 +175,29 @@ pub fn tab(id: [:0]const u8, label: []const u8, on: bool, scale: f32) TabResult 
     res.clicked = c.igInvisibleButton(id.ptr, v2(wd, h), 0);
     const hovered = c.igIsItemHovered(0) or hovered_rect;
     const ts = textSize(label);
-    const tcol = theme.col32(if (on or hovered) theme.white else theme.text_soft, 255);
+    const tcol = theme.col32(if (on or hovered) theme.text_strong else theme.text_soft, 255);
     c.ImDrawList_AddText_Vec2(dl, v2(pos.x + 12 * scale, pos.y + (h - 1 - ts.y) / 2), tcol, label.ptr, label.ptr + label.len);
     const bcol = theme.col32(theme.border, 255);
     c.ImDrawList_AddRectFilled(dl, v2(p_max.x - 1, pos.y), v2(p_max.x, p_max.y), bcol, 0, 0);
     if (!on) c.ImDrawList_AddRectFilled(dl, v2(pos.x, p_max.y - 1), v2(p_max.x, p_max.y), bcol, 0, 0);
     return res;
+}
+
+/// Toggle switch (pill with a knob). Returns true when clicked.
+pub fn toggle(id: [:0]const u8, on: bool, scale: f32) bool {
+    const wd = 32 * scale;
+    const h = 18 * scale;
+    const pos = c.igGetCursorScreenPos();
+    const clicked = c.igInvisibleButton(id.ptr, v2(wd, h), 0);
+    const hovered = c.igIsItemHovered(0);
+    const dl = c.igGetWindowDrawList();
+    const track = if (on) theme.accent else (if (hovered) theme.chip_on_bg else theme.hover_bg);
+    c.ImDrawList_AddRectFilled(dl, pos, add(pos, v2(wd, h)), theme.col32(track, 255), h / 2, 0);
+    c.ImDrawList_AddRect(dl, pos, add(pos, v2(wd, h)), theme.col32(if (on) theme.accent else theme.field_border, 255), h / 2, 1, 0);
+    const r = h / 2 - 2 * scale;
+    const cx = if (on) pos.x + wd - 2 * scale - r else pos.x + 2 * scale + r;
+    c.ImDrawList_AddCircleFilled(dl, v2(cx, pos.y + h / 2), r, theme.col32(if (on) theme.accent_text else theme.text, 255), 0);
+    return clicked;
 }
 
 /// Color swatch button (square, 1 px light border; white when hovered).
@@ -186,7 +208,7 @@ pub fn swatch(id: [:0]const u8, rgb: theme.Rgb, size: f32, scale: f32) bool {
     const hovered = c.igIsItemHovered(0);
     const dl = c.igGetWindowDrawList();
     c.ImDrawList_AddRectFilled(dl, pos, add(pos, v2(s, s)), theme.col32(rgb, 255), 0, 0);
-    c.ImDrawList_AddRect(dl, pos, add(pos, v2(s, s)), theme.col32(if (hovered) theme.white else theme.swatch_border, 255), 0, 1, 0);
+    c.ImDrawList_AddRect(dl, pos, add(pos, v2(s, s)), theme.col32(if (hovered) theme.text_strong else theme.swatch_border, 255), 0, 1, 0);
     return clicked;
 }
 
@@ -375,8 +397,9 @@ pub const IconStyle = struct {
     w: f32 = theme.icon_btn_w,
     h: f32 = theme.icon_btn_h,
     icon_size: f32 = 16,
-    bg_hover: theme.Rgb = theme.icon_hover_bg,
-    color: theme.Rgb = theme.text,
+    /// null = theme defaults (icon_hover_bg, text)
+    bg_hover: ?theme.Rgb = null,
+    color: ?theme.Rgb = null,
     rounding: f32 = theme.radius,
 };
 
@@ -390,10 +413,10 @@ pub fn iconButton(id: [:0]const u8, which: Icon, on: bool, style: IconStyle, sca
     if (on) {
         c.ImDrawList_AddRectFilled(dl, pos, add(pos, size), theme.col32(theme.icon_on_bg, 255), style.rounding * scale, 0);
     } else if (hovered) {
-        c.ImDrawList_AddRectFilled(dl, pos, add(pos, size), theme.col32(style.bg_hover, 255), style.rounding * scale, 0);
+        c.ImDrawList_AddRectFilled(dl, pos, add(pos, size), theme.col32(style.bg_hover orelse theme.icon_hover_bg, 255), style.rounding * scale, 0);
     }
     const isz = style.icon_size * scale;
-    icon(dl, which, v2(pos.x + (size.x - isz) / 2, pos.y + (size.y - isz) / 2), isz, theme.col32(style.color, 255), scale);
+    icon(dl, which, v2(pos.x + (size.x - isz) / 2, pos.y + (size.y - isz) / 2), isz, theme.col32(style.color orelse theme.text, 255), scale);
     return clicked;
 }
 
@@ -409,7 +432,7 @@ pub fn logo(pos: Vec2, height: f32) void {
         }
     };
     const z = [_]Vec2{ T.map(v2(60, 52), pos, k, tan12), T.map(v2(148, 52), pos, k, tan12), T.map(v2(52, 148), pos, k, tan12), T.map(v2(140, 148), pos, k, tan12) };
-    c.ImDrawList_AddPolyline(dl, &z, z.len, theme.col32(theme.white, 255), 22 * k, 0);
+    c.ImDrawList_AddPolyline(dl, &z, z.len, theme.col32(theme.logo_ink, 255), 22 * k, 0);
     c.ImDrawList_AddLine(dl, T.map(v2(26, 86), pos, k, tan12), T.map(v2(66, 86), pos, k, tan12), theme.col32(theme.logo_gray, 255), 8 * k, 0);
     c.ImDrawList_AddLine(dl, T.map(v2(14, 110), pos, k, tan12), T.map(v2(44, 110), pos, k, tan12), theme.col32(theme.logo_gray, 255), 8 * k, 0);
 }
