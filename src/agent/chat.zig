@@ -31,7 +31,7 @@ fn containsIgnoreCase(hay: []const u8, needle: []const u8) bool {
     return false;
 }
 
-const TaskKind = enum { status, logout, copilot_login, copilot_user };
+const TaskKind = enum { status, logout, copilot_login, copilot_user, models };
 
 /// Open a URL in the user's browser (best effort; `ZIGMOL_NO_BROWSER` disables it for tests).
 pub fn openBrowser(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.Environ.Map, url: []const u8) bool {
@@ -108,6 +108,15 @@ pub const Chat = struct {
     copilot_expires_at: i64 = 0,
     /// Set by `cancelLogin`.
     login_cancel: std.atomic.Value(bool) = .init(false),
+    // ---- model list fetched from the provider (`/v1/models`) for the composer's menu
+    models_state: enum { none, pending, done } = .none,
+    /// Snapshot for the task thread (settings and keys are main-thread only).
+    models_task_provider: llm.Provider = .anthropic,
+    models_task_endpoint: [512]u8 = @splat(0),
+    models_task_key: [512]u8 = @splat(0),
+    /// Written by the task thread, moved to `fetched_models` by `pollClaudeTask` (gpa-owned strings).
+    models_task_result: std.ArrayList(ModelChoice) = .empty,
+    fetched_models: std.ArrayList(ModelChoice) = .empty,
     /// Provider/model shown in the footer (copied from settings at init / turn start).
     label: [128]u8 = @splat(0),
     label_len: usize = 0,
@@ -181,7 +190,85 @@ pub const Chat = struct {
             },
             .copilot_login => self.copilotLoginMain(),
             .copilot_user => self.copilotUserMain(),
+            .models => self.modelsMain(),
         }
+    }
+
+    /// Task thread: GET the provider's model list into `models_task_result`.
+    fn modelsMain(self: *Chat) void {
+        var arena_state = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const cfg: llm.Config = .{
+            .provider = self.models_task_provider,
+            .model = "",
+            .endpoint = std.mem.sliceTo(&self.models_task_endpoint, 0),
+            .api_key = std.mem.sliceTo(&self.models_task_key, 0),
+        };
+        const list = llm.listModels(arena, self.io, cfg) catch |e| {
+            log.info("chat: model list from {s} unavailable ({s})", .{ @tagName(cfg.provider), @errorName(e) });
+            return;
+        };
+        for (list) |m| {
+            const id = self.gpa.dupe(u8, m.id) catch return;
+            const name = self.gpa.dupe(u8, m.name) catch {
+                self.gpa.free(id);
+                return;
+            };
+            self.models_task_result.append(self.gpa, .{ .id = id, .label = name }) catch {
+                self.gpa.free(id);
+                self.gpa.free(name);
+                return;
+            };
+        }
+        log.info("chat: {d} models listed by {s}", .{ self.models_task_result.items.len, @tagName(cfg.provider) });
+    }
+
+    fn freeModels(self: *Chat, list: *std.ArrayList(ModelChoice)) void {
+        for (list.items) |m| {
+            self.gpa.free(m.id);
+            self.gpa.free(m.label);
+        }
+        list.clearAndFree(self.gpa);
+    }
+
+    /// Main thread: start fetching the model list once per provider / key / endpoint
+    /// (the menu calls this while open; a change of settings or login resets it).
+    /// Claude Code has no list and Copilot's endpoint is not public, so those stay static.
+    pub fn requestModels(self: *Chat) void {
+        if (self.models_state != .none or self.cc_task != null) return;
+        if (self.usesClaudeCode() or self.usesCopilot()) return;
+        const provider_name = self.settings.getKey("agent.provider").?.choice;
+        const provider = std.meta.stringToEnum(llm.Provider, provider_name) orelse return;
+        const endpoint = self.settings.getKey("agent.endpoint").?.string;
+        // the key as `resolveKey` would find it, without running agent.api_key_command
+        const var_name: []const u8 = if (provider == .openai) "OPENAI_API_KEY" else "ANTHROPIC_API_KEY";
+        const key: []const u8 = self.key orelse self.credSlot(provider_name).* orelse (self.env.get(var_name) orelse (if (endpoint.len > 0) "none" else return));
+        if (key.len == 0 or key.len >= self.models_task_key.len or endpoint.len >= self.models_task_endpoint.len) return;
+        self.models_task_provider = provider;
+        @memset(&self.models_task_endpoint, 0);
+        @memcpy(self.models_task_endpoint[0..endpoint.len], endpoint);
+        @memset(&self.models_task_key, 0);
+        @memcpy(self.models_task_key[0..key.len], key);
+        self.models_state = .pending;
+        self.startClaudeTask(.models);
+        if (self.cc_task == null) self.models_state = .done;
+    }
+
+    /// Models the provider listed (empty until fetched; see `requestModels`).
+    pub fn fetchedModels(self: *const Chat) []const ModelChoice {
+        return self.fetched_models.items;
+    }
+
+    pub fn modelsPending(self: *const Chat) bool {
+        return self.models_state == .pending;
+    }
+
+    /// Forget the fetched list (provider, endpoint or key changed).
+    fn resetModels(self: *Chat) void {
+        if (self.models_state == .pending) return; // the task thread still owns the snapshot
+        self.freeModels(&self.fetched_models);
+        self.models_state = .none;
     }
 
     /// Task thread: GitHub device flow. Publishes the user code early, then polls until authorized.
@@ -385,6 +472,12 @@ pub const Chat = struct {
             self.refreshLabel();
             return;
         }
+        if (self.cc_task_kind == .models) {
+            self.freeModels(&self.fetched_models);
+            std.mem.swap(std.ArrayList(ModelChoice), &self.fetched_models, &self.models_task_result);
+            self.models_state = .done;
+            return;
+        }
         self.cc_status = self.cc_task_result;
         self.cc_probed = true;
         if (self.cc_status.logged_in) log.info("chat: Claude Code is logged in as {s}", .{self.cc_status.email()}) else if (self.cc_status.problem.len > 0) log.warn("chat: {s}", .{self.cc_status.problem});
@@ -420,6 +513,8 @@ pub const Chat = struct {
         self.cc_login_out.deinit(self.gpa);
         self.login_cancel.store(true, .release);
         if (self.cc_task) |t| t.join(); // before freeing what the task may still write
+        self.freeModels(&self.fetched_models);
+        self.freeModels(&self.models_task_result);
         if (self.device_token) |t| self.gpa.free(t);
         if (self.copilot_token) |t| self.gpa.free(t);
         if (self.copilot_api_url) |u| self.gpa.free(u);
@@ -443,6 +538,7 @@ pub const Chat = struct {
     }
 
     fn setCred(self: *Chat, provider: []const u8, key: ?[]const u8) void {
+        self.resetModels();
         const slot = self.credSlot(provider);
         if (slot.*) |old| self.gpa.free(old);
         slot.* = if (key) |k| (self.gpa.dupe(u8, k) catch null) else null;
@@ -1110,6 +1206,7 @@ pub const Chat = struct {
         if (self.key) |k| self.gpa.free(k);
         self.key = null;
         self.key_state = .unknown;
+        self.resetModels();
         self.probeKey();
         self.refreshLabel();
         self.login_message = "";

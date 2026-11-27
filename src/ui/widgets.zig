@@ -62,6 +62,8 @@ pub const ButtonStyle = struct {
     min_width: f32 = 0,
     /// Text alignment inside the button (0 = left, 0.5 = centered).
     align_x: f32 = 0.5,
+    /// Draw the label as written (identifiers such as model ids are not capitalized).
+    verbatim: bool = false,
 };
 
 /// Button labels start with a capital letter (user preference); the rest is left as written.
@@ -75,7 +77,7 @@ fn capitalized(buf: []u8, label: []const u8) []const u8 {
 /// Text button drawn by hand. `id` must be unique within the current ID scope.
 pub fn button(id: [:0]const u8, label_in: []const u8, style: ButtonStyle, scale: f32) bool {
     var cap_buf: [256]u8 = undefined;
-    const label = capitalized(&cap_buf, label_in);
+    const label = if (style.verbatim) label_in else capitalized(&cap_buf, label_in);
     const ts = textSize(label);
     const w = @max(ts.x + 2 * style.pad_x * scale, style.min_width * scale);
     const h = style.height * scale;
@@ -100,7 +102,7 @@ pub fn button(id: [:0]const u8, label_in: []const u8, style: ButtonStyle, scale:
 /// Width a `button` with `style` would take for `label` (for wrapping rows before placing them).
 pub fn buttonWidth(label_in: []const u8, style: ButtonStyle, scale: f32) f32 {
     var cap_buf: [256]u8 = undefined;
-    const label = capitalized(&cap_buf, label_in);
+    const label = if (style.verbatim) label_in else capitalized(&cap_buf, label_in);
     return @max(textSize(label).x + 2 * style.pad_x * scale, style.min_width * scale);
 }
 

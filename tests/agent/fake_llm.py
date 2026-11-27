@@ -30,6 +30,11 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, {"token": "tid=fake;exp=9999999999", "expires_at": 9999999999, "endpoints": {"api": base}})
         if self.path.startswith("/user"):
             return self.reply(200, {"login": "octocat"})
+        # model list (Anthropic and OpenAI-compatible share the shape)
+        if self.path.startswith("/v1/models"):
+            return self.reply(200, {"object": "list", "data": [
+                {"id": "fake-large", "object": "model", "display_name": "Fake Large"},
+                {"id": "fake-small", "object": "model"}]})
         self.reply(404, {"error": "not found"})
 
     def reply(self, status, obj):

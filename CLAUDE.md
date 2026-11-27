@@ -79,6 +79,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   無ければ src/ui/file_dialog.zig の内蔵ブラウザ。--ui open は内蔵ブラウザ、--ui open-native は OS 側（テストは PATH に偽 zenity）。
 - chat の接続先チップ（入力欄の下）はモデルメニュー（layout.drawModelMenu）: provider ごとの候補は src/agent/chat.zig の
   modelChoices、保存先キーは chat.modelKey（agent.model / agent.copilot_model / agent.claude_model）。確認は --ui chat-model。
+  anthropic / openai（互換エンドポイント含む）はメニューを開いたときに `/v1/models` を裏で 1 回取得し（chat.requestModels、
+  llm.listModels、結果は chat.fetched_models）、候補の下に足す。設定変更・ログインで取り直す。Claude Code と Copilot は静的のまま。
+  fake_llm.py は /v1/models に 2 件返す（CI は "2 models listed" を確認）。
 - chat の API キーは chat タブの Log in から入力し、記憶する場合は設定ディレクトリの credentials.json（0600）に書く。
   setting.json とログには決して書かない。
 - サブスクリプション経路（agent.provider = claude-code、src/agent/claude_code.zig）: ログインは Claude Code CLI の

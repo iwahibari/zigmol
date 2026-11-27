@@ -76,6 +76,120 @@ pub fn defaultUrl(cfg: Config, buf: []u8) ![]const u8 {
     };
 }
 
+// ---------------------------------------------------------------- model list
+
+/// One model as listed by the provider.
+pub const ModelInfo = struct { id: []const u8, name: []const u8 };
+
+/// URL of the model list (Anthropic `/v1/models`, OpenAI-compatible `/v1/models`).
+pub fn modelsUrl(cfg: Config, buf: []u8) ![]const u8 {
+    const base = if (cfg.endpoint.len > 0) std.mem.trimEnd(u8, cfg.endpoint, "/") else switch (cfg.provider) {
+        .anthropic => "https://api.anthropic.com",
+        .openai => "https://api.openai.com",
+        .copilot => return error.Unsupported,
+    };
+    return switch (cfg.provider) {
+        .anthropic => std.fmt.bufPrint(buf, "{s}/v1/models?limit=100", .{base}),
+        .openai => if (std.mem.endsWith(u8, base, "/v1")) std.fmt.bufPrint(buf, "{s}/models", .{base}) else std.fmt.bufPrint(buf, "{s}/v1/models", .{base}),
+        .copilot => error.Unsupported,
+    };
+}
+
+/// api.openai.com lists embeddings, audio and image models too; keep the chat models.
+fn isOpenAiChatModel(id: []const u8) bool {
+    const chat_prefix = std.mem.startsWith(u8, id, "gpt-") or (id.len >= 2 and id[0] == 'o' and std.ascii.isDigit(id[1]));
+    if (!chat_prefix) return false;
+    const skip = [_][]const u8{ "audio", "realtime", "transcribe", "tts", "image", "embedding", "instruct", "search", "moderation" };
+    for (skip) |k| if (std.mem.indexOf(u8, id, k) != null) return false;
+    return true;
+}
+
+fn modelIdDesc(_: void, a: ModelInfo, b: ModelInfo) bool {
+    return std.mem.order(u8, a.id, b.id) == .gt;
+}
+
+/// Parse a `/v1/models` response (`arena` owns the result). `filter` drops OpenAI's
+/// non-chat models (only sensible for api.openai.com itself).
+pub fn parseModels(arena: std.mem.Allocator, wire: Wire, text: []const u8, filter: bool) ![]ModelInfo {
+    const root = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch return error.Api;
+    if (root != .object) return error.Api;
+    const data = root.object.get("data") orelse return error.Api;
+    if (data != .array) return error.Api;
+    var out: std.ArrayList(ModelInfo) = .empty;
+    for (data.array.items) |item| {
+        if (item != .object) continue;
+        const idv = item.object.get("id") orelse continue;
+        if (idv != .string or idv.string.len == 0) continue;
+        if (filter and wire == .openai and !isOpenAiChatModel(idv.string)) continue;
+        const namev = item.object.get("display_name");
+        const name = if (namev != null and namev.? == .string) namev.?.string else idv.string;
+        try out.append(arena, .{ .id = idv.string, .name = name });
+    }
+    // Anthropic lists newest first already; OpenAI's order is arbitrary
+    if (wire == .openai) std.mem.sort(ModelInfo, out.items, {}, modelIdDesc);
+    return out.items;
+}
+
+/// GET the provider's model list (`arena` owns the result).
+pub fn listModels(arena: std.mem.Allocator, io: std.Io, cfg: Config) Error![]ModelInfo {
+    var url_buf: [1024]u8 = undefined;
+    const url = modelsUrl(cfg, &url_buf) catch return error.Http;
+    const uri = std.Uri.parse(url) catch return error.Http;
+    var client: std.http.Client = .{ .allocator = arena, .io = io };
+    defer client.deinit();
+    var auth_buf: [1024]u8 = undefined;
+    const bearer = std.fmt.bufPrint(&auth_buf, "Bearer {s}", .{cfg.api_key}) catch return error.Http;
+    const headers_anthropic = [_]std.http.Header{
+        .{ .name = "x-api-key", .value = cfg.api_key },
+        .{ .name = "anthropic-version", .value = "2023-06-01" },
+        .{ .name = "accept", .value = "application/json" },
+    };
+    const headers_openai = [_]std.http.Header{
+        .{ .name = "authorization", .value = bearer },
+        .{ .name = "accept", .value = "application/json" },
+    };
+    var req = client.request(.GET, uri, .{
+        .keep_alive = false,
+        .headers = .{ .accept_encoding = .{ .override = "identity" } },
+        .extra_headers = if (cfg.provider == .anthropic) &headers_anthropic else &headers_openai,
+    }) catch return error.Http;
+    defer req.deinit();
+    req.sendBodiless() catch return error.Http;
+    var response = req.receiveHead(&.{}) catch return error.Http;
+    const transfer = arena.alloc(u8, 64 * 1024) catch return error.OutOfMemory;
+    const reader = response.reader(transfer);
+    const text = reader.allocRemaining(arena, .limited(1 << 20)) catch return error.Http;
+    if (response.head.status != .ok) return error.Api;
+    return parseModels(arena, cfg.provider.wire(), text, cfg.endpoint.len == 0) catch return error.Api;
+}
+
+test "parseModels keeps chat models and display names" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const openai =
+        \\{"object":"list","data":[{"id":"gpt-4.1","object":"model"},{"id":"text-embedding-3-small"},
+        \\{"id":"gpt-4o-audio-preview"},{"id":"o3-mini"},{"id":"gpt-5"},{"id":"whisper-1"}]}
+    ;
+    const filtered = try parseModels(arena, .openai, openai, true);
+    try std.testing.expectEqual(@as(usize, 3), filtered.len);
+    try std.testing.expectEqualStrings("o3-mini", filtered[0].id);
+    try std.testing.expectEqualStrings("gpt-5", filtered[1].id);
+    try std.testing.expectEqualStrings("gpt-4.1", filtered[2].id);
+    // a local server lists whatever it serves; nothing is dropped
+    const local = try parseModels(arena, .openai, "{\"data\":[{\"id\":\"llama3.2:3b\"},{\"id\":\"qwen2.5\"}]}", false);
+    try std.testing.expectEqual(@as(usize, 2), local.len);
+    const anthropic =
+        \\{"data":[{"type":"model","id":"claude-opus-5-5","display_name":"Claude Opus 5.5","created_at":"2026-01-01T00:00:00Z"},
+        \\{"type":"model","id":"claude-haiku-5-5","display_name":"Claude Haiku 5.5"}],"has_more":false}
+    ;
+    const a = try parseModels(arena, .anthropic, anthropic, true);
+    try std.testing.expectEqual(@as(usize, 2), a.len);
+    try std.testing.expectEqualStrings("Claude Opus 5.5", a[0].name);
+    try std.testing.expectEqualStrings("claude-haiku-5-5", a[1].id);
+    try std.testing.expectError(error.Api, parseModels(arena, .openai, "[]", true));
+}
+
 // ---------------------------------------------------------------- request bodies
 
 /// JSON request body for `history` (+ system prompt).

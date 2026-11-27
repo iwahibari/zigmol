@@ -2098,8 +2098,12 @@ fn drawModelMenu(ctx: *Context, chip_pos: w.Vec2) void {
         c.igPopStyleColor(2);
         c.igPopStyleVar(1);
     }
+    c.igSetNextWindowSizeConstraints(w.v2(0, 0), w.v2(1e9, 460 * s), null, null);
     if (!c.igBeginPopup("##chat-model-menu", c.ImGuiWindowFlags_NoMove)) return;
     defer c.igEndPopup();
+    // the provider's own list arrives in the background and is appended below the suggestions
+    chat.requestModels();
+    if (chat.modelsPending()) ctx.keep_awake = true;
     const item: w.ButtonStyle = .{ .pad_x = 10, .min_width = 240, .height = theme.bar_h, .rounding = 0, .align_x = 0, .bg_hover = theme.btn_hover_bg };
     const dl = c.igGetWindowDrawList();
     const key = chat.modelKey();
@@ -2110,6 +2114,28 @@ fn drawModelMenu(ctx: *Context, chip_pos: w.Vec2) void {
         const on = std.mem.eql(u8, m.id, current);
         const row = c.igGetCursorScreenPos();
         if (w.button(w.fmtZ(&ib, "##cm-model-{d}", .{i}), m.label, item, s)) {
+            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "setting {s} \"{s}\"", .{ key, m.id }));
+            c.igCloseCurrentPopup();
+        }
+        if (on) w.icon(dl, .check, w.v2(row.x + menu_w - 10 * s - 12 * s, row.y + (theme.bar_h * s - 12 * s) / 2), 12 * s, theme.col32(theme.accent, 255), s);
+    }
+    var fetched_shown: usize = 0;
+    for (chat.fetchedModels(), 0..) |m, i| {
+        var dup = false;
+        for (chat.modelChoices()) |sm| dup = dup or std.mem.eql(u8, sm.id, m.id);
+        if (dup) continue;
+        if (fetched_shown == 0) {
+            c.igDummy(w.v2(0, 2 * s));
+            const y = c.igGetCursorScreenPos().y;
+            w.hline(c.igGetCursorScreenPos().x, c.igGetCursorScreenPos().x + menu_w, y, theme.border);
+            c.igSetCursorScreenPos(w.v2(c.igGetCursorScreenPos().x, y + 3 * s));
+        }
+        fetched_shown += 1;
+        const on = std.mem.eql(u8, m.id, current);
+        const row = c.igGetCursorScreenPos();
+        var raw = item;
+        raw.verbatim = true;
+        if (w.button(w.fmtZ(&ib, "##cm-fetched-{d}", .{i}), m.label, raw, s)) {
             _ = ctx.engine.run(.gui, w.fmtZ(&cb, "setting {s} \"{s}\"", .{ key, m.id }));
             c.igCloseCurrentPopup();
         }

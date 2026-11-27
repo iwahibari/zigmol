@@ -78,6 +78,7 @@ jobs:
           sleep 1
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/5f2b.cif --platform x11 --frames 3000 --cmd "setting agent.provider openai; setting agent.endpoint http://127.0.0.1:8765/v1" --ask "show the ligand surroundings as sticks" 2>&1 | tee chat.log
           grep -q "Done: ligand neighbourhood" chat.log
+          xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 40 --ui chat-model --cmd "setting agent.provider openai; setting agent.endpoint http://127.0.0.1:8765/v1" --screenshot chat-models.ppm 2>&1 | grep -q "2 models listed by openai"
       - name: chat route through a fake Claude Code CLI (subscription path)
         env:
           XDG_CONFIG_HOME: ${{ runner.temp }}/cfg-cc
