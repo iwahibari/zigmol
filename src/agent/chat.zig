@@ -109,7 +109,7 @@ pub const Chat = struct {
     /// Set by `cancelLogin`.
     login_cancel: std.atomic.Value(bool) = .init(false),
     /// Provider/model shown in the footer (copied from settings at init / turn start).
-    label: [96]u8 = @splat(0),
+    label: [128]u8 = @splat(0),
     label_len: usize = 0,
     turns: u32 = 0,
 
@@ -624,15 +624,67 @@ pub const Chat = struct {
         return self.label[0..self.label_len];
     }
 
+    /// A model offered in the composer's model menu (`id` is what the setting receives).
+    pub const ModelChoice = struct { id: []const u8, label: []const u8 };
+
+    const anthropic_models = [_]ModelChoice{
+        .{ .id = "claude-fable-5-1", .label = "Claude Fable 5.1" },
+        .{ .id = "claude-opus-5-5", .label = "Claude Opus 5.5" },
+        .{ .id = "claude-sonnet-5-5", .label = "Claude Sonnet 5.5" },
+        .{ .id = "claude-haiku-5-5", .label = "Claude Haiku 5.5" },
+    };
+    const openai_models = [_]ModelChoice{
+        .{ .id = "gpt-5.1", .label = "GPT-5.1" },
+        .{ .id = "gpt-5", .label = "GPT-5" },
+        .{ .id = "gpt-5-mini", .label = "GPT-5 mini" },
+        .{ .id = "gpt-4.1", .label = "GPT-4.1" },
+    };
+    // Claude Code accepts its own aliases; "" keeps the CLI's default.
+    const claude_code_models = [_]ModelChoice{
+        .{ .id = "", .label = "default (Claude Code)" },
+        .{ .id = "opus", .label = "Opus" },
+        .{ .id = "sonnet", .label = "Sonnet" },
+        .{ .id = "haiku", .label = "Haiku" },
+    };
+    const copilot_models = [_]ModelChoice{
+        .{ .id = "gpt-4.1", .label = "GPT-4.1" },
+        .{ .id = "gpt-5", .label = "GPT-5" },
+        .{ .id = "gpt-5-mini", .label = "GPT-5 mini" },
+        .{ .id = "claude-sonnet-4.5", .label = "Claude Sonnet 4.5" },
+        .{ .id = "gemini-2.5-pro", .label = "Gemini 2.5 Pro" },
+    };
+
+    /// The setting key that holds the model for the current provider.
+    pub fn modelKey(self: *const Chat) []const u8 {
+        if (self.usesCopilot()) return "agent.copilot_model";
+        if (self.usesClaudeCode()) return "agent.claude_model";
+        return "agent.model";
+    }
+
+    /// Models suggested for the current provider (any other id can be typed in the menu).
+    pub fn modelChoices(self: *const Chat) []const ModelChoice {
+        const provider = self.settings.getKey("agent.provider").?.choice;
+        if (std.mem.eql(u8, provider, "copilot")) return &copilot_models;
+        if (std.mem.eql(u8, provider, "claude-code")) return &claude_code_models;
+        if (std.mem.eql(u8, provider, "openai")) return &openai_models;
+        return &anthropic_models;
+    }
+
+    /// The model id the current provider will be asked for.
+    pub fn currentModel(self: *const Chat) []const u8 {
+        return self.settings.getKey(self.modelKey()).?.string;
+    }
+
     fn refreshLabel(self: *Chat) void {
         const provider = self.settings.getKey("agent.provider").?.choice;
         const model = self.settings.getKey("agent.model").?.string;
         const text = if (std.mem.eql(u8, provider, "copilot"))
             (if (self.gh_user_len > 0) std.fmt.bufPrint(&self.label, "GitHub Copilot: {s} · {s}", .{ self.githubUser(), self.settings.getKey("agent.copilot_model").?.string }) catch "GitHub Copilot" else std.fmt.bufPrint(&self.label, "GitHub Copilot · {s}", .{self.settings.getKey("agent.copilot_model").?.string}) catch "GitHub Copilot")
-        else if (std.mem.eql(u8, provider, "claude-code"))
-            (if (self.cc_status.logged_in) std.fmt.bufPrint(&self.label, "Claude subscription: {s}", .{self.cc_status.email()}) catch "Claude subscription" else std.fmt.bufPrint(&self.label, "Claude subscription (Claude Code)", .{}) catch "Claude")
-        else
-            std.fmt.bufPrint(&self.label, "{s}: {s}", .{ provider, model }) catch "agent";
+        else if (std.mem.eql(u8, provider, "claude-code")) blk: {
+            const cc_model = self.settings.getKey("agent.claude_model").?.string;
+            const who = if (self.cc_status.logged_in) self.cc_status.email() else "Claude Code";
+            break :blk if (cc_model.len > 0) std.fmt.bufPrint(&self.label, "Claude subscription: {s} · {s}", .{ who, cc_model }) catch "Claude subscription" else std.fmt.bufPrint(&self.label, "Claude subscription: {s}", .{who}) catch "Claude subscription";
+        } else std.fmt.bufPrint(&self.label, "{s}: {s}", .{ provider, model }) catch "agent";
         self.label_len = text.len;
     }
 

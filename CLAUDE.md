@@ -11,7 +11,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - 画面確認: zigmol <file> --frames 10 --screenshot out.ppm（GPU 読み戻し）。ピッキング確認: --pick x,y、ID バッファのダンプは環境変数 ZIGMOL_DEBUG_PICK=out.pgm。
   ドラッグ確認: --drag x0,y0,x1,y1（論理 px、フレーム 3〜23 で左ドラッグを合成し、終了後にドック幅をログに出す）
 - コマンド確認: zigmol <file> --cmd "select :1-10; color sel red" --frames 6 --ui command --screenshot out.ppm
-  （--ui は view|sequence|command|terminal|log|analysis|plugin|info|chat|docks-closed|tabs|settings|picker|open|open-native）。
+  （--ui は view|sequence|command|terminal|log|analysis|plugin|info|chat|chat-model|docks-closed|tabs|settings|picker|open|open-native）。
   テスト中は ZIGMOL_NO_SETTINGS=1 か XDG_CONFIG_HOME を一時ディレクトリにして、実際の setting.json を汚さない。
 - docs/commands.md の再生成: zig build docs（レジストリ src/cmd/commands.zig から生成。手で編集しない）
 - ゴールデン画像テスト: zig build golden（tests/golden/cases.txt をヘッドレスで描画し参照 PNG と比較。描画結果は zig-out/golden/）。
@@ -77,6 +77,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   --platform x11（GLFW の XIM、ibus-x11 / fcitx が必要）。X11・Windows は GLFW 任せ。
 - ファイル選択は OS のダイアログ（src/platform/native_dialog.zig: zenity / kdialog / comdlg32、別スレッド）を優先し、
   無ければ src/ui/file_dialog.zig の内蔵ブラウザ。--ui open は内蔵ブラウザ、--ui open-native は OS 側（テストは PATH に偽 zenity）。
+- chat の接続先チップ（入力欄の下）はモデルメニュー（layout.drawModelMenu）: provider ごとの候補は src/agent/chat.zig の
+  modelChoices、保存先キーは chat.modelKey（agent.model / agent.copilot_model / agent.claude_model）。確認は --ui chat-model。
 - chat の API キーは chat タブの Log in から入力し、記憶する場合は設定ディレクトリの credentials.json（0600）に書く。
   setting.json とログには決して書かない。
 - サブスクリプション経路（agent.provider = claude-code、src/agent/claude_code.zig）: ログインは Claude Code CLI の

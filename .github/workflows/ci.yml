@@ -66,6 +66,7 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 6 --ui picker --screenshot picker.ppm
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 6 --ui open --screenshot open-dialog.ppm
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 6 --ui chat --screenshot chat-login.ppm
+          xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --size 1280x800 --frames 30 --ui chat-model --drag 910,614,910,614 --screenshot chat-model.ppm 2>&1 | grep -q 'setting agent.model "claude-opus-5-5"'
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 30 --drag 360,400,460,400 2>&1 | grep -q "left dock 460 px"
           cat "$XDG_CONFIG_HOME/zigmol/setting.json"
       - name: chat route through a fake OpenAI-compatible server

@@ -61,6 +61,9 @@ pub const State = struct {
     chat_key_buf: [256]u8 = @splat(0),
     chat_remember: bool = true,
     chat_show_login: bool = false,
+    /// Model menu above the composer: open it next frame (test hook) and the typed custom id.
+    chat_model_menu: bool = false,
+    chat_model_buf: [64]u8 = @splat(0),
     seq: sequence.State = .{},
     /// Command history navigation (index from the end; null = editing a new line).
     history_pos: ?usize = null,
@@ -82,7 +85,7 @@ pub const State = struct {
         return st.left_open and st.panel == .terminal and st.term_tab == .terminal;
     }
 
-    /// `--ui <name>` test hook: view|sequence|command|terminal|log|analysis|plugin|chat|docks-closed.
+    /// `--ui <name>` test hook: view|sequence|command|terminal|log|analysis|plugin|info|chat|chat-model|docks-closed|settings.
     pub fn selectUi(st: *State, name: []const u8) bool {
         if (std.mem.eql(u8, name, "docks-closed")) {
             st.left_open = false;
@@ -91,6 +94,11 @@ pub const State = struct {
         }
         if (std.mem.eql(u8, name, "chat")) {
             st.right_open = true;
+            return true;
+        }
+        if (std.mem.eql(u8, name, "chat-model")) {
+            st.right_open = true;
+            st.chat_model_menu = true;
             return true;
         }
         if (std.mem.eql(u8, name, "settings")) {
@@ -2061,8 +2069,10 @@ fn drawComposer(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     c.ImDrawList_AddText_Vec2(dl, w.v2(chip_pos.x + 17 * s, chip_pos.y + (theme.chip_h * s - c.igGetTextLineHeight()) / 2), theme.col32(if (chip_hover) theme.text_strong else theme.text_soft, 255), label.ptr, label.ptr + label.len);
     c.igPopClipRect();
     w.icon(dl, .chevron_down, w.v2(c.igGetItemRectMax().x - 14 * s, chip_pos.y + (theme.chip_h * s - 10 * s) / 2), 10 * s, theme.col32(if (chip_hover) theme.text_strong else theme.text_soft, 255), s);
-    if (chip_clicked) st.chat_show_login = !st.chat_show_login;
-    if (w.itemTooltip(ctx.font_ui, "Provider and login")) ctx.keep_awake = true;
+    if (chip_clicked or st.chat_model_menu) _ = c.igOpenPopup_Str("##chat-model-menu", 0);
+    st.chat_model_menu = false;
+    if (w.itemTooltip(ctx.font_ui, "Model, provider and login")) ctx.keep_awake = true;
+    drawModelMenu(ctx, chip_pos);
 
     // send / stop
     c.igSetCursorScreenPos(w.v2(p1.x - pad_x - 24 * s, row_y + (row_h - 22 * s) / 2));
@@ -2070,6 +2080,62 @@ fn drawComposer(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         if (w.button("##chat-stop", "stop", .{ .height = 22, .pad_x = 8, .border = theme.field_border, .text = theme.text }, s)) chat.cancel();
     } else if (w.iconButton("##chat-send", .send, false, .{ .w = 24, .h = 22, .icon_size = 17 }, s) or submitted) {
         submitChat(ctx);
+    }
+}
+
+/// The model menu that pops up above the provider chip: one row per suggested model of the
+/// current provider (check mark on the active one), a field for any other id, and the login box.
+fn drawModelMenu(ctx: *Context, chip_pos: w.Vec2) void {
+    const s = ctx.scale;
+    const st = ctx.state;
+    const chat = ctx.chat;
+    const menu_w = 240 * s;
+    c.igSetNextWindowPos(w.v2(chip_pos.x, chip_pos.y - 4 * s), c.ImGuiCond_Always, w.v2(0, 1));
+    c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(0, 2 * s));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_PopupBg, theme.vec4(theme.panel_bg, 1));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.border, 1));
+    defer {
+        c.igPopStyleColor(2);
+        c.igPopStyleVar(1);
+    }
+    if (!c.igBeginPopup("##chat-model-menu", c.ImGuiWindowFlags_NoMove)) return;
+    defer c.igEndPopup();
+    const item: w.ButtonStyle = .{ .pad_x = 10, .min_width = 240, .height = theme.bar_h, .rounding = 0, .align_x = 0, .bg_hover = theme.btn_hover_bg };
+    const dl = c.igGetWindowDrawList();
+    const key = chat.modelKey();
+    const current = chat.currentModel();
+    var cb: [160]u8 = undefined;
+    var ib: [32]u8 = undefined;
+    for (chat.modelChoices(), 0..) |m, i| {
+        const on = std.mem.eql(u8, m.id, current);
+        const row = c.igGetCursorScreenPos();
+        if (w.button(w.fmtZ(&ib, "##cm-model-{d}", .{i}), m.label, item, s)) {
+            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "setting {s} \"{s}\"", .{ key, m.id }));
+            c.igCloseCurrentPopup();
+        }
+        if (on) w.icon(dl, .check, w.v2(row.x + menu_w - 10 * s - 12 * s, row.y + (theme.bar_h * s - 12 * s) / 2), 12 * s, theme.col32(theme.accent, 255), s);
+    }
+    // any other model id
+    c.igSetCursorScreenPos(w.v2(c.igGetCursorScreenPos().x + 10 * s, c.igGetCursorScreenPos().y + 3 * s));
+    c.igSetNextItemWidth(menu_w - 20 * s);
+    c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBg, theme.vec4(theme.field_bg, 1));
+    const enter = c.igInputTextWithHint("##cm-model-custom", "other model id", &st.chat_model_buf, st.chat_model_buf.len, c.ImGuiInputTextFlags_EnterReturnsTrue, null, null);
+    c.igPopStyleColor(1);
+    if (enter) {
+        const id = std.mem.trim(u8, std.mem.sliceTo(&st.chat_model_buf, 0), " \t");
+        if (id.len > 0) {
+            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "setting {s} \"{s}\"", .{ key, id }));
+            @memset(&st.chat_model_buf, 0);
+            c.igCloseCurrentPopup();
+        }
+    }
+    c.igDummy(w.v2(0, 3 * s));
+    const sep_y = c.igGetCursorScreenPos().y;
+    w.hline(c.igGetCursorScreenPos().x, c.igGetCursorScreenPos().x + menu_w, sep_y, theme.border);
+    c.igSetCursorScreenPos(w.v2(c.igGetCursorScreenPos().x, sep_y + 1));
+    if (w.button("##cm-provider", "provider and login…", item, s)) {
+        st.chat_show_login = true;
+        c.igCloseCurrentPopup();
     }
 }
 
