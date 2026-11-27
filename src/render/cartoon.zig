@@ -541,6 +541,22 @@ const Extruder = struct {
             const seg = @min(k / samples, n - 2);
             const u = @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(samples));
             const atom = if (u - @as(f32, @floatFromInt(seg)) < 0.5) pts_in[seg].atom else pts_in[seg + 1].atom;
+            // a helix starts or ends exactly at this sample (residue boundary): emit the section
+            // before and the section after at the same position and close the step with a flat
+            // ring whose normals point along the trace, so the cut is a right angle
+            const in_seg = k - seg * samples;
+            const helix_cut = k > 0 and in_seg == samples / 2 and seg + 1 < n and
+                pts_in[seg].ss != pts_in[seg + 1].ss and (pts_in[seg].ss == .helix or pts_in[seg + 1].ss == .helix) and
+                pts_in[seg].nucleic == pts_in[seg + 1].nucleic;
+            if (helix_cut) {
+                const before = try e.emitRing(mesh, pts_in, arrow_start, arrow_end, spos[k], stan[k], sx[k], sy[k], sspeed[k], u - 1e-3, atom, 0, 0);
+                if (prev_ring) |pr| try connectRings(gpa, mesh, pr, before, @intCast(ring_n));
+                const after = try e.emitRing(mesh, pts_in, arrow_start, arrow_end, spos[k], stan[k], sx[k], sy[k], sspeed[k], u + 1e-3, atom, 0, 0);
+                const widening = e.sectionAt(pts_in, arrow_start, arrow_end, seg + 1, u).hw > e.sectionAt(pts_in, arrow_start, arrow_end, seg, u).hw;
+                try wallRings(gpa, mesh, before, after, @intCast(ring_n), if (widening) -stan[k] else stan[k]);
+                prev_ring = after;
+                continue;
+            }
             // an arrow starts exactly at this sample: close the strand with a wide base ring
             const arrow_here = pts_in[@min(@as(usize, @intFromFloat(@round(u))), n - 1)].ss == .strand and
                 @abs(u - arrow_start[@min(@as(usize, @intFromFloat(@round(u))), n - 1)]) < 1e-3 and k > 0;
@@ -652,6 +668,23 @@ fn connectRings(gpa: std.mem.Allocator, mesh: *Mesh, a: u32, b: u32, ring_n: u32
         const r1: u32 = @intCast((ri + 1) % ring_n);
         try mesh.indices.appendSlice(gpa, &.{ a + r0, b + r0, a + r1, a + r1, b + r0, b + r1 });
     }
+}
+
+/// Flat annulus between two rings at the same position (a step in the section): both rings are
+/// duplicated with the normal `nrm_in` (along the trace) and connected.
+fn wallRings(gpa: std.mem.Allocator, mesh: *Mesh, a: u32, b: u32, ring_n: u32, nrm_in: Vec3) !void {
+    const nrm = math.normalize(nrm_in);
+    const base_a: u32 = @intCast(mesh.vertices.items.len);
+    for (0..ring_n) |ri| {
+        const v = mesh.vertices.items[a + ri];
+        try mesh.vertices.append(gpa, .{ .pos = v.pos, .normal = .{ nrm[0], nrm[1], nrm[2] }, .atom = v.atom });
+    }
+    const base_b: u32 = @intCast(mesh.vertices.items.len);
+    for (0..ring_n) |ri| {
+        const v = mesh.vertices.items[b + ri];
+        try mesh.vertices.append(gpa, .{ .pos = v.pos, .normal = .{ nrm[0], nrm[1], nrm[2] }, .atom = v.atom });
+    }
+    try connectRings(gpa, mesh, base_a, base_b, ring_n);
 }
 
 /// Close a tube end with a fan whose normal is `nrm` (duplicates the ring with flat normals).
