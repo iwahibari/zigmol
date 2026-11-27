@@ -694,6 +694,7 @@ pub const App = struct {
             .arrow_width = base.arrow_width * v.cartoon_width,
             .thickness = base.thickness * v.cartoon_thickness,
             .pipe_radius = base.pipe_radius * v.cartoon_pipe,
+            .trace = v.cartoon_trace,
         };
         const gaps_dirty = d.models or d.geometry or d.colors or d.coords;
         if (d.models or d.geometry) {
@@ -1109,10 +1110,20 @@ pub const App = struct {
         const r = m.residueOfAtom(h.atom);
         const chain = m.chains[r.chain].name();
         const ins: []const u8 = if (r.ins_code != 0) &[_]u8{r.ins_code} else "";
+        const ss: []const u8 = switch (r.ss_code) {
+            'H' => " · α helix",
+            'G' => " · 3₁₀ helix",
+            'I' => " · π helix",
+            'E' => " · strand",
+            'B' => " · bridge",
+            'T' => " · turn",
+            'S' => " · bend",
+            else => "",
+        };
         const text = if (cartoonOnly(m.atom_repr[h.atom]))
-            std.fmt.bufPrint(&self.hover_buf, "{s} {d}{s} /{s}", .{ r.compId(), r.seq, ins, chain })
+            std.fmt.bufPrint(&self.hover_buf, "{s} {d}{s} /{s}{s}", .{ r.compId(), r.seq, ins, chain, ss })
         else
-            std.fmt.bufPrint(&self.hover_buf, "{s} {d}{s} /{s} · {s}", .{ r.compId(), r.seq, ins, chain, m.atomName(h.atom) });
+            std.fmt.bufPrint(&self.hover_buf, "{s} {d}{s} /{s} · {s}{s}", .{ r.compId(), r.seq, ins, chain, m.atomName(h.atom), ss });
         self.hover_len = if (text) |s| s.len else |_| 0;
         self.pending_frames = @max(self.pending_frames, 2);
     }

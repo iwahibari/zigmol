@@ -54,6 +54,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   theme.selection（ビビッドな緑）。効果（AO・輪郭・深度キュー）は既定でオフで、セッション限定（`set`）。setting.json には
   持たない（render.ambient_occlusion / render.outline は廃止）。欠損残基（structure.chainGaps：残基番号の飛び、または
   CA 間 4.5 Å 超）はオーバーレイ slot 2 の破線でつなぐ（app.syncGaps）。
+- 二次構造は src/core/ss.zig: ファイルの記述がなければ DSSP（橋→はしご・バルジ→E/B、n ターン→H/G/I、T、S）。
+  residue.ss_code に文字、residue.ss は描画用（H/G/I→helix、E→strand）。cartoon は既定で Cα を通る
+  （`set cartoon trace off` で従来の平滑化）。
 - アイコンのツールチップは w.itemTooltip（0.5 s の遅延、style.HoverDelayNormal）。遅延中は ctx.keep_awake で描画を続ける。
   左ドックの info パネル（--ui info）はレジストリのコマンド一覧（usage・説明・例）を表示する。
 - 画面構成（docs/mock、Zed 風）: 22 px ヘッダー / 左ドック（アイコンバーで view・sequence・terminal(command+shell)・log・

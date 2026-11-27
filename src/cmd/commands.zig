@@ -130,9 +130,9 @@ pub const all = [_]Command{
         .usage = "set <key> <value>",
         .args = &.{
             .{ .name = "key", .kind = .choice, .choices = &.{ "bg", "projection", "outline", "ao", "depthcue", "shadows", "quality", "lighting", "cartoon" }, .desc = "see the `set` key table" },
-            .{ .name = "value", .kind = .text, .desc = "color, on/off, perspective/orthographic, low/medium/high, full/soft/flat; cartoon: xsection|width|thickness|pipe <value>" },
+            .{ .name = "value", .kind = .text, .desc = "color, on/off, perspective/orthographic, low/medium/high, full/soft/flat; cartoon: xsection|width|thickness|pipe|trace <value>" },
         },
-        .examples = &.{ "set bg white", "set projection orthographic", "set outline on", "set cartoon xsection barbell", "set cartoon width 1.3" },
+        .examples = &.{ "set bg white", "set projection orthographic", "set outline on", "set cartoon xsection barbell", "set cartoon width 1.3", "set cartoon trace off" },
         .run = cmdSet,
     },
     .{
@@ -679,17 +679,23 @@ fn cmdSet(ctx: *Context, args: *Args) RunError!Result {
         return ctx.ok(0, "projection {s}", .{val.text});
     }
     if (std.mem.eql(u8, k, "cartoon")) {
-        // set cartoon xsection rounded|oval|barbell | width F | thickness F | pipe F
+        // set cartoon xsection rounded|oval|barbell | width F | thickness F | pipe F | trace on|off
         const what = val;
-        const v2 = args.next() orelse return ctx.fail(args.i, "usage: set cartoon xsection|width|thickness|pipe <value>", .{});
+        const v2 = args.next() orelse return ctx.fail(args.i, "usage: set cartoon xsection|width|thickness|pipe|trace <value>", .{});
         try ctx.rejectExtra(args);
         ctx.beginView();
+        if (std.mem.eql(u8, what.text, "trace")) {
+            sc.view.cartoon_trace = if (std.mem.eql(u8, v2.text, "on")) true else if (std.mem.eql(u8, v2.text, "off")) false else return ctx.fail(v2.pos, "trace must be on or off", .{});
+            sc.dirty.geometry = true;
+            ctx.redraw();
+            return ctx.ok(0, "cartoon trace {s}", .{v2.text});
+        }
         if (std.mem.eql(u8, what.text, "xsection")) {
             sc.view.cartoon_xsection = std.meta.stringToEnum(@import("../render/cartoon.zig").Xsection, v2.text) orelse return ctx.fail(v2.pos, "xsection must be rounded, oval or barbell", .{});
         } else {
             const f = std.fmt.parseFloat(f32, v2.text) catch return ctx.fail(v2.pos, "expected a number, got '{s}'", .{v2.text});
             if (!(f > 0.05 and f < 10)) return ctx.fail(v2.pos, "value must be between 0.05 and 10", .{});
-            if (std.mem.eql(u8, what.text, "width")) sc.view.cartoon_width = f else if (std.mem.eql(u8, what.text, "thickness")) sc.view.cartoon_thickness = f else if (std.mem.eql(u8, what.text, "pipe")) sc.view.cartoon_pipe = f else return ctx.fail(what.pos, "cartoon option must be xsection, width, thickness or pipe", .{});
+            if (std.mem.eql(u8, what.text, "width")) sc.view.cartoon_width = f else if (std.mem.eql(u8, what.text, "thickness")) sc.view.cartoon_thickness = f else if (std.mem.eql(u8, what.text, "pipe")) sc.view.cartoon_pipe = f else return ctx.fail(what.pos, "cartoon option must be xsection, width, thickness, pipe or trace", .{});
         }
         sc.dirty.geometry = true;
         ctx.redraw();

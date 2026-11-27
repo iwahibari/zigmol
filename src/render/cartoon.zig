@@ -57,6 +57,9 @@ pub const Options = struct {
     arrow_width: f32 = 3.2,
     coil_radius: f32 = 0.3,
     nucleic_radius: f32 = 0.6,
+    /// The ribbon passes through the Cα atoms. False smooths coils and strands (flatter sheets,
+    /// but the ribbon then runs beside the atoms).
+    trace: bool = true,
 
     /// Degrade detail for very large structures (keeps the mesh under a few million vertices).
     pub fn forResidueCount(n: usize) Options {
@@ -368,6 +371,7 @@ const Extruder = struct {
         defer gpa.free(ctrl);
         for (pts_in, 0..) |pt, i| ctrl[i] = pt.pos;
         for (1..n - 1) |i| {
+            if (opts.trace) break;
             const pt = pts_in[i];
             if (pt.ss == .helix) continue;
             const w: f32 = if (pt.ss == .strand or pt.nucleic) 2 else 4;

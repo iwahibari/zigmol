@@ -1,9 +1,11 @@
 //! Secondary-structure assignment for protein chains (docs/SPEC.md §7).
 //!
 //! File records (HELIX/SHEET, struct_conf/struct_sheet_range) win; when the
-//! file carried none, a DSSP-like assignment is computed from the backbone
-//! atoms N, CA, C, O using the Kabsch–Sander hydrogen-bond energy. Only
-//! helix / strand / none are produced (G, I → helix; B → strand).
+//! file carried none, DSSP (Kabsch & Sander 1983) is computed from the backbone
+//! atoms N, CA, C, O: hydrogen bonds by the Kabsch–Sander energy, bridges and
+//! bulge-linked ladders (E / B), n-turn helices (H / G / I), turns (T) and bends (S).
+//! Each residue keeps the DSSP letter (`ss_code`); the cartoon draws H/G/I as helix
+//! and E as strand.
 const std = @import("std");
 const structure = @import("structure.zig");
 const Structure = structure.Structure;
@@ -43,7 +45,15 @@ const min_strand_len: usize = 2;
 /// Compute `ss` for every standard amino-acid residue of `s` unless the file
 /// already provided secondary structure (any residue with `ss != .none`).
 pub fn assign(gpa: std.mem.Allocator, s: *Structure) !void {
-    for (s.residues) |r| if (r.ss != .none) return;
+    for (s.residues) |r| if (r.ss != .none) {
+        // the file's HELIX/SHEET records win; give them DSSP-style letters for the hover text
+        for (s.residues) |*rr| rr.ss_code = switch (rr.ss) {
+            .helix => 'H',
+            .strand => 'E',
+            .none => ' ',
+        };
+        return;
+    };
 
     const entries = try collectBackbone(gpa, s);
     defer gpa.free(entries);
@@ -65,9 +75,10 @@ pub fn assign(gpa: std.mem.Allocator, s: *Structure) !void {
         tryBond(entries, acc, p[1], p[0]);
     }
 
-    markHelices(entries, acc);
-    markBridges(entries, acc, pairs.items);
-    writeResult(entries, s);
+    const code = try gpa.alloc(u8, entries.len);
+    defer gpa.free(code);
+    try classify(gpa, entries, acc, pairs.items, code);
+    writeResult(entries, code, s);
 }
 
 // ---------------------------------------------------------------- geometry
@@ -253,66 +264,198 @@ fn turn(entries: []const Entry, acc: []const [2]Partner, i: usize, n: usize) boo
     return connected(entries, i, n) and hbond(acc, i, i + n);
 }
 
-// ---------------------------------------------------------------- helices / strands
+// ---------------------------------------------------------------- DSSP classification
+//
+// Kabsch & Sander 1983, in the order of the reference implementation: bridges → ladders
+// (bulge-linked) → E/B, then H (4-turns), G (3-turns), I (5-turns) only on unassigned
+// residues, then T (turns) and S (bends). Priority H > B > E > G > I > T > S.
 
-fn markHelices(entries: []Entry, acc: []const [2]Partner) void {
-    for ([_]usize{ 3, 4, 5 }) |n| {
-        var i: usize = 1;
-        while (i < entries.len) : (i += 1) {
-            if (turn(entries, acc, i - 1, n) and turn(entries, acc, i, n)) {
-                for (entries[i .. i + n]) |*e| e.helix = true;
+const HelixFlag = enum(u8) { none, start, end, start_end, middle };
+
+const Ladder = struct {
+    i_start: usize,
+    i_end: usize,
+    j_start: usize,
+    j_end: usize,
+    parallel: bool,
+    count: usize,
+};
+
+fn isHelixStart(flags: []const [3]HelixFlag, i: usize, stride: usize) bool {
+    const f = flags[i][stride - 3];
+    return f == .start or f == .start_end;
+}
+
+/// Mark residue `i` as E (or B) when it is still a loop (helices are assigned later and win).
+fn setStrand(code: []u8, i: usize, c: u8) void {
+    if (code[i] == ' ' or code[i] == 'B') code[i] = c;
+}
+
+fn classify(gpa: std.mem.Allocator, entries: []const Entry, acc: []const [2]Partner, pairs: []const [2]u32, code: []u8) !void {
+    const n = entries.len;
+    @memset(code, ' ');
+
+    // --- n-turn flags (stride 3, 4, 5)
+    const flags = try gpa.alloc([3]HelixFlag, n);
+    defer gpa.free(flags);
+    @memset(flags, .{ .none, .none, .none });
+    for ([_]usize{ 3, 4, 5 }) |stride| {
+        const k = stride - 3;
+        for (0..n) |i| {
+            if (!turn(entries, acc, i, stride)) continue;
+            flags[i + stride][k] = if (flags[i + stride][k] == .start) .start_end else .end;
+            for (i + 1..i + stride) |j| if (flags[j][k] == .none) {
+                flags[j][k] = .middle;
+            };
+            flags[i][k] = if (flags[i][k] == .end) .start_end else .start;
+        }
+    }
+
+    // --- bridges
+    const Bridge = struct { i: usize, j: usize, parallel: bool };
+    var bridges: std.ArrayList(Bridge) = .empty;
+    defer bridges.deinit(gpa);
+    for (pairs) |p| {
+        var i: usize = p[0];
+        var j: usize = p[1];
+        if (i > j) std.mem.swap(usize, &i, &j);
+        if (i < 1 or j + 1 >= n or j < i + 3) continue;
+        if (!(entries[i].cont and entries[i + 1].cont and entries[j].cont and entries[j + 1].cont)) continue;
+        const parallel = (hbond(acc, i - 1, j) and hbond(acc, j, i + 1)) or (hbond(acc, j - 1, i) and hbond(acc, i, j + 1));
+        const antiparallel = (hbond(acc, i, j) and hbond(acc, j, i)) or (hbond(acc, i - 1, j + 1) and hbond(acc, j - 1, i + 1));
+        if (parallel) try bridges.append(gpa, .{ .i = i, .j = j, .parallel = true });
+        if (antiparallel) try bridges.append(gpa, .{ .i = i, .j = j, .parallel = false });
+    }
+    std.mem.sort(Bridge, bridges.items, {}, struct {
+        fn lt(_: void, a: Bridge, b: Bridge) bool {
+            return if (a.i != b.i) a.i < b.i else a.j < b.j;
+        }
+    }.lt);
+
+    // --- ladders: runs of consecutive bridges of one type
+    var ladders: std.ArrayList(Ladder) = .empty;
+    defer ladders.deinit(gpa);
+    for (bridges.items) |b| {
+        var joined = false;
+        for (ladders.items) |*l| {
+            if (l.parallel != b.parallel or l.i_end + 1 != b.i) continue;
+            if (b.parallel and l.j_end + 1 == b.j) {
+                l.i_end = b.i;
+                l.j_end = b.j;
+            } else if (!b.parallel and l.j_start == b.j + 1) {
+                l.i_end = b.i;
+                l.j_start = b.j;
+            } else continue;
+            l.count += 1;
+            joined = true;
+            break;
+        }
+        if (!joined) try ladders.append(gpa, .{ .i_start = b.i, .i_end = b.i, .j_start = b.j, .j_end = b.j, .parallel = b.parallel, .count = 1 });
+    }
+
+    // --- beta bulges: two ladders of one type are one sheet strand when the gap is at most
+    // 4 residues on one side and 1 on the other; the residues in between become E
+    var merged = true;
+    while (merged) {
+        merged = false;
+        outer: for (ladders.items, 0..) |*a, ai| {
+            for (ladders.items, 0..) |*b, bi| {
+                if (ai == bi or a.parallel != b.parallel or b.i_start <= a.i_end) continue;
+                const ibi = b.i_start;
+                const iei = a.i_end;
+                const jbi: usize = if (a.parallel) b.j_start else a.j_start;
+                const jei: usize = if (a.parallel) a.j_end else b.j_end;
+                if (jbi <= jei) continue;
+                const di = ibi - iei;
+                const dj = jbi - jei;
+                const bulge = (di < 6 and dj < 3) or (di < 3 and dj < 6);
+                if (!bulge) continue;
+                if (!runConnected(entries, iei, ibi) or !runConnected(entries, jei, jbi)) continue;
+                for (iei + 1..ibi) |r| setStrand(code, r, 'E');
+                for (jei + 1..jbi) |r| setStrand(code, r, 'E');
+                a.i_end = b.i_end;
+                a.j_start = @min(a.j_start, b.j_start);
+                a.j_end = @max(a.j_end, b.j_end);
+                a.count += b.count;
+                _ = ladders.orderedRemove(bi);
+                merged = true;
+                break :outer;
             }
         }
     }
-}
+    for (ladders.items) |l| {
+        const c: u8 = if (l.count > 1) 'E' else 'B';
+        for (l.i_start..l.i_end + 1) |r| setStrand(code, r, c);
+        for (l.j_start..l.j_end + 1) |r| setStrand(code, r, c);
+    }
 
-fn markBridges(entries: []Entry, acc: []const [2]Partner, pairs: []const [2]u32) void {
-    for (pairs) |p| {
-        const i: usize = p[0];
-        const j: usize = p[1];
-        if (i < 1 or j + 1 >= entries.len) continue;
-        if (!(entries[i].cont and entries[i + 1].cont and entries[j].cont and entries[j + 1].cont)) continue;
-        if (entries[i].chain == entries[j].chain and j - i < 3) continue;
-        const parallel = (hbond(acc, i - 1, j) and hbond(acc, j, i + 1)) or (hbond(acc, j - 1, i) and hbond(acc, i, j + 1));
-        const antiparallel = (hbond(acc, i, j) and hbond(acc, j, i)) or (hbond(acc, i - 1, j + 1) and hbond(acc, j - 1, i + 1));
-        if (parallel or antiparallel) {
-            entries[i].strand = true;
-            entries[j].strand = true;
+    // --- helices: H (two consecutive 4-turns) overrides; G and I only on loop residues
+    for (1..n) |i| {
+        if (isHelixStart(flags, i, 4) and isHelixStart(flags, i - 1, 4)) {
+            for (i..@min(i + 4, n)) |j| code[j] = 'H';
         }
     }
-    // Fill single-residue gaps inside a strand run (bulges) so arrows are not broken.
-    var i: usize = 1;
-    while (i + 1 < entries.len) : (i += 1) {
-        if (!entries[i].strand and entries[i - 1].strand and entries[i + 1].strand and entries[i].cont and entries[i + 1].cont) {
-            entries[i].strand = true;
+    for ([_]struct { stride: usize, c: u8 }{ .{ .stride = 3, .c = 'G' }, .{ .stride = 5, .c = 'I' } }) |h| {
+        for (1..n) |i| {
+            if (!(isHelixStart(flags, i, h.stride) and isHelixStart(flags, i - 1, h.stride))) continue;
+            const last = @min(i + h.stride, n);
+            var empty = true;
+            for (i..last) |j| if (code[j] != ' ' and code[j] != h.c) {
+                empty = false;
+            };
+            if (empty) for (i..last) |j| {
+                code[j] = h.c;
+            };
         }
+    }
+
+    // --- turns: loop residues inside an n-turn
+    for (0..n) |i| {
+        if (code[i] != ' ') continue;
+        var is_turn = false;
+        for ([_]usize{ 3, 4, 5 }) |stride| {
+            for (1..stride) |k| {
+                if (i >= k and isHelixStart(flags, i - k, stride)) is_turn = true;
+            }
+        }
+        if (is_turn) code[i] = 'T';
+    }
+
+    // --- bends: Cα(i-2)–Cα(i)–Cα(i+2) kappa angle above 70°
+    for (2..n) |i| {
+        if (i + 2 >= n or code[i] != ' ') continue;
+        if (!(entries[i - 1].cont and entries[i].cont and entries[i + 1].cont and entries[i + 2].cont)) continue;
+        const v1 = sub(entries[i].ca, entries[i - 2].ca);
+        const v2 = sub(entries[i + 2].ca, entries[i].ca);
+        const l1 = @sqrt(v1[0] * v1[0] + v1[1] * v1[1] + v1[2] * v1[2]);
+        const l2 = @sqrt(v2[0] * v2[0] + v2[1] * v2[1] + v2[2] * v2[2]);
+        if (l1 < 1e-6 or l2 < 1e-6) continue;
+        const cosk = std.math.clamp((v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]) / (l1 * l2), -1, 1);
+        const kappa = std.math.acos(cosk) * 180.0 / std.math.pi;
+        if (kappa > 70) code[i] = 'S';
     }
 }
 
-/// Combine flags (helix wins), drop too-short runs and write into the residues.
-fn writeResult(entries: []const Entry, s: *Structure) void {
-    var start: usize = 0;
-    while (start < entries.len) {
-        const kind = ssOf(entries[start]);
-        var end = start + 1;
-        while (end < entries.len and entries[end].cont and ssOf(entries[end]) == kind) : (end += 1) {}
-        const len = end - start;
-        const keep = switch (kind) {
-            .none => false,
-            .helix => len >= min_helix_len,
-            .strand => len >= min_strand_len,
-        };
-        if (keep) {
-            for (entries[start..end]) |e| s.residues[e.ri].ss = kind;
-        }
-        start = end;
-    }
+/// Residues lo..hi (inclusive) are peptide-connected.
+fn runConnected(entries: []const Entry, lo: usize, hi: usize) bool {
+    for (lo + 1..hi + 1) |k| if (!entries[k].cont) return false;
+    return true;
 }
 
-fn ssOf(e: Entry) SecondaryStructure {
-    if (e.helix) return .helix;
-    if (e.strand) return .strand;
-    return .none;
+/// DSSP letter → what the cartoon draws: H/G/I helices, E strands; B, T, S and loops are coil.
+pub fn drawnKind(code: u8) SecondaryStructure {
+    return switch (code) {
+        'H', 'G', 'I' => .helix,
+        'E' => .strand,
+        else => .none,
+    };
+}
+
+fn writeResult(entries: []const Entry, code: []const u8, s: *Structure) void {
+    for (entries, code) |e, c| {
+        s.residues[e.ri].ss = drawnKind(c);
+        s.residues[e.ri].ss_code = c;
+    }
 }
 
 // ---------------------------------------------------------------- tests
@@ -328,7 +471,7 @@ fn ssChar(ss: SecondaryStructure) u8 {
     };
 }
 
-test "DSSP-like assignment agrees with the HELIX/SHEET records of 1crn" {
+test "DSSP assignment agrees with the HELIX/SHEET records of 1crn" {
     const gpa = std.testing.allocator;
     var s = Structure.init(gpa);
     defer s.deinit();
@@ -366,16 +509,25 @@ test "DSSP-like assignment agrees with the HELIX/SHEET records of 1crn" {
         }
         if (r.ss != file_ss[i]) diff += 1;
     }
-    std.debug.print("\n1crn ss  file: {s}\n1crn ss  dssp: {s}\n", .{ file_str, calc_str });
+    const letters = try gpa.alloc(u8, s.residues.len);
+    defer gpa.free(letters);
+    for (s.residues, 0..) |r, i| letters[i] = r.ss_code;
+    std.debug.print("\n1crn ss  file: {s}\n1crn ss  dssp: {s}\n1crn letters : {s}\n", .{ file_str, calc_str, letters });
     std.debug.print("helix {d}/{d}, strand {d}/{d}, differing {d}\n", .{ hit_helix, file_helix, hit_strand, file_strand, diff });
 
     try std.testing.expectEqual(@as(usize, 21), file_helix);
     try std.testing.expectEqual(@as(usize, 8), file_strand);
     try std.testing.expect(hit_helix * 100 >= file_helix * 80);
-    // DSSP itself assigns E only to 2-3 / 33-34 of crambin (the author's SHEET
-    // records 1-4 / 32-35 are more generous than the bridge rules), i.e. 4 of 8.
+    // DSSP assigns E only to 2-3 / 33-34 of crambin (the author's SHEET records 1-4 / 32-35
+    // are more generous than the bridge rules), i.e. 4 of 8, and a 3-10 helix (GGG) at 42-44
+    // that the HELIX records do not list.
     try std.testing.expect(hit_strand * 100 >= file_strand * 50);
-    try std.testing.expect(diff <= 6);
+    try std.testing.expect(diff <= 10);
+    try std.testing.expectEqualStrings("EE", letters[1..3]);
+    try std.testing.expectEqualStrings("HHHHHHHHHHH", letters[6..17]);
+    try std.testing.expectEqualStrings("HHHHHHHH", letters[22..30]);
+    try std.testing.expectEqualStrings("EE", letters[32..34]);
+    try std.testing.expectEqualStrings("GGG", letters[41..44]);
 }
 
 test "assign is a no-op when the file provided secondary structure" {

@@ -229,7 +229,7 @@ Change a view setting for this session (not saved; use `setting` to persist)
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
 | `key` | choice: `bg` / `projection` / `outline` / `ao` / `depthcue` / `shadows` / `quality` / `lighting` / `cartoon` | see the `set` key table |
-| `value` | text | color, on/off, perspective/orthographic, low/medium/high, full/soft/flat; cartoon: xsection|width|thickness|pipe <value> |
+| `value` | text | color, on/off, perspective/orthographic, low/medium/high, full/soft/flat; cartoon: xsection|width|thickness|pipe|trace <value> |
 
 例:
 
@@ -239,6 +239,7 @@ set projection orthographic
 set outline on
 set cartoon xsection barbell
 set cartoon width 1.3
+set cartoon trace off
 ```
 
 ### setting
@@ -524,7 +525,7 @@ Exit zigmol
 | `shadows` | `on|off` | shadows (stored; not rendered yet) |
 | `quality` | `low|medium|high` | rendering quality: low = no AO/FXAA, medium = 8 AO samples, high = 16 |
 | `lighting` | `full|soft|flat` | lighting model (flat suits publication figures) |
-| `cartoon` | `xsection rounded|oval|barbell, width F, thickness F, pipe F` | cartoon cross-section style and scale factors (1 = default) |
+| `cartoon` | `xsection rounded|oval|barbell, width F, thickness F, pipe F, trace on|off` | cartoon cross-section style, scale factors (1 = default) and whether the ribbon passes through the Cα atoms (default on) |
 
 ## `setting` のキー（setting.json に保存）
 
@@ -533,8 +534,6 @@ Exit zigmol
 | `appearance.theme` | `dark` / `light` | `dark` | UI color theme（M3 で有効） |
 | `appearance.ui_scale` | float 0.8..1.5 | `1` | UI scale multiplier (on top of the monitor's scale) |
 | `render.background` | color | `#000000` | Background color of the 3D view |
-| `render.ambient_occlusion` | bool | `true` | Screen-space ambient occlusion |
-| `render.outline` | bool | `true` | Silhouette outlines |
 | `render.quality` | `low` / `medium` / `high` | `high` | Rendering quality preset |
 | `files.dialog` | `native` / `builtin` | `native` | File chooser: the OS dialog (zenity/kdialog on Linux, the Windows common dialog) or zigmol's built-in browser |
 | `window.decorations` | bool | `false` | Show the OS title bar (off: the menu bar holds the window controls and can drag the window) |

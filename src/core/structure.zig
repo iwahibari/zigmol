@@ -46,6 +46,8 @@ pub const Residue = struct {
     atom_start: u32,
     atom_count: u32,
     ss: SecondaryStructure = .none,
+    /// DSSP letter (H G I E B T S, space = loop; from file records: H / E), for display.
+    ss_code: u8 = ' ',
     /// Standard amino acid / nucleotide (polymer residue).
     is_standard: bool = false,
 
