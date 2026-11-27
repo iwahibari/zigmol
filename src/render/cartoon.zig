@@ -57,8 +57,8 @@ pub const Options = struct {
     arrow_width: f32 = 3.2,
     coil_radius: f32 = 0.3,
     nucleic_radius: f32 = 0.6,
-    /// The ribbon passes through the Cα atoms. False smooths coils and strands (flatter sheets,
-    /// but the ribbon then runs beside the atoms).
+    /// Coils and helices pass through the Cα atoms; strands are always smoothed (a sheet through
+    /// the Cα zigzag looks crumpled). False also smooths the coils.
     trace: bool = true,
 
     /// Degrade detail for very large structures (keeps the mesh under a few million vertices).
@@ -371,9 +371,9 @@ const Extruder = struct {
         defer gpa.free(ctrl);
         for (pts_in, 0..) |pt, i| ctrl[i] = pt.pos;
         for (1..n - 1) |i| {
-            if (opts.trace) break;
             const pt = pts_in[i];
             if (pt.ss == .helix) continue;
+            if (opts.trace and pt.ss != .strand and !pt.nucleic) continue;
             const w: f32 = if (pt.ss == .strand or pt.nucleic) 2 else 4;
             ctrl[i] = math.scale(pts_in[i - 1].pos + math.scale(pt.pos, w) + pts_in[i + 1].pos, 1.0 / (w + 2));
         }
@@ -571,6 +571,8 @@ const Extruder = struct {
         out_b.* = e.sectionAt(pts, arrow_start, arrow_end, seg + 1, u);
         const same = pts[seg].ss == pts[seg + 1].ss and pts[seg].nucleic == pts[seg + 1].nucleic;
         if (same) return if (w < 0.5) 0 else 1;
+        // a helix starts and ends with a step (no taper); the strand arrow keeps its ramp
+        if (pts[seg].ss == .helix or pts[seg + 1].ss == .helix) return if (w < 0.5) 0 else 1;
         return if (pts[seg].ss == .strand) smoothstep(0.5, 0.85, w) else smoothstep(0.2, 0.8, w);
     }
 

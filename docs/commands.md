@@ -525,7 +525,7 @@ Exit zigmol
 | `shadows` | `on|off` | shadows (stored; not rendered yet) |
 | `quality` | `low|medium|high` | rendering quality: low = no AO/FXAA, medium = 8 AO samples, high = 16 |
 | `lighting` | `full|soft|flat` | lighting model (flat suits publication figures) |
-| `cartoon` | `xsection rounded|oval|barbell, width F, thickness F, pipe F, trace on|off` | cartoon cross-section style, scale factors (1 = default) and whether the ribbon passes through the Cα atoms (default on) |
+| `cartoon` | `xsection rounded|oval|barbell, width F, thickness F, pipe F, trace on|off` | cartoon cross-section style, scale factors (1 = default) and whether coils and helices pass through the Cα atoms (default on; strands are always smoothed) |
 
 ## `setting` のキー（setting.json に保存）
 

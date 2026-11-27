@@ -45,7 +45,7 @@ pub const ViewSettings = struct {
     cartoon_width: f32 = 1.0,
     cartoon_thickness: f32 = 1.0,
     cartoon_pipe: f32 = 1.0,
-    /// Ribbon through the Cα atoms (false: smoothed coils and strands).
+    /// Coils and helices through the Cα atoms (false: coils smoothed too; strands always are).
     cartoon_trace: bool = true,
     ao_radius: f32 = 5.0,
     ao_strength: f32 = 1.0,

@@ -66,7 +66,7 @@ pub const set_keys = [_]struct { key: []const u8, values: []const u8, desc: []co
     .{ .key = "shadows", .values = "on|off", .desc = "shadows (stored; not rendered yet)" },
     .{ .key = "quality", .values = "low|medium|high", .desc = "rendering quality: low = no AO/FXAA, medium = 8 AO samples, high = 16" },
     .{ .key = "lighting", .values = "full|soft|flat", .desc = "lighting model (flat suits publication figures)" },
-    .{ .key = "cartoon", .values = "xsection rounded|oval|barbell, width F, thickness F, pipe F, trace on|off", .desc = "cartoon cross-section style, scale factors (1 = default) and whether the ribbon passes through the Cα atoms (default on)" },
+    .{ .key = "cartoon", .values = "xsection rounded|oval|barbell, width F, thickness F, pipe F, trace on|off", .desc = "cartoon cross-section style, scale factors (1 = default) and whether coils and helices pass through the Cα atoms (default on; strands are always smoothed)" },
 };
 
 pub fn setKeyList(buf: [][]const u8) []const []const u8 {
