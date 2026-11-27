@@ -221,6 +221,13 @@ pub fn splitterLine(axis: Axis, pos: Vec2, length: f32, st: SplitterState, scale
     }
 }
 
+/// Tooltip for the last item after the hover delay (style.HoverDelayNormal). Returns true while
+/// the item is hovered at all, so the caller keeps rendering until the tooltip appears.
+pub fn itemTooltip(font: [*c]c.ImFont, text: []const u8) bool {
+    if (c.igIsItemHovered(c.ImGuiHoveredFlags_DelayNormal)) tooltip(font, text);
+    return c.igIsItemHovered(0);
+}
+
 /// Tooltip in the UI font one step larger than the panels (theme.font_tooltip).
 pub fn tooltip(font: [*c]c.ImFont, text: []const u8) void {
     if (!c.igBeginTooltip()) return;
@@ -268,6 +275,7 @@ pub const Icon = enum {
     chevron_down,
     minimize,
     maximize,
+    info, // circled "i"
 };
 
 /// Draw `icon` inside the `size`×`size` box at `pos` (screen px) in `col`.
@@ -352,6 +360,11 @@ pub fn icon(dl: [*c]c.ImDrawList, which: Icon, pos: Vec2, size: f32, col: c.ImU3
         .chevron_down => {
             c.ImDrawList_AddLine(dl, p.at(4, 6.5), p.at(8, 10.5), col, th, 0);
             c.ImDrawList_AddLine(dl, p.at(8, 10.5), p.at(12, 6.5), col, th, 0);
+        },
+        .info => {
+            c.ImDrawList_AddCircle(dl, p.at(8, 8), 6 * k, col, 0, th, 0);
+            c.ImDrawList_AddLine(dl, p.at(8, 7), p.at(8, 11.5), col, th, 0);
+            c.ImDrawList_AddCircleFilled(dl, p.at(8, 4.8), 0.9 * k, col, 0);
         },
         .minimize => c.ImDrawList_AddLine(dl, p.at(3.5, 8.5), p.at(12.5, 8.5), col, th, 0),
         .maximize => c.ImDrawList_AddRect(dl, p.at(3.5, 3.5), p.at(12.5, 12.5), col, 0, th, 0),

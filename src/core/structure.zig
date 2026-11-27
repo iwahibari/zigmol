@@ -350,6 +350,68 @@ pub const Builder = struct {
     }
 };
 
+/// A break in a polymer chain: backbone atoms (CA, or P for nucleic acids) of two consecutive
+/// polymer residues whose sequence numbers jump or that lie too far apart (missing residues
+/// in a crystal structure). The view joins them with a dashed line.
+pub const Gap = struct { a: u32, b: u32 };
+
+fn backboneAtom(s: *const Structure, r: *const Residue) ?u32 {
+    var p: ?u32 = null;
+    for (r.atom_start..r.atom_start + r.atom_count) |i| {
+        const name = s.atomName(i);
+        if (std.mem.eql(u8, name, "CA") and s.atom_element[i] == 6) return @intCast(i);
+        if (std.mem.eql(u8, name, "P")) p = @intCast(i);
+    }
+    return p;
+}
+
+/// Chain breaks between consecutive standard residues of each chain (caller frees).
+pub fn chainGaps(s: *const Structure, gpa: std.mem.Allocator) ![]Gap {
+    var out: std.ArrayList(Gap) = .empty;
+    errdefer out.deinit(gpa);
+    for (s.chains) |*ch| {
+        var prev: ?*const Residue = null;
+        var prev_atom: u32 = 0;
+        for (ch.residue_start..ch.residue_start + ch.residue_count) |ri| {
+            const r = &s.residues[ri];
+            if (!r.is_standard) continue;
+            const atom = backboneAtom(s, r) orelse continue;
+            if (prev) |pr| {
+                const nucleic = std.mem.eql(u8, s.atomName(atom), "P");
+                const pa = s.atomPos(prev_atom);
+                const pb = s.atomPos(atom);
+                const d = @sqrt((pa[0] - pb[0]) * (pa[0] - pb[0]) + (pa[1] - pb[1]) * (pa[1] - pb[1]) + (pa[2] - pb[2]) * (pa[2] - pb[2]));
+                const max_d: f32 = if (nucleic) 10.0 else 4.5;
+                if (r.seq - pr.seq > 1 or d > max_d) try out.append(gpa, .{ .a = prev_atom, .b = atom });
+            }
+            prev = r;
+            prev_atom = atom;
+        }
+    }
+    return out.toOwnedSlice(gpa);
+}
+
+test "chainGaps finds missing residues" {
+    const gpa = std.testing.allocator;
+    const pdb = @import("../io/pdb.zig");
+    const fixtures = @import("fixtures");
+    var s = Structure.init(gpa);
+    defer s.deinit();
+    try pdb.parse(gpa, &s, fixtures.crn_pdb);
+    const none = try chainGaps(&s, gpa);
+    defer gpa.free(none);
+    try std.testing.expectEqual(@as(usize, 0), none.len);
+
+    var g = Structure.init(gpa);
+    defer g.deinit();
+    try pdb.parse(gpa, &g, fixtures.crn_gap_pdb);
+    const gaps = try chainGaps(&g, gpa);
+    defer gpa.free(gaps);
+    try std.testing.expectEqual(@as(usize, 1), gaps.len);
+    try std.testing.expectEqual(@as(i32, 9), g.residueOfAtom(gaps[0].a).seq);
+    try std.testing.expectEqual(@as(i32, 14), g.residueOfAtom(gaps[0].b).seq);
+}
+
 test "builder groups atoms into residues and chains" {
     var s = Structure.init(std.testing.allocator);
     defer s.deinit();

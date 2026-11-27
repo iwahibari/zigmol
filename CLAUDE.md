@@ -11,7 +11,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - 画面確認: zigmol <file> --frames 10 --screenshot out.ppm（GPU 読み戻し）。ピッキング確認: --pick x,y、ID バッファのダンプは環境変数 ZIGMOL_DEBUG_PICK=out.pgm。
   ドラッグ確認: --drag x0,y0,x1,y1（論理 px、フレーム 3〜23 で左ドラッグを合成し、終了後にドック幅をログに出す）
 - コマンド確認: zigmol <file> --cmd "select :1-10; color sel red" --frames 6 --ui command --screenshot out.ppm
-  （--ui は view|sequence|command|terminal|log|analysis|plugin|chat|docks-closed|tabs|settings|picker|open|open-native）。
+  （--ui は view|sequence|command|terminal|log|analysis|plugin|info|chat|docks-closed|tabs|settings|picker|open|open-native）。
   テスト中は ZIGMOL_NO_SETTINGS=1 か XDG_CONFIG_HOME を一時ディレクトリにして、実際の setting.json を汚さない。
 - docs/commands.md の再生成: zig build docs（レジストリ src/cmd/commands.zig から生成。手で編集しない）
 - ゴールデン画像テスト: zig build golden（tests/golden/cases.txt をヘッドレスで描画し参照 PNG と比較。描画結果は zig-out/golden/）。
@@ -51,7 +51,11 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   確認: --ui tabs（2 タブで起動）、ヘッドレスは CI の tabs.log を参照。
 - 3D ビューのホバーはピック（renderer.pick、ポインタが動いたときだけ）で残基・原子名をツールチップに出す。
   リボン表示（cartoon のみ）の原子をクリックすると残基全体を選択する（app.cartoonOnly）。選択色は scene.accent /
-  theme.selection（ビビッドな緑）。効果（AO・輪郭・深度キュー）は既定でオフ（ViewSettings と設定スキーマの両方）。
+  theme.selection（ビビッドな緑）。効果（AO・輪郭・深度キュー）は既定でオフで、セッション限定（`set`）。setting.json には
+  持たない（render.ambient_occlusion / render.outline は廃止）。欠損残基（structure.chainGaps：残基番号の飛び、または
+  CA 間 4.5 Å 超）はオーバーレイ slot 2 の破線でつなぐ（app.syncGaps）。
+- アイコンのツールチップは w.itemTooltip（0.5 s の遅延、style.HoverDelayNormal）。遅延中は ctx.keep_awake で描画を続ける。
+  左ドックの info パネル（--ui info）はレジストリのコマンド一覧（usage・説明・例）を表示する。
 - 画面構成（docs/mock、Zed 風）: 22 px ヘッダー / 左ドック（アイコンバーで view・sequence・terminal(command+shell)・log・
   analysis・plugin を切替、layout.State.panel）/ 中央（モデルのタブ＋3Dビュー）/ 右ドック（chat）/ 22 px ステータスバー。
   色と寸法は src/ui/theme.zig にモックの CSS 値をそのまま置く。ボタン・チップ・タブ・アイコンは src/ui/widgets.zig が描く。

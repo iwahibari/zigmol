@@ -155,6 +155,8 @@ pub const Ui = struct {
         style.*.FontScaleDpi = scale;
         style.*.WindowPadding = .{ .x = 10 * scale, .y = 7 * scale };
         style.*.WindowRounding = theme.tooltip_rounding * scale; // tooltips; other windows push 0
+        style.*.HoverDelayNormal = 0.5; // icon tooltips appear after half a second
+        style.*.HoverDelayShort = 0.15;
     }
 
     /// Backend part of the frame start (reads the real mouse / keyboard into ImGui's queue).

@@ -27,15 +27,15 @@ const sequence = @import("sequence.zig");
 const math = @import("../render/math.zig");
 
 /// Left dock panels (the icon bar, in this order).
-pub const Panel = enum { view, sequence, terminal, log, analysis, plugin };
+pub const Panel = enum { view, sequence, terminal, log, analysis, plugin, info };
 /// Sub-tabs of the terminal panel.
 pub const TermTab = enum { command, terminal };
 pub const Scheme = enum { chain, heteroatom, electrostatic, hydrophobic, bfactor };
 
 pub const scheme_labels = [_][]const u8{ "chain", "heteroatom", "electrostatic", "hydrophobic", "b-factor" };
 pub const scheme_commands = [_][]const u8{ "color bychain", "color byhetero", "color electrostatic", "color hydrophobic", "color bfactor" };
-pub const panel_labels = [_][]const u8{ "view", "sequence", "command / terminal", "log", "analysis", "plugin" };
-const panel_icons = [_]w.Icon{ .eye, .sequence, .terminal, .clock, .chart_doc, .puzzle };
+pub const panel_labels = [_][]const u8{ "view", "sequence", "command / terminal", "log", "analysis", "plugin", "commands" };
+const panel_icons = [_]w.Icon{ .eye, .sequence, .terminal, .clock, .chart_doc, .puzzle, .info };
 
 /// Persistent UI state (owned by the app).
 pub const State = struct {
@@ -49,6 +49,7 @@ pub const State = struct {
     input: [1024]u8 = @splat(0),
     chat_input: [1024]u8 = @splat(0),
     log_filter: [128]u8 = @splat(0),
+    info_filter: [128]u8 = @splat(0),
     show_demo: bool = false,
     picker: Picker = .{},
     settings_win: SettingsWindow = .{},
@@ -155,6 +156,8 @@ pub const Context = struct {
     ime_preedit: []const u8 = "",
     /// Input: what is under the pointer in the 3D view (residue / atom), shown as a tooltip.
     hover_text: []const u8 = "",
+    /// Output: an item with a delayed tooltip is hovered; keep rendering until it shows.
+    keep_awake: bool = false,
 };
 
 pub const Rect = struct { x: f32 = 0, y: f32 = 0, w: f32 = 0, h: f32 = 0 };
@@ -519,7 +522,7 @@ fn dockHeader(p0: w.Vec2, x1: f32, s: f32) f32 {
 }
 
 /// The 26 px cell with the dock open/close toggle. `left_side` puts its border on the right.
-fn dockToggle(id: [:0]const u8, x: f32, y: f32, open: bool, icon: w.Icon, left_side: bool, font: [*c]c.ImFont, s: f32) bool {
+fn dockToggle(ctx: *Context, id: [:0]const u8, x: f32, y: f32, open: bool, icon: w.Icon, left_side: bool, font: [*c]c.ImFont, s: f32) bool {
     const cell_w = theme.dock_toggle_w * s;
     const h = theme.bar_h * s;
     if (open) {
@@ -527,7 +530,7 @@ fn dockToggle(id: [:0]const u8, x: f32, y: f32, open: bool, icon: w.Icon, left_s
     }
     c.igSetCursorScreenPos(w.v2(x + (cell_w - 22 * s) / 2, y + (h - 1 - 20 * s) / 2));
     const clicked = w.iconButton(id, icon, false, .{ .w = 22, .h = 20, .icon_size = 15 }, s);
-    if (c.igIsItemHovered(0)) w.tooltip(font, if (open) "Hide panel" else "Show panel");
+    if (w.itemTooltip(font, if (open) "Hide panel" else "Show panel")) ctx.keep_awake = true;
     return clicked;
 }
 
@@ -551,17 +554,17 @@ fn drawLeftDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
                 st.panel = pnl;
                 if (pnl == .terminal and st.term_tab == .command) st.focus_input = true;
             }
-            if (c.igIsItemHovered(0)) w.tooltip(ctx.font_ui, label);
+            if (w.itemTooltip(ctx.font_ui, label)) ctx.keep_awake = true;
             x = c.igGetItemRectMax().x + 3 * s;
         }
     }
-    if (dockToggle("##left-toggle", toggle_x, p0.y, st.left_open, .sidebar_left, true, ctx.font_ui, s)) st.left_open = !st.left_open;
+    if (dockToggle(ctx, "##left-toggle", toggle_x, p0.y, st.left_open, .sidebar_left, true, ctx.font_ui, s)) st.left_open = !st.left_open;
     if (!st.left_open) return;
 
     // body (stops short of the splitter band so the splitter keeps the hover)
     const pad: f32 = switch (st.panel) {
         .view, .sequence => theme.dock_pad,
-        .terminal, .log => 0,
+        .terminal, .log, .info => 0,
         .analysis, .plugin => 4,
     };
     const inner = w.v2(p1.x - @floor(theme.splitter_w * s / 2), p1.y);
@@ -569,6 +572,7 @@ fn drawLeftDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     switch (st.panel) {
         .terminal => drawTerminalPanel(ctx, w.v2(p0.x, body_y), inner),
         .log => drawLogPanel(ctx, w.v2(p0.x, body_y), inner),
+        .info => drawInfoPanel(ctx, w.v2(p0.x, body_y), inner),
         else => {
             c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(pad * s, pad * s));
             if (c.igBeginChild_Str("##left-body", w.v2(inner.x - p0.x, p1.y - body_y), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags)) {
@@ -580,7 +584,7 @@ fn drawLeftDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
                     },
                     .analysis => drawAnalysisPanel(ctx),
                     .plugin => drawPluginPanel(ctx),
-                    .terminal, .log => {},
+                    .terminal, .log, .info => {},
                 }
             }
             c.igEndChild();
@@ -1015,7 +1019,7 @@ fn drawPluginPanel(ctx: *Context) void {
 // ---------------------------------------------------------------- terminal / log panels
 
 /// The 26 px input bar at the bottom of the command transcript and the log (editor bg, top border, "> ").
-fn drawInputBar(ctx: *Context, p0: w.Vec2, p1: w.Vec2, kind: enum { command, filter }) void {
+fn drawInputBar(ctx: *Context, p0: w.Vec2, p1: w.Vec2, kind: enum { command, filter, info_filter }) void {
     const s = ctx.scale;
     const st = ctx.state;
     w.rect(p0, p1, theme.field_bg, 255, 0);
@@ -1033,6 +1037,7 @@ fn drawInputBar(ctx: *Context, p0: w.Vec2, p1: w.Vec2, kind: enum { command, fil
     defer c.igPopStyleColor(3);
     switch (kind) {
         .filter => _ = c.igInputTextWithHint("##logfilter", "filter log", &st.log_filter, st.log_filter.len, 0, null, null),
+        .info_filter => _ = c.igInputTextWithHint("##infofilter", "filter commands", &st.info_filter, st.info_filter.len, 0, null, null),
         .command => {
             if (st.focus_input) {
                 c.igSetKeyboardFocusHere(0);
@@ -1155,6 +1160,81 @@ fn drawLogLines(ctx: *Context) void {
     c.igPopTextWrapPos();
     w.popFont();
     if (c.igGetScrollY() >= c.igGetScrollMaxY() - 1) c.igSetScrollHereY(1.0);
+}
+
+/// Command reference: every registered command (and plugin commands) with usage, summary and examples.
+fn drawInfoPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
+    const s = ctx.scale;
+    const input_h = theme.input_h * s;
+    c.igSetCursorScreenPos(p0);
+    c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(12 * s, 10 * s));
+    if (c.igBeginChild_Str("##info-body", w.v2(p1.x - p0.x, @max(1, p1.y - input_h - p0.y)), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags)) {
+        drawCommandReference(ctx);
+    }
+    c.igEndChild();
+    c.igPopStyleVar(1);
+    drawInputBar(ctx, w.v2(p0.x, p1.y - input_h), p1, .info_filter);
+}
+
+fn drawCommandReference(ctx: *Context) void {
+    const s = ctx.scale;
+    const filter = std.mem.sliceTo(&ctx.state.info_filter, 0);
+    const x0 = c.igGetCursorScreenPos().x;
+    const x1 = x0 + c.igGetContentRegionAvail().x;
+    const wrap_x = x1 - c.igGetWindowPos().x;
+    var shown: usize = 0;
+    for (ctx.engine.registry.commands) |cmd| {
+        if (filter.len > 0 and !containsIgnoreCase(cmd.name, filter) and !containsIgnoreCase(cmd.summary, filter) and !containsIgnoreCase(cmd.usage, filter)) continue;
+        if (shown > 0) {
+            const y = c.igGetCursorScreenPos().y + 6 * s;
+            w.hline(x0, x1, y, theme.border_soft);
+            c.igDummy(w.v2(0, 12 * s));
+        }
+        shown += 1;
+        w.pushFont(ctx.font_mono, theme.font_mono);
+        w.textColored(theme.white, cmd.name);
+        w.popFont();
+        c.igSameLine(0, 10 * s);
+        w.pushFont(ctx.font_mono, theme.font_small);
+        c.igPushTextWrapPos(wrap_x);
+        w.textColored(theme.text_dim, cmd.usage);
+        c.igPopTextWrapPos();
+        w.popFont();
+        w.pushFont(ctx.font_ui, theme.font_small);
+        c.igPushTextWrapPos(wrap_x);
+        w.textColored(theme.text_muted, cmd.summary);
+        c.igPopTextWrapPos();
+        w.popFont();
+        if (cmd.examples.len > 0) {
+            w.pushFont(ctx.font_mono, theme.font_small);
+            for (cmd.examples) |ex| {
+                w.textColored(theme.text_dim, "  ");
+                c.igSameLine(0, 0);
+                w.textColored(theme.text_soft, ex);
+            }
+            w.popFont();
+        }
+    }
+    for (ctx.engine.dynamic.items) |d| {
+        if (filter.len > 0 and !containsIgnoreCase(d.name, filter) and !containsIgnoreCase(d.description, filter)) continue;
+        if (shown > 0) {
+            const y = c.igGetCursorScreenPos().y + 6 * s;
+            w.hline(x0, x1, y, theme.border_soft);
+            c.igDummy(w.v2(0, 12 * s));
+        }
+        shown += 1;
+        w.pushFont(ctx.font_mono, theme.font_mono);
+        w.textColored(theme.white, d.name);
+        w.popFont();
+        c.igSameLine(0, 10 * s);
+        w.pushFont(ctx.font_ui, theme.font_small);
+        w.textColored(theme.text_dim, "plugin");
+        c.igPushTextWrapPos(wrap_x);
+        w.textColored(theme.text_muted, d.description);
+        c.igPopTextWrapPos();
+        w.popFont();
+    }
+    c.igDummy(w.v2(0, 8 * s));
 }
 
 fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
@@ -1468,7 +1548,7 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     if (w.iconButton("##open-tab", .plus, false, .{ .w = 22, .h = 18, .icon_size = 12 }, s)) {
         if (ctx.engine.run(.gui, "tab new").ok) menuAction(ctx, "@open");
     }
-    if (c.igIsItemHovered(0)) w.tooltip(ctx.font_ui, "New tab");
+    if (w.itemTooltip(ctx.font_ui, "New tab")) ctx.keep_awake = true;
 
     drawView(ctx, w.v2(p0.x, strip_y1), p1);
 }
@@ -1546,7 +1626,7 @@ fn drawRightDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const chat = ctx.chat;
     w.rect(p0, p1, theme.app_bg, 255, 0);
     const body_y = dockHeader(p0, p1.x, s);
-    if (dockToggle("##right-toggle", p0.x, p0.y, st.right_open, .sidebar_right, false, ctx.font_ui, s)) st.right_open = !st.right_open;
+    if (dockToggle(ctx, "##right-toggle", p0.x, p0.y, st.right_open, .sidebar_right, false, ctx.font_ui, s)) st.right_open = !st.right_open;
     if (!st.right_open) return;
 
     // header actions, right-aligned: new thread, more
@@ -1554,7 +1634,7 @@ fn drawRightDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     var bx = p1.x - 6 * s - theme.icon_btn_w * s;
     c.igSetCursorScreenPos(w.v2(bx, by));
     if (w.iconButton("##chat-more", .dots, false, .{}, s)) _ = c.igOpenPopup_Str("##chat-more-menu", 0);
-    if (c.igIsItemHovered(0)) w.tooltip(ctx.font_ui, "More");
+    if (w.itemTooltip(ctx.font_ui, "More")) ctx.keep_awake = true;
     c.igSetNextWindowPos(w.v2(p1.x - 6 * s, body_y), c.ImGuiCond_Always, w.v2(1, 0));
     c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(0, 2 * s));
     c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.border, 1));
@@ -1588,7 +1668,7 @@ fn drawRightDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     bx -= 4 * s + theme.icon_btn_w * s;
     c.igSetCursorScreenPos(w.v2(bx, by));
     if (w.iconButton("##chat-new", .plus, false, .{ .icon_size = 13 }, s)) chat.clear();
-    if (c.igIsItemHovered(0)) w.tooltip(ctx.font_ui, "New thread");
+    if (w.itemTooltip(ctx.font_ui, "New thread")) ctx.keep_awake = true;
 
     // body (transcript) above the composer
     const composer_h = theme.composer_h * s;
@@ -1927,7 +2007,7 @@ fn drawComposer(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     c.igPopClipRect();
     w.icon(dl, .chevron_down, w.v2(c.igGetItemRectMax().x - 14 * s, chip_pos.y + (theme.chip_h * s - 10 * s) / 2), 10 * s, theme.col32(if (chip_hover) theme.white else theme.text_soft, 255), s);
     if (chip_clicked) st.chat_show_login = !st.chat_show_login;
-    if (chip_hover) w.tooltip(ctx.font_ui, "Provider and login");
+    if (w.itemTooltip(ctx.font_ui, "Provider and login")) ctx.keep_awake = true;
 
     // send / stop
     c.igSetCursorScreenPos(w.v2(p1.x - pad_x - 24 * s, row_y + (row_h - 22 * s) / 2));

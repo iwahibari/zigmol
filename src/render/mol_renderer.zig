@@ -116,7 +116,8 @@ pub const MolRenderer = struct {
     pick_mesh: c.WGPURenderPipeline,
     pipe_overlay: c.WGPURenderPipeline,
     /// Colored triangle meshes drawn after the models: 0 = plugin geometry, 1 = measurements.
-    extras: [2]ExtraMesh = .{ .{}, .{} },
+    /// Overlay meshes: 0 plugin geometry, 1 measurements, 2 chain-break dashes.
+    extras: [3]ExtraMesh = .{ .{}, .{}, .{} },
     pick_tex: c.WGPUTexture = null,
     pick_view: c.WGPUTextureView = null,
     pick_w: u32 = 0,
