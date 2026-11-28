@@ -56,7 +56,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   CA 間 4.5 Å 超）はオーバーレイ slot 2 の破線でつなぐ（app.syncGaps）。
 - 二次構造は src/core/ss.zig: ファイルの記述がなければ DSSP（橋→はしご・バルジ→E/B、n ターン→H/G/I、T、S）。
   residue.ss_code に文字、residue.ss は描画用（H/G/I→helix、E→strand）。cartoon は既定で Cα を通る
-  （`set cartoon trace off` で従来の平滑化）。
+  （`set cartoon trace off` で従来の平滑化）。cartoon の断面頂点（cartoon.resample）は弧長＋曲がり角（turn_weight）で配り、
+  丸い縁に頂点を集める。既定は残基あたり 16 サンプル × 断面 32 頂点（2,000 残基超から段階的に落とす、Options.forResidueCount）。
 - アイコンのツールチップは w.itemTooltip（0.5 s の遅延、style.HoverDelayNormal）。遅延中は ctx.keep_awake で描画を続ける。
   左ドックの info パネル（--ui info）はレジストリのコマンド一覧（usage・説明・例）を表示する。
 - Setting メニューはドロップダウン（ライトテーマのトグル、setting.json のパスをコピー、Open settings）。設定画面は

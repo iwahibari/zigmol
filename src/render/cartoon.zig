@@ -42,9 +42,9 @@ pub const Xsection = enum { rounded, oval, barbell };
 
 pub const Options = struct {
     /// Spline samples per residue (even, so arrow bases fall on a sample).
-    samples: u32 = 10,
+    samples: u32 = 16,
     /// Vertices around the cross-section (multiple of 4).
-    ring: u32 = 24,
+    ring: u32 = 32,
     xsection: Xsection = .rounded,
     helix_width: f32 = 2.3,
     strand_width: f32 = 2.1,
@@ -66,6 +66,7 @@ pub const Options = struct {
         if (n > 100_000) return .{ .samples = 2, .ring = 8 };
         if (n > 20_000) return .{ .samples = 4, .ring = 12 };
         if (n > 5_000) return .{ .samples = 6, .ring = 16 };
+        if (n > 2_000) return .{ .samples = 10, .ring = 24 };
         return .{};
     }
 };
@@ -161,26 +162,32 @@ const Section = struct {
     pipe: f32,
 };
 
-/// Resample a closed outline polyline into `n` points at equal arc length,
-/// starting at the point of the outline nearest to angle 0 (+x axis).
+/// Weight of the turning angle against the arc length when placing ring vertices: a circle
+/// stays uniform, while a ribbon spends most of its vertices on the rounded edges (where the
+/// silhouette and shading bend) instead of the flat faces.
+const turn_weight: f32 = 1.5;
+
+/// Resample a closed outline polyline into `n` points, starting at +x. Points are spread by
+/// arc length plus turning angle (`turn_weight`), so corners get dense vertices.
 fn resample(outline: []const ProfilePoint, out: []ProfilePoint) void {
     const n = out.len;
     const m = outline.len;
-    var total: f32 = 0;
+    var length: f32 = 0;
+    var turning: f32 = 0;
     for (0..m) |i| {
-        const a = outline[i];
-        const b = outline[(i + 1) % m];
-        total += @sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+        length += segLen(outline, i);
+        turning += segTurn(outline, i);
     }
+    const total = 1.0 + turn_weight;
     var seg: usize = 0;
     var seg_start: f32 = 0;
-    var seg_len = segLen(outline, 0);
+    var seg_len = segMeasure(outline, 0, length, turning);
     for (0..n) |k| {
         const target = total * @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(n));
         while (seg_start + seg_len < target and seg + 1 < m) {
             seg_start += seg_len;
             seg += 1;
-            seg_len = segLen(outline, seg);
+            seg_len = segMeasure(outline, seg, length, turning);
         }
         const a = outline[seg];
         const b = outline[(seg + 1) % m];
@@ -200,6 +207,20 @@ fn segLen(outline: []const ProfilePoint, i: usize) f32 {
     const a = outline[i];
     const b = outline[(i + 1) % outline.len];
     return @sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+}
+
+/// Angle between the outward normals at the ends of segment `i` (how much the outline turns).
+fn segTurn(outline: []const ProfilePoint, i: usize) f32 {
+    const a = outline[i];
+    const b = outline[(i + 1) % outline.len];
+    return std.math.acos(std.math.clamp(a.nx * b.nx + a.ny * b.ny, -1, 1));
+}
+
+/// Normalized measure of segment `i`: its share of the perimeter plus its share of the turning.
+fn segMeasure(outline: []const ProfilePoint, i: usize, length: f32, turning: f32) f32 {
+    const by_len = if (length > 1e-9) segLen(outline, i) / length else 0;
+    const by_turn = if (turning > 1e-9) segTurn(outline, i) / turning else 0;
+    return by_len + turn_weight * by_turn;
 }
 
 const outline_max = 160;
@@ -723,8 +744,8 @@ test "crambin cartoon mesh" {
     @memset(s.atom_repr, .{ .cartoon = true });
     var mesh = try build(gpa, &s, .{});
     defer mesh.deinit(gpa);
-    // 46 residues × 10 samples × 24 ring (+ caps, arrow bases) ≈ 11k vertices
-    try std.testing.expect(mesh.vertices.items.len > 10000 and mesh.vertices.items.len < 13000);
+    // 46 residues × 16 samples × 32 ring (+ caps, arrow bases) ≈ 24k vertices
+    try std.testing.expect(mesh.vertices.items.len > 23000 and mesh.vertices.items.len < 28000);
     try std.testing.expect(mesh.indices.items.len % 3 == 0);
     for (mesh.vertices.items) |v| {
         for (v.pos) |x| try std.testing.expect(std.math.isFinite(x));
@@ -758,7 +779,7 @@ test "ring widths never pinch along a strand" {
     }
     var mesh: Mesh = .{};
     defer mesh.deinit(gpa);
-    var ext = Extruder.init(gpa, .{});
+    var ext = Extruder.init(gpa, .{ .samples = 10, .ring = 24 });
     defer ext.deinit();
     try ext.flush(&mesh, &pts);
     // every ring (24 vertices) of the first 5 residues spans the full strand width
