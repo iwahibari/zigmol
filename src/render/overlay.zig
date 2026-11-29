@@ -54,7 +54,7 @@ pub fn addBatch(gpa: std.mem.Allocator, mesh: *Mesh, kind: Kind, data: []const f
     }
 }
 
-/// Dashed line from `a` to `b` (dash/gap lengths in Å).
+/// Dashed line from `a` to `b` (dash/gap lengths in Å). Each dash is a closed 12-sided tube.
 pub fn addDashes(gpa: std.mem.Allocator, mesh: *Mesh, a: Vec3, b: Vec3, r: f32, dash: f32, gap: f32, color: u32) !void {
     const total = math.length(b - a);
     if (total < 1e-4) return;
@@ -62,12 +62,18 @@ pub fn addDashes(gpa: std.mem.Allocator, mesh: *Mesh, a: Vec3, b: Vec3, r: f32, 
     var t: f32 = 0;
     while (t < total) : (t += dash + gap) {
         const t1 = @min(t + dash, total);
-        try addCylinder(gpa, mesh, a + math.scale(dir, t), a + math.scale(dir, t1), r, color);
+        try addTube(gpa, mesh, a + math.scale(dir, t), a + math.scale(dir, t1), r, 12, color);
     }
 }
 
-/// Six-sided prism from `a` to `b`.
+/// Six-sided closed prism from `a` to `b` (plugin lines).
 pub fn addCylinder(gpa: std.mem.Allocator, mesh: *Mesh, a: Vec3, b: Vec3, r: f32, color: u32) !void {
+    try addTube(gpa, mesh, a, b, r, 6, color);
+}
+
+/// Closed tube from `a` to `b` with `sides` facets and flat caps on both ends, so the
+/// inside is never visible (the overlay pipeline does not cull back faces).
+pub fn addTube(gpa: std.mem.Allocator, mesh: *Mesh, a: Vec3, b: Vec3, r: f32, sides: u32, color: u32) !void {
     const axis = b - a;
     if (math.dot(axis, axis) < 1e-10) return;
     const t = math.normalize(axis);
@@ -75,8 +81,8 @@ pub fn addCylinder(gpa: std.mem.Allocator, mesh: *Mesh, a: Vec3, b: Vec3, r: f32
     if (math.dot(x, x) < 1e-6) x = math.cross(t, .{ 0, 1, 0 });
     x = math.normalize(x);
     const y = math.cross(t, x);
-    const sides = 6;
     const base: u32 = @intCast(mesh.vertices.items.len);
+    // side ring: 2 vertices per facet (a-end, b-end) with radial normals
     for (0..sides) |k| {
         const ang = 2.0 * std.math.pi * @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(sides));
         const n = math.scale(x, @cos(ang)) + math.scale(y, @sin(ang));
@@ -89,6 +95,21 @@ pub fn addCylinder(gpa: std.mem.Allocator, mesh: *Mesh, a: Vec3, b: Vec3, r: f32
         const k0: u32 = @intCast(k);
         const k1: u32 = @intCast((k + 1) % sides);
         try mesh.indices.appendSlice(gpa, &.{ base + 2 * k0, base + 2 * k0 + 1, base + 2 * k1, base + 2 * k1, base + 2 * k0 + 1, base + 2 * k1 + 1 });
+    }
+    // caps: center + rim vertices with the axial normal, one fan per end
+    for ([_]struct { c: Vec3, n: Vec3 }{ .{ .c = a, .n = -t }, .{ .c = b, .n = t } }) |cap| {
+        const cb: u32 = @intCast(mesh.vertices.items.len);
+        try mesh.vertices.append(gpa, .{ .pos = .{ cap.c[0], cap.c[1], cap.c[2] }, .normal = .{ cap.n[0], cap.n[1], cap.n[2] }, .color = color });
+        for (0..sides) |k| {
+            const ang = 2.0 * std.math.pi * @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(sides));
+            const p = cap.c + math.scale(math.scale(x, @cos(ang)) + math.scale(y, @sin(ang)), r);
+            try mesh.vertices.append(gpa, .{ .pos = .{ p[0], p[1], p[2] }, .normal = .{ cap.n[0], cap.n[1], cap.n[2] }, .color = color });
+        }
+        for (0..sides) |k| {
+            const k0: u32 = @intCast(k);
+            const k1: u32 = @intCast((k + 1) % sides);
+            try mesh.indices.appendSlice(gpa, &.{ cb, cb + 1 + k0, cb + 1 + k1 });
+        }
     }
 }
 
@@ -120,9 +141,38 @@ test "overlay batches produce triangle meshes" {
     var m: Mesh = .{};
     defer m.deinit(gpa);
     try addBatch(gpa, &m, .lines, &.{ 0, 0, 0, 1, 0, 0, 5, 5, 5, 5, 6, 5 }, 0xff0000ff);
-    try std.testing.expectEqual(@as(usize, 24), m.vertices.items.len);
+    // per line: 12 side vertices + 2 caps × (center + 6 rim)
+    try std.testing.expectEqual(@as(usize, 2 * (12 + 14)), m.vertices.items.len);
     try addBatch(gpa, &m, .spheres, &.{ 0, 0, 0, 1.5 }, 0xff00ff00);
     try addBatch(gpa, &m, .triangles, &.{ 0, 0, 0, 1, 0, 0, 0, 1, 0 }, 0xffffffff);
     try std.testing.expect(m.indices.items.len % 3 == 0);
     for (m.indices.items) |i| try std.testing.expect(i < m.vertices.items.len);
+}
+
+test "tubes are closed: every edge is shared by exactly two triangles" {
+    const gpa = std.testing.allocator;
+    var m: Mesh = .{};
+    defer m.deinit(gpa);
+    try addDashes(gpa, &m, .{ 0, 0, 0 }, .{ 1, 0, 0 }, 0.3, 1.0, 0.5, 0xffffffff);
+    // caps duplicate rim positions, so compare edges by position rather than index
+    const Key = struct { a: [3]f32, b: [3]f32 };
+    var edges: std.ArrayList(Key) = .empty;
+    defer edges.deinit(gpa);
+    var k: usize = 0;
+    while (k + 3 <= m.indices.items.len) : (k += 3) {
+        const tri = m.indices.items[k .. k + 3];
+        for (0..3) |e| {
+            const pa = m.vertices.items[tri[e]].pos;
+            const pb = m.vertices.items[tri[(e + 1) % 3]].pos;
+            try edges.append(gpa, .{ .a = pa, .b = pb });
+        }
+    }
+    for (edges.items) |e| {
+        var shared: usize = 0;
+        for (edges.items) |f| {
+            if (std.meta.eql(e.a, f.a) and std.meta.eql(e.b, f.b)) shared += 1;
+            if (std.meta.eql(e.a, f.b) and std.meta.eql(e.b, f.a)) shared += 1;
+        }
+        try std.testing.expectEqual(@as(usize, 2), shared);
+    }
 }
