@@ -229,6 +229,8 @@ pub const black = hex("#000000");
 /// Layout metrics (logical pixels; scaled by UI scale at runtime).
 pub const menubar_h: f32 = 28;
 pub const footer_h: f32 = 24;
+/// Model info line under the center tabs.
+pub const info_h: f32 = 20;
 pub const bar_h: f32 = 26;
 pub const tab_h: f32 = 26;
 pub const tab_min_w: f32 = 112;

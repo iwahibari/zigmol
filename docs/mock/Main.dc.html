@@ -82,7 +82,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 <div style="flex: 1; min-width: 0; display: {{leftInnerDisplay}}; align-items: center; gap: 2px; padding: 0 5px; overflow: hidden">
 <button type="button" class="ib {{lv.view}}" aria-label="view" sc-camel-on-click="{{showView}}"><svg aria-hidden="true" width="16" height="16" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z"></path><circle cx="8" cy="8" r="2"></circle></svg></button>
 <button type="button" class="ib {{lv.sequence}}" aria-label="sequence" sc-camel-on-click="{{showSequence}}"><svg aria-hidden="true" width="16" height="16" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M2 4.5h3M6.5 4.5h3M11 4.5h3M2 8h3M6.5 8h3M11 8h3M2 11.5h3M6.5 11.5h3"></path></svg></button>
-<button type="button" class="ib {{lv.terminal}}" aria-label="command と terminal" sc-camel-on-click="{{showTerminal}}"><svg aria-hidden="true" width="16" height="16" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"></rect><path d="M4.5 6l2 2-2 2M8 10h3"></path></svg></button>
+<button type="button" class="ib {{lv.command}}" aria-label="command" sc-camel-on-click="{{showCommand}}"><svg aria-hidden="true" width="16" height="16" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5l4 3.5-4 3.5M8.5 12h5"></path></svg></button>
+<button type="button" class="ib {{lv.terminal}}" aria-label="terminal" sc-camel-on-click="{{showTerminal}}"><svg aria-hidden="true" width="16" height="16" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"></rect><path d="M4.5 6l2 2-2 2M8 10h3"></path></svg></button>
 <button type="button" class="ib {{lv.log}}" aria-label="log" sc-camel-on-click="{{showLog}}"><svg aria-hidden="true" width="16" height="16" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"></circle><path d="M8 4.5V8l2.5 1.5"></path></svg></button>
 <button type="button" class="ib {{lv.analysis}}" aria-label="analysis" sc-camel-on-click="{{showAnalysis}}"><svg aria-hidden="true" width="16" height="16" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 1.5h5.5L13 5v9.5H4z"></path><path d="M6.5 12V9.5M8.5 12V7M10.5 12v-1.5"></path></svg></button>
 <button type="button" class="ib {{lv.plugin}}" aria-label="plugin" sc-camel-on-click="{{showPlugin}}"><svg aria-hidden="true" width="16" height="16" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><path d="M6 3.5a1.5 1.5 0 013 0V5h3v3h1.2a1.5 1.5 0 010 3H12v3H9v-1.2a1.5 1.5 0 00-3 0V14H3v-3h1.2a1.5 1.5 0 000-3H3V5h3z"></path></svg></button>
@@ -139,12 +140,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 </div>
 </sc-if>
 
-<sc-if value="{{isTerminal}}" hint-placeholder-val="{{false}}">
-<div style="flex: 1; min-height: 0; display: flex; flex-direction: column">
-<div style="display: flex; gap: 2px; padding: 6px 8px; border-bottom: 1px solid #555555; flex: none">
-<sc-for list="{{termTabs}}" as="t" hint-placeholder-count="2"><button type="button" class="chip {{t.cls}}" sc-camel-on-click="{{t.pick}}">{{t.label}}</button></sc-for>
-</div>
-<sc-if value="{{isCmd}}" hint-placeholder-val="{{true}}">
+<sc-if value="{{isCommand}}" hint-placeholder-val="{{false}}">
 <div style="flex: 1; min-height: 0; display: flex; flex-direction: column">
 <div class="scroll" style="flex: 1; min-height: 0; overflow: auto; padding: 8px 10px; font-family: 'JetBrains Mono', monospace; font-size: 11.5px; line-height: 1.6">
 <div><span style="color: #b0b0b0">&gt; </span>open test1.cif</div>
@@ -157,13 +153,10 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 <div style="color: #ff9a92">  unknown command 'colr'</div>
 <div style="color: #ff9a92">  did you mean 'color'?</div>
 </div>
-<form sc-camel-on-submit="{{noop}}" style="display: flex; align-items: center; gap: 6px; margin: 0; height: 26px; padding: 0 10px; background: #1e1e1e; border-top: 1px solid #bdbdbd; flex: none">
-<span aria-hidden="true" style="color: #b0b0b0; font-family: 'JetBrains Mono', monospace">&gt;</span>
-<input type="text" aria-label="コマンドを入力" placeholder="color /A:10-50 red" style="flex: 1; min-width: 0; height: 22px; background: none; border: 0; color: #ececec; font-family: 'JetBrains Mono', monospace; font-size: 11.5px">
-</form>
 </div>
 </sc-if>
-<sc-if value="{{isShell}}" hint-placeholder-val="{{false}}">
+<sc-if value="{{isTerminal}}" hint-placeholder-val="{{false}}">
+<div style="flex: 1; min-height: 0; display: flex; flex-direction: column">
 <div class="scroll" style="flex: 1; min-height: 0; overflow: auto; padding: 8px 10px; background: #1e1e1e; font-family: 'JetBrains Mono', monospace; font-size: 11.5px; line-height: 1.6">
 <div style="margin-bottom: 6px; color: #b0b0b0; font-family: 'Inter', 'Noto Sans JP', sans-serif; font-size: 11px">OS既定のシェル（例：bash。Windows では PowerShell）</div>
 <div><span style="color: #9fd89f">user@lab</span>:<span style="color: #9cc4ff">~/data</span>$ ls</div>
@@ -172,7 +165,6 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 <div style="color: #d0d0d0">opened in the running window</div>
 <div><span style="color: #9fd89f">user@lab</span>:<span style="color: #9cc4ff">~/data</span>$ <span aria-hidden="true" style="display: inline-block; width: 7px; height: 13px; vertical-align: text-bottom; background: #ececec"></span></div>
 </div>
-</sc-if>
 </div>
 </sc-if>
 
@@ -220,6 +212,11 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 <div style="flex: 1; display: flex; align-items: center; padding: 0 6px; border-bottom: 1px solid #bdbdbd">
 <button type="button" class="ib" aria-label="構造を開く" style="height: 18px"><svg aria-hidden="true" width="12" height="12" sc-camel-view-box="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"><path d="M6 1v10M1 6h10"></path></svg></button>
 </div>
+</div>
+<div style="display: flex; align-items: center; gap: 14px; height: 20px; padding: 0 12px; background: #000000; border-bottom: 1px solid #555555; color: #b0b0b0; font-size: 11px; flex: none">
+<span>#1 {{fileName}}</span>
+<span>2 chains · 200 residues · 1,600 atoms</span>
+<span style="display: inline-flex; align-items: center; gap: 5px"><span style="width: 8px; height: 8px; background: {{accent}}"></span>sel {{selCount}}</span>
 </div>
 <section aria-label="3Dビュー" style="flex: 1 1 0; min-height: 200px; position: relative; background: {{bg}}">
 <div role="img" aria-label="タンパク質のカートゥーン表示" style="position: absolute; inset: 28px">
@@ -271,11 +268,13 @@ save figure.png width 3000</pre>
 
 </div>
 
-<footer style="display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; min-height: 22px; padding: 0 10px; background: #333333; border-top: 1px solid #bdbdbd; color: #b0b0b0; font-size: 11px">
-<span>#1 {{fileName}}</span>
-<span>2 chains · 200 residues</span>
-<span style="display: inline-flex; align-items: center; gap: 5px"><span style="width: 8px; height: 8px; background: {{accent}}"></span>sel {{selCount}}</span>
-<span style="margin-left: auto; display: inline-flex; align-items: center; gap: 5px"><span style="width: 6px; height: 6px; border-radius: 50%; background: #9fd89f"></span>MCP</span>
+<footer style="display: flex; align-items: center; gap: 0 14px; height: 24px; padding: 0 10px; background: #333333; border-top: 1px solid #bdbdbd; color: #b0b0b0; font-size: 11px">
+<form sc-camel-on-submit="{{noop}}" style="flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; margin: 0">
+<span aria-hidden="true" style="color: #b0b0b0; font-family: 'JetBrains Mono', monospace">&gt;</span>
+<input type="text" aria-label="コマンドを入力" placeholder="color /A:10-50 red" style="flex: 1; min-width: 0; height: 20px; background: none; border: 0; color: #ececec; font-family: 'JetBrains Mono', monospace; font-size: 11.5px">
+</form>
+<span>138 MB</span>
+<span style="display: inline-flex; align-items: center; gap: 5px"><span style="width: 6px; height: 6px; border-radius: 50%; background: #9fd89f"></span>MCP</span>
 <span>Vulkan</span>
 </footer>
 
@@ -338,7 +337,6 @@ class Component extends DCLogic {
     const panel = st.panel || 'view';
     const leftOpen = st.leftOpen !== false;
     const rightOpen = st.rightOpen !== false;
-    const term = st.term || 'command';
     const file = st.file || 'test1.cif';
     const preset = st.preset || '1';
     const scheme = st.scheme || 'chain';
@@ -518,22 +516,21 @@ class Component extends DCLogic {
       rightToggleBorder: rightOpen ? '1px solid #bdbdbd' : '0',
       toggleLeft: () => this.setState({ leftOpen: !leftOpen }),
       toggleRight: () => this.setState({ rightOpen: !rightOpen }),
-      lv: { view: on('view'), sequence: on('sequence'), terminal: on('terminal'), log: on('log'), analysis: on('analysis'), plugin: on('plugin') },
+      lv: { view: on('view'), sequence: on('sequence'), command: on('command'), terminal: on('terminal'), log: on('log'), analysis: on('analysis'), plugin: on('plugin') },
       showView: show('view'),
       showSequence: show('sequence'),
+      showCommand: show('command'),
       showTerminal: show('terminal'),
       showLog: show('log'),
       showAnalysis: show('analysis'),
       showPlugin: show('plugin'),
       isView: panel === 'view',
       isSequence: panel === 'sequence',
+      isCommand: panel === 'command',
       isTerminal: panel === 'terminal',
       isLog: panel === 'log',
       isAnalysis: panel === 'analysis',
       isPlugin: panel === 'plugin',
-      termTabs: pickers(['command', 'terminal'], term, 'term'),
-      isCmd: term === 'command',
-      isShell: term === 'terminal',
       fileTabs: pickers(['test1.cif', 'test2.cif'], file, 'file'),
       splitLeftDown: splitDown('leftW', leftOpen ? leftW : 27, 1, 200, 640),
       splitRightDown: splitDown('rightW', rightOpen ? rightW : 27, -1, 240, 720),

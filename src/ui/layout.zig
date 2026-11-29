@@ -27,15 +27,13 @@ const sequence = @import("sequence.zig");
 const math = @import("../render/math.zig");
 
 /// Left dock panels (the icon bar, in this order).
-pub const Panel = enum { view, sequence, terminal, log, analysis, plugin, info };
-/// Sub-tabs of the terminal panel.
-pub const TermTab = enum { command, terminal };
+pub const Panel = enum { view, sequence, command, terminal, log, analysis, plugin };
 pub const Scheme = enum { chain, heteroatom, electrostatic, hydrophobic, bfactor };
 
 pub const scheme_labels = [_][]const u8{ "chain", "heteroatom", "electrostatic", "hydrophobic", "b-factor" };
 pub const scheme_commands = [_][]const u8{ "color bychain", "color byhetero", "color electrostatic", "color hydrophobic", "color bfactor" };
-pub const panel_labels = [_][]const u8{ "view", "sequence", "command / terminal", "log", "analysis", "plugin", "commands" };
-const panel_icons = [_]w.Icon{ .eye, .sequence, .terminal, .clock, .chart_doc, .puzzle, .info };
+pub const panel_labels = [_][]const u8{ "view", "sequence", "command", "terminal", "log", "analysis", "plugin" };
+const panel_icons = [_]w.Icon{ .eye, .sequence, .prompt, .terminal, .clock, .chart_doc, .puzzle };
 
 /// Persistent UI state (owned by the app).
 pub const State = struct {
@@ -44,12 +42,10 @@ pub const State = struct {
     left_open: bool = true,
     right_open: bool = true,
     panel: Panel = .view,
-    term_tab: TermTab = .command,
     scheme: ?Scheme = .chain,
     input: [1024]u8 = @splat(0),
     chat_input: [1024]u8 = @splat(0),
     log_filter: [128]u8 = @splat(0),
-    info_filter: [128]u8 = @splat(0),
     show_demo: bool = false,
     picker: Picker = .{},
     settings_win: SettingsWindow = .{},
@@ -67,7 +63,7 @@ pub const State = struct {
     seq: sequence.State = .{},
     /// Command history navigation (index from the end; null = editing a new line).
     history_pos: ?usize = null,
-    /// Request keyboard focus on the command input next frame.
+    /// Request keyboard focus on the command input (status bar) next frame.
     focus_input: bool = false,
     /// Keyboard goes to the terminal (set by clicking it).
     terminal_focus: bool = false,
@@ -82,10 +78,10 @@ pub const State = struct {
 
     /// True when the shell grid is on screen (the app starts the shell the first time).
     pub fn terminalShown(st: *const State) bool {
-        return st.left_open and st.panel == .terminal and st.term_tab == .terminal;
+        return st.left_open and st.panel == .terminal;
     }
 
-    /// `--ui <name>` test hook: view|sequence|command|terminal|log|analysis|plugin|info|chat|chat-model|docks-closed|settings.
+    /// `--ui <name>` test hook: view|sequence|command|terminal|log|analysis|plugin|chat|chat-model|docks-closed|settings.
     pub fn selectUi(st: *State, name: []const u8) bool {
         if (std.mem.eql(u8, name, "docks-closed")) {
             st.left_open = false;
@@ -106,17 +102,10 @@ pub const State = struct {
             st.settings_active = true;
             return true;
         }
-        if (std.mem.eql(u8, name, "command")) {
-            st.left_open = true;
-            st.panel = .terminal;
-            st.term_tab = .command;
-            st.focus_input = true;
-            return true;
-        }
         if (std.meta.stringToEnum(Panel, name)) |p| {
             st.left_open = true;
             st.panel = p;
-            if (p == .terminal) st.term_tab = .terminal;
+            if (p == .command) st.focus_input = true;
             return true;
         }
         return false;
@@ -136,7 +125,6 @@ pub const Context = struct {
     scale: f32,
     backend_name: []const u8,
     adapter_name: []const u8,
-    fps: f32,
     rss_kb: ?u64,
     chat: *Chat,
     plugins: *PluginManager,
@@ -596,7 +584,8 @@ fn drawLeftDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
             const pnl: Panel = @fromBackingInt(@intCast(i));
             if (w.iconButton(w.fmtZ(&id_buf, "##panel-{d}", .{i}), panel_icons[i], st.panel == pnl, .{}, s)) {
                 st.panel = pnl;
-                if (pnl == .terminal and st.term_tab == .command) st.focus_input = true;
+                if (pnl == .command) st.focus_input = true;
+                if (pnl == .terminal) st.terminal_focus = true;
             }
             if (w.itemTooltip(ctx.font_ui, label)) ctx.keep_awake = true;
             x = c.igGetItemRectMax().x + 3 * s;
@@ -608,15 +597,15 @@ fn drawLeftDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     // body (stops short of the splitter band so the splitter keeps the hover)
     const pad: f32 = switch (st.panel) {
         .view, .sequence => theme.dock_pad,
-        .terminal, .log, .info => 0,
+        .command, .terminal, .log => 0,
         .analysis, .plugin => 4,
     };
     const inner = w.v2(p1.x - @floor(theme.splitter_w * s / 2), p1.y);
     c.igSetCursorScreenPos(w.v2(p0.x, body_y));
     switch (st.panel) {
-        .terminal => drawTerminalPanel(ctx, w.v2(p0.x, body_y), inner),
+        .command => drawCommandPanel(ctx, w.v2(p0.x, body_y), inner),
+        .terminal => drawShellPanel(ctx, w.v2(p0.x, body_y), inner),
         .log => drawLogPanel(ctx, w.v2(p0.x, body_y), inner),
-        .info => drawInfoPanel(ctx, w.v2(p0.x, body_y), inner),
         else => {
             c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(pad * s, pad * s));
             if (c.igBeginChild_Str("##left-body", w.v2(inner.x - p0.x, p1.y - body_y), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags)) {
@@ -628,7 +617,7 @@ fn drawLeftDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
                     },
                     .analysis => drawAnalysisPanel(ctx),
                     .plugin => drawPluginPanel(ctx),
-                    .terminal, .log, .info => {},
+                    .command, .terminal, .log => {},
                 }
             }
             c.igEndChild();
@@ -1063,7 +1052,8 @@ fn drawPluginPanel(ctx: *Context) void {
 // ---------------------------------------------------------------- terminal / log panels
 
 /// The 26 px input bar at the bottom of the command transcript and the log (editor bg, top border, "> ").
-fn drawInputBar(ctx: *Context, p0: w.Vec2, p1: w.Vec2, kind: enum { command, filter, info_filter }) void {
+/// The log panel's filter line (bottom of the panel).
+fn drawFilterBar(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
     const st = ctx.state;
     w.rect(p0, p1, theme.field_bg, 255, 0);
@@ -1071,7 +1061,7 @@ fn drawInputBar(ctx: *Context, p0: w.Vec2, p1: w.Vec2, kind: enum { command, fil
     w.pushFont(ctx.font_mono, theme.font_mono);
     defer w.popFont();
     c.igSetCursorScreenPos(w.v2(p0.x + 12 * s, p0.y + ((p1.y - p0.y) - c.igGetTextLineHeight()) / 2));
-    w.textColored(theme.text_muted, if (kind == .command) ">" else "/");
+    w.textColored(theme.text_muted, "/");
     const field_x0 = c.igGetItemRectMax().x + 6 * s;
     c.igSetCursorScreenPos(w.v2(field_x0, p0.y + ((p1.y - p0.y) - c.igGetFrameHeight()) / 2));
     c.igSetNextItemWidth(p1.x - 8 * s - field_x0);
@@ -1079,67 +1069,62 @@ fn drawInputBar(ctx: *Context, p0: w.Vec2, p1: w.Vec2, kind: enum { command, fil
     c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBgHovered, theme.vec4(theme.field_bg, 0));
     c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBgActive, theme.vec4(theme.field_bg, 0));
     defer c.igPopStyleColor(3);
-    switch (kind) {
-        .filter => _ = c.igInputTextWithHint("##logfilter", "filter log", &st.log_filter, st.log_filter.len, 0, null, null),
-        .info_filter => _ = c.igInputTextWithHint("##infofilter", "filter commands", &st.info_filter, st.info_filter.len, 0, null, null),
-        .command => {
-            if (st.focus_input) {
-                c.igSetKeyboardFocusHere(0);
-                st.focus_input = false;
-            }
-            const flags: c_int = c.ImGuiInputTextFlags_EnterReturnsTrue | c.ImGuiInputTextFlags_CallbackHistory | c.ImGuiInputTextFlags_CallbackCompletion;
-            const submitted = io_shim.zm_input_text("##input", "color /A:10-50 red", &st.input, st.input.len, flags, inputCallback, ctx);
-            if (submitted) {
-                c.igSetKeyboardFocusHere(-1);
-                submitCommand(ctx);
-            }
-        },
+    _ = c.igInputTextWithHint("##logfilter", "filter log", &st.log_filter, st.log_filter.len, 0, null, null);
+}
+
+/// The command line (status bar): `>` prompt and the input with history / completion.
+/// `x0..x1` is the horizontal room, `y0..y1` the bar's height; the field is centered vertically.
+fn drawCommandField(ctx: *Context, x0: f32, x1: f32, y0: f32, y1: f32) void {
+    const s = ctx.scale;
+    const st = ctx.state;
+    w.pushFont(ctx.font_mono, theme.font_mono);
+    defer w.popFont();
+    c.igPushStyleVar_Vec2(c.ImGuiStyleVar_FramePadding, w.v2(4 * s, 2 * s));
+    defer c.igPopStyleVar(1);
+    c.igSetCursorScreenPos(w.v2(x0, y0 + ((y1 - y0) - c.igGetTextLineHeight()) / 2));
+    w.textColored(theme.text_muted, ">");
+    const field_x0 = c.igGetItemRectMax().x + 6 * s;
+    c.igSetCursorScreenPos(w.v2(field_x0, y0 + ((y1 - y0) - c.igGetFrameHeight()) / 2));
+    c.igSetNextItemWidth(@max(40 * s, x1 - field_x0));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBg, theme.vec4(theme.app_bg, 0));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBgHovered, theme.vec4(theme.app_bg, 0));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBgActive, theme.vec4(theme.app_bg, 0));
+    defer c.igPopStyleColor(3);
+    if (st.focus_input) {
+        c.igSetKeyboardFocusHere(0);
+        st.focus_input = false;
+    }
+    const flags: c_int = c.ImGuiInputTextFlags_EnterReturnsTrue | c.ImGuiInputTextFlags_CallbackHistory | c.ImGuiInputTextFlags_CallbackCompletion;
+    const submitted = io_shim.zm_input_text("##input", "color /A:10-50 red", &st.input, st.input.len, flags, inputCallback, ctx);
+    if (submitted) {
+        c.igSetKeyboardFocusHere(-1);
+        submitCommand(ctx);
     }
 }
 
-fn drawTerminalPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
+/// The command panel: the transcript of commands and their results (the input line lives in the status bar).
+fn drawCommandPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
-    const st = ctx.state;
-    // sub-tabs: command / terminal
-    const tabs_h = (8 + theme.chip_h + 8) * s;
-    var x = p0.x + 10 * s;
-    const labels = [_][]const u8{ "command", "terminal" };
-    for (labels, 0..) |label, i| {
-        c.igSetCursorScreenPos(w.v2(x, p0.y + 8 * s));
-        var id_buf: [24]u8 = undefined;
-        const tab: TermTab = @fromBackingInt(@intCast(i));
-        if (w.chip(w.fmtZ(&id_buf, "##term-tab-{d}", .{i}), label, st.term_tab == tab, s)) {
-            st.term_tab = tab;
-            if (tab == .command) st.focus_input = true;
-            if (tab == .terminal) st.terminal_focus = true;
-        }
-        x = c.igGetItemRectMax().x + theme.chip_gap * s;
+    c.igSetCursorScreenPos(p0);
+    c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(12 * s, 10 * s));
+    if (c.igBeginChild_Str("##command-body", w.v2(p1.x - p0.x, @max(1, p1.y - p0.y)), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags)) {
+        drawCommandTranscript(ctx);
     }
-    w.hline(p0.x, p1.x, p0.y + tabs_h - 1, theme.border_soft);
-    const body_y = p0.y + tabs_h;
-    switch (st.term_tab) {
-        .command => {
-            const input_h = theme.input_h * s;
-            c.igSetCursorScreenPos(w.v2(p0.x, body_y));
-            c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(12 * s, 10 * s));
-            if (c.igBeginChild_Str("##command-body", w.v2(p1.x - p0.x, @max(1, p1.y - input_h - body_y)), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags)) {
-                drawCommandTranscript(ctx);
-            }
-            c.igEndChild();
-            c.igPopStyleVar(1);
-            drawInputBar(ctx, w.v2(p0.x, p1.y - input_h), p1, .command);
-        },
-        .terminal => {
-            w.rect(w.v2(p0.x, body_y), p1, theme.field_bg, 255, 0);
-            c.igSetCursorScreenPos(w.v2(p0.x, body_y));
-            c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(10 * s, 8 * s));
-            if (c.igBeginChild_Str("##shell-body", w.v2(p1.x - p0.x, @max(1, p1.y - body_y)), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags | c.ImGuiWindowFlags_NoScrollbar | c.ImGuiWindowFlags_NoScrollWithMouse)) {
-                drawShell(ctx);
-            }
-            c.igEndChild();
-            c.igPopStyleVar(1);
-        },
+    c.igEndChild();
+    c.igPopStyleVar(1);
+}
+
+/// The terminal panel: the OS shell.
+fn drawShellPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
+    const s = ctx.scale;
+    w.rect(p0, p1, theme.field_bg, 255, 0);
+    c.igSetCursorScreenPos(p0);
+    c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(10 * s, 8 * s));
+    if (c.igBeginChild_Str("##shell-body", w.v2(p1.x - p0.x, @max(1, p1.y - p0.y)), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags | c.ImGuiWindowFlags_NoScrollbar | c.ImGuiWindowFlags_NoScrollWithMouse)) {
+        drawShell(ctx);
     }
+    c.igEndChild();
+    c.igPopStyleVar(1);
 }
 
 fn drawCommandTranscript(ctx: *Context) void {
@@ -1181,7 +1166,7 @@ fn drawLogPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     }
     c.igEndChild();
     c.igPopStyleVar(1);
-    drawInputBar(ctx, w.v2(p0.x, p1.y - input_h), p1, .filter);
+    drawFilterBar(ctx, w.v2(p0.x, p1.y - input_h), p1);
 }
 
 fn drawLogLines(ctx: *Context) void {
@@ -1207,80 +1192,6 @@ fn drawLogLines(ctx: *Context) void {
 }
 
 /// Command reference: every registered command (and plugin commands) with usage, summary and examples.
-fn drawInfoPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
-    const s = ctx.scale;
-    const input_h = theme.input_h * s;
-    c.igSetCursorScreenPos(p0);
-    c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(12 * s, 10 * s));
-    if (c.igBeginChild_Str("##info-body", w.v2(p1.x - p0.x, @max(1, p1.y - input_h - p0.y)), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags)) {
-        drawCommandReference(ctx);
-    }
-    c.igEndChild();
-    c.igPopStyleVar(1);
-    drawInputBar(ctx, w.v2(p0.x, p1.y - input_h), p1, .info_filter);
-}
-
-fn drawCommandReference(ctx: *Context) void {
-    const s = ctx.scale;
-    const filter = std.mem.sliceTo(&ctx.state.info_filter, 0);
-    const x0 = c.igGetCursorScreenPos().x;
-    const x1 = x0 + c.igGetContentRegionAvail().x;
-    const wrap_x = x1 - c.igGetWindowPos().x;
-    var shown: usize = 0;
-    for (ctx.engine.registry.commands) |cmd| {
-        if (filter.len > 0 and !containsIgnoreCase(cmd.name, filter) and !containsIgnoreCase(cmd.summary, filter) and !containsIgnoreCase(cmd.usage, filter)) continue;
-        if (shown > 0) {
-            const y = c.igGetCursorScreenPos().y + 6 * s;
-            w.hline(x0, x1, y, theme.border_soft);
-            c.igDummy(w.v2(0, 12 * s));
-        }
-        shown += 1;
-        w.pushFont(ctx.font_mono, theme.font_mono);
-        w.textColored(theme.text_strong, cmd.name);
-        w.popFont();
-        c.igSameLine(0, 10 * s);
-        w.pushFont(ctx.font_mono, theme.font_small);
-        c.igPushTextWrapPos(wrap_x);
-        w.textColored(theme.text_dim, cmd.usage);
-        c.igPopTextWrapPos();
-        w.popFont();
-        w.pushFont(ctx.font_ui, theme.font_small);
-        c.igPushTextWrapPos(wrap_x);
-        w.textColored(theme.text_muted, cmd.summary);
-        c.igPopTextWrapPos();
-        w.popFont();
-        if (cmd.examples.len > 0) {
-            w.pushFont(ctx.font_mono, theme.font_small);
-            for (cmd.examples) |ex| {
-                w.textColored(theme.text_dim, "  ");
-                c.igSameLine(0, 0);
-                w.textColored(theme.text_soft, ex);
-            }
-            w.popFont();
-        }
-    }
-    for (ctx.engine.dynamic.items) |d| {
-        if (filter.len > 0 and !containsIgnoreCase(d.name, filter) and !containsIgnoreCase(d.description, filter)) continue;
-        if (shown > 0) {
-            const y = c.igGetCursorScreenPos().y + 6 * s;
-            w.hline(x0, x1, y, theme.border_soft);
-            c.igDummy(w.v2(0, 12 * s));
-        }
-        shown += 1;
-        w.pushFont(ctx.font_mono, theme.font_mono);
-        w.textColored(theme.text_strong, d.name);
-        w.popFont();
-        c.igSameLine(0, 10 * s);
-        w.pushFont(ctx.font_ui, theme.font_small);
-        w.textColored(theme.text_dim, "plugin");
-        c.igPushTextWrapPos(wrap_x);
-        w.textColored(theme.text_muted, d.description);
-        c.igPopTextWrapPos();
-        w.popFont();
-    }
-    c.igDummy(w.v2(0, 8 * s));
-}
-
 fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
     if (needle.len > haystack.len) return false;
     var i: usize = 0;
@@ -1290,7 +1201,6 @@ fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
     return false;
 }
 
-/// The shell grid (terminal sub-tab): keyboard goes to the pty only while focused.
 fn drawShell(ctx: *Context) void {
     const s = ctx.scale;
     const st = ctx.state;
@@ -1613,7 +1523,52 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         st.settings_win.drawInline(ctx.engine, ctx.settings, &st.picker, ctx.font_ui, ctx.font_mono, s, w.v2(p0.x, strip_y1), p1);
         return;
     }
-    drawView(ctx, w.v2(p0.x, strip_y1), p1);
+    const info_y1 = strip_y1 + theme.info_h * s;
+    drawModelInfo(ctx, w.v2(p0.x, strip_y1), w.v2(p1.x, info_y1));
+    drawView(ctx, w.v2(p0.x, info_y1), p1);
+}
+
+/// The line under the tabs: model name, chain / residue / atom counts and the selection count.
+fn drawModelInfo(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
+    const s = ctx.scale;
+    const scene = ctx.scene;
+    w.rect(p0, p1, theme.tab_on_bg, 255, 0);
+    w.hline(p0.x, p1.x, p1.y - 1, theme.border_soft);
+    w.pushFont(ctx.font_ui, theme.font_small);
+    defer w.popFont();
+    const line_h = c.igGetTextLineHeight();
+    const ty = p0.y + ((p1.y - p0.y - 1) - line_h) / 2;
+    const gap = 16 * s;
+    var x = p0.x + 12 * s;
+    var buf: [256]u8 = undefined;
+    var cb: [64]u8 = undefined;
+    var chains: usize = 0;
+    var residues: usize = 0;
+    for (scene.models.items) |m| {
+        chains += m.chains.len;
+        residues += m.residues.len;
+    }
+    const items = [_][]const u8{
+        if (scene.models.items.len == 1) w.fmtZ(&buf, "#1 {s}", .{scene.models.items[0].name}) else if (scene.models.items.len > 1) w.fmtZ(&buf, "{d} models", .{scene.models.items.len}) else "no model",
+        w.fmtZ(&cb, "{d} chains · {d} residues · {d} atoms", .{ chains, residues, scene.atomCount() }),
+    };
+    var sb: [32]u8 = undefined;
+    const sel_text = w.fmtZ(&sb, "sel {d}", .{scene.selectedCount()});
+    // when the center is narrow, drop the counts before the name and the selection
+    const need = w.textSize(items[0]).x + gap + w.textSize(items[1]).x + gap + 13 * s + w.textSize(sel_text).x;
+    const skip_counts = x + need > p1.x - 12 * s;
+    c.igPushClipRect(p0, p1, true);
+    defer c.igPopClipRect();
+    for (items, 0..) |it, i| {
+        if (i == 1 and skip_counts) continue;
+        c.igSetCursorScreenPos(w.v2(x, ty));
+        w.textColored(theme.text_muted, it);
+        x = c.igGetItemRectMax().x + gap;
+    }
+    // selection with its color square
+    w.rect(w.v2(x, ty + (line_h - 8 * s) / 2), w.v2(x + 8 * s, ty + (line_h + 8 * s) / 2), theme.selection, 255, 0);
+    c.igSetCursorScreenPos(w.v2(x + 13 * s, ty));
+    w.textColored(theme.text_muted, sel_text);
 }
 
 fn drawView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
@@ -2181,46 +2136,18 @@ fn submitChat(ctx: *Context) void {
 
 fn drawFooter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
-    const scene = ctx.scene;
     w.rect(p0, p1, theme.app_bg, 255, 0);
     w.hline(p0.x, p1.x, p0.y, theme.border);
+    const gap = 16 * s;
+
+    // right side: backend, MCP, memory
     w.pushFont(ctx.font_ui, theme.font_small);
-    defer w.popFont();
     const line_h = c.igGetTextLineHeight();
     const ty = p0.y + 1 + ((p1.y - p0.y - 1) - line_h) / 2;
-    const gap = 16 * s;
-    var x = p0.x + 12 * s;
-    var buf: [256]u8 = undefined;
-    var cb: [48]u8 = undefined;
-    var chains: usize = 0;
-    var residues: usize = 0;
-    for (scene.models.items) |m| {
-        chains += m.chains.len;
-        residues += m.residues.len;
-    }
-    const left = [_][]const u8{
-        if (scene.models.items.len == 1) w.fmtZ(&buf, "#1 {s}", .{scene.models.items[0].name}) else if (scene.models.items.len > 1) w.fmtZ(&buf, "{d} models", .{scene.models.items.len}) else "no model",
-        w.fmtZ(&cb, "{d} chains · {d} residues", .{ chains, residues }),
-    };
-    for (left) |it| {
-        c.igSetCursorScreenPos(w.v2(x, ty));
-        w.textColored(theme.text_muted, it);
-        x = c.igGetItemRectMax().x + gap;
-    }
-    // selection with its color square
-    w.rect(w.v2(x, ty + (line_h - 8 * s) / 2), w.v2(x + 8 * s, ty + (line_h + 8 * s) / 2), theme.selection, 255, 0);
-    var sb: [32]u8 = undefined;
-    c.igSetCursorScreenPos(w.v2(x + 13 * s, ty));
-    w.textColored(theme.text_muted, w.fmtZ(&sb, "sel {d}", .{scene.selectedCount()}));
-    x = c.igGetItemRectMax().x + gap;
-
-    // right side: backend, MCP, memory, fps, atoms
     var rx = p1.x - 12 * s;
-    var ab: [32]u8 = undefined;
-    var fb: [32]u8 = undefined;
     var mb: [32]u8 = undefined;
     const Item = struct { text: []const u8, dot: ?theme.Rgb = null };
-    var right: [5]Item = undefined;
+    var right: [3]Item = undefined;
     var nr: usize = 0;
     right[nr] = .{ .text = ctx.backend_name };
     nr += 1;
@@ -2230,14 +2157,11 @@ fn drawFooter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         right[nr] = .{ .text = w.fmtZ(&mb, "{d} MB", .{kb / 1024}) };
         nr += 1;
     }
-    right[nr] = .{ .text = w.fmtZ(&fb, "{d:.0} fps", .{ctx.fps}) };
-    nr += 1;
-    right[nr] = .{ .text = w.fmtZ(&ab, "{d} atoms", .{scene.atomCount()}) };
-    nr += 1;
+    const min_field_x1 = p0.x + 200 * s;
     for (right[0..nr]) |it| {
         const tw = w.textSize(it.text).x;
+        if (rx - tw < min_field_x1) break;
         rx -= tw;
-        if (rx < x) break;
         c.igSetCursorScreenPos(w.v2(rx, ty));
         w.textColored(theme.text_muted, it.text);
         if (it.dot) |d| {
@@ -2246,4 +2170,8 @@ fn drawFooter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         }
         rx -= gap;
     }
+    w.popFont();
+
+    // left: the command line fills the rest
+    drawCommandField(ctx, p0.x + 12 * s, rx, p0.y + 1, p1.y);
 }

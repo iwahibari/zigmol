@@ -299,7 +299,7 @@ pub const Icon = enum {
     chevron_down,
     minimize,
     maximize,
-    info, // circled "i"
+    prompt, // ">_" command line
 };
 
 /// Draw `icon` inside the `size`×`size` box at `pos` (screen px) in `col`.
@@ -385,10 +385,10 @@ pub fn icon(dl: [*c]c.ImDrawList, which: Icon, pos: Vec2, size: f32, col: c.ImU3
             c.ImDrawList_AddLine(dl, p.at(4, 6.5), p.at(8, 10.5), col, th, 0);
             c.ImDrawList_AddLine(dl, p.at(8, 10.5), p.at(12, 6.5), col, th, 0);
         },
-        .info => {
-            c.ImDrawList_AddCircle(dl, p.at(8, 8), 6 * k, col, 0, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(8, 7), p.at(8, 11.5), col, th, 0);
-            c.ImDrawList_AddCircleFilled(dl, p.at(8, 4.8), 0.9 * k, col, 0);
+        .prompt => {
+            c.ImDrawList_AddLine(dl, p.at(2.5, 4.5), p.at(6.5, 8), col, th, 0);
+            c.ImDrawList_AddLine(dl, p.at(6.5, 8), p.at(2.5, 11.5), col, th, 0);
+            c.ImDrawList_AddLine(dl, p.at(8.5, 12), p.at(13.5, 12), col, th, 0);
         },
         .minimize => c.ImDrawList_AddLine(dl, p.at(3.5, 8.5), p.at(12.5, 8.5), col, th, 0),
         .maximize => c.ImDrawList_AddRect(dl, p.at(3.5, 3.5), p.at(12.5, 12.5), col, 0, th, 0),

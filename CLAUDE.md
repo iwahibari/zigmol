@@ -11,7 +11,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - 画面確認: zigmol <file> --frames 10 --screenshot out.ppm（GPU 読み戻し）。ピッキング確認: --pick x,y、ID バッファのダンプは環境変数 ZIGMOL_DEBUG_PICK=out.pgm。
   ドラッグ確認: --drag x0,y0,x1,y1（論理 px、フレーム 3〜23 で左ドラッグを合成し、終了後にドック幅をログに出す）
 - コマンド確認: zigmol <file> --cmd "select :1-10; color sel red" --frames 6 --ui command --screenshot out.ppm
-  （--ui は view|sequence|command|terminal|log|analysis|plugin|info|chat|chat-model|docks-closed|tabs|settings|picker|open|open-native）。
+  （--ui は view|sequence|command|terminal|log|analysis|plugin|chat|chat-model|docks-closed|tabs|settings|picker|open|open-native）。
   テスト中は ZIGMOL_NO_SETTINGS=1 か XDG_CONFIG_HOME を一時ディレクトリにして、実際の setting.json を汚さない。
 - docs/commands.md の再生成: zig build docs（レジストリ src/cmd/commands.zig から生成。手で編集しない）
 - ゴールデン画像テスト: zig build golden（tests/golden/cases.txt をヘッドレスで描画し参照 PNG と比較。描画結果は zig-out/golden/）。
@@ -60,13 +60,15 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   （`set cartoon trace off` で従来の平滑化）。cartoon の断面頂点（cartoon.resample）は弧長＋曲がり角（turn_weight）で配り、
   丸い縁に頂点を集める。既定は残基あたり 16 サンプル × 断面 32 頂点（2,000 残基超から段階的に落とす、Options.forResidueCount）。
 - アイコンのツールチップは w.itemTooltip（0.5 s の遅延、style.HoverDelayNormal）。遅延中は ctx.keep_awake で描画を続ける。
-  左ドックの info パネル（--ui info）はレジストリのコマンド一覧（usage・説明・例）を表示する。
 - Setting メニューはドロップダウン（ライトテーマのトグル、setting.json のパスをコピー、Open settings）。設定画面は
   中央のタブ（layout.State.settings_tab / settings_active、SettingsWindow.drawInline）。配色は src/ui/theme.zig の
   実行時変数（Palette dark / light、theme.setTheme）で、`setting appearance.theme` が app.applySettings で切り替える。
   構造体のデフォルト値に theme の色は書けない（ButtonStyle / IconStyle は null = テーマ既定）。
-- 画面構成（docs/mock、Zed 風）: 22 px ヘッダー / 左ドック（アイコンバーで view・sequence・terminal(command+shell)・log・
-  analysis・plugin を切替、layout.State.panel）/ 中央（モデルのタブ＋3Dビュー）/ 右ドック（chat）/ 22 px ステータスバー。
+- 画面構成（docs/mock、Zed 風）: 22 px ヘッダー / 左ドック（アイコンバーで view・sequence・command・terminal・log・
+  analysis・plugin を切替、layout.State.panel）/ 中央（モデルのタブ、その下にモデル情報の行 layout.drawModelInfo：名前・
+  鎖数・残基数・原子数・選択数、その下に 3D ビュー）/ 右ドック（chat）/ ステータスバー（左にコマンド入力行
+  layout.drawCommandField（Enter で送信、↑↓履歴、Tab 補完）、右にメモリ・MCP・GPU バックエンド。fps は出さない）。
+  command パネルは転記だけで入力行を持たない（--ui command はステータスバーの入力にフォーカスする）。
   色と寸法は src/ui/theme.zig にモックの CSS 値をそのまま置く。ボタン・チップ・タブ・アイコンは src/ui/widgets.zig が描く。
   説明文はUIに置かない（ツールチップまで）。仕切り（splitterHit）は重なる要素より先に出す：ImGui は同じ位置では先に出した
   要素がホバーを取る。ドックの子ウィンドウは仕切りの帯の分だけ内側で終える。

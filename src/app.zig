@@ -1229,7 +1229,6 @@ pub const App = struct {
             .scale = self.ui.scale,
             .backend_name = self.gpu.backendName(),
             .adapter_name = self.gpu.adapterName(),
-            .fps = self.fps,
             .rss_kb = self.rss_kb,
             .chat = &self.chat,
             .plugins = &self.plugins,
