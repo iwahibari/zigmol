@@ -213,17 +213,16 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 <button type="button" class="ib" aria-label="構造を開く" style="height: 18px"><svg aria-hidden="true" width="12" height="12" sc-camel-view-box="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"><path d="M6 1v10M1 6h10"></path></svg></button>
 </div>
 </div>
-<div style="display: flex; align-items: center; gap: 14px; height: 20px; padding: 0 12px; background: #000000; border-bottom: 1px solid #555555; color: #b0b0b0; font-size: 11px; flex: none">
-<span>#1 {{fileName}}</span>
-<span>2 chains · 200 residues · 1,600 atoms</span>
-<span style="display: inline-flex; align-items: center; gap: 5px"><span style="width: 8px; height: 8px; background: {{accent}}"></span>sel {{selCount}}</span>
-</div>
 <section aria-label="3Dビュー" style="flex: 1 1 0; min-height: 200px; position: relative; background: {{bg}}">
 <div role="img" aria-label="タンパク質のカートゥーン表示" style="position: absolute; inset: 28px">
 <div class="mol-layer mol-b" style="background-color: {{colB}}"><img class="mol-shade" src="./assets/cb5fce984a08e049ed86dae01093f86a.png" alt=""></div>
 <div class="mol-layer mol-a" style="background-color: {{colA}}"><img class="mol-shade" src="./assets/2929b3867c12a1a3e9e4861d6115b72d.png" alt=""></div>
 </div>
 </section>
+<div style="display: flex; align-items: center; gap: 14px; height: 20px; padding: 0 12px; background: #000000; border-top: 1px solid #555555; color: #b0b0b0; font-size: 11px; flex: none">
+<span>#1 {{fileName}}</span>
+<span>2 chains · 200 residues · 1,600 atoms</span>
+</div>
 </main>
 
 <button type="button" class="split split-x" aria-label="右パネルの幅をドラッグで変更" sc-camel-on-pointer-down="{{splitRightDown}}" sc-camel-on-pointer-move="{{splitMove}}" sc-camel-on-pointer-up="{{splitUp}}" sc-camel-on-pointer-cancel="{{splitUp}}" style="flex: 0 0 11px; margin: 0 -5px; align-self: stretch"></button>

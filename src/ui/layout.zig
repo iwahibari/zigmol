@@ -1523,21 +1523,21 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         st.settings_win.drawInline(ctx.engine, ctx.settings, &st.picker, ctx.font_ui, ctx.font_mono, s, w.v2(p0.x, strip_y1), p1);
         return;
     }
-    const info_y1 = strip_y1 + theme.info_h * s;
-    drawModelInfo(ctx, w.v2(p0.x, strip_y1), w.v2(p1.x, info_y1));
-    drawView(ctx, w.v2(p0.x, info_y1), p1);
+    const info_y0 = p1.y - theme.info_h * s;
+    drawView(ctx, w.v2(p0.x, strip_y1), w.v2(p1.x, info_y0));
+    drawModelInfo(ctx, w.v2(p0.x, info_y0), p1);
 }
 
-/// The line under the tabs: model name, chain / residue / atom counts and the selection count.
+/// The line under the 3D view: model name and chain / residue / atom counts.
 fn drawModelInfo(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
     const scene = ctx.scene;
     w.rect(p0, p1, theme.tab_on_bg, 255, 0);
-    w.hline(p0.x, p1.x, p1.y - 1, theme.border_soft);
+    w.hline(p0.x, p1.x, p0.y, theme.border_soft);
     w.pushFont(ctx.font_ui, theme.font_small);
     defer w.popFont();
     const line_h = c.igGetTextLineHeight();
-    const ty = p0.y + ((p1.y - p0.y - 1) - line_h) / 2;
+    const ty = p0.y + 1 + ((p1.y - p0.y - 1) - line_h) / 2;
     const gap = 16 * s;
     var x = p0.x + 12 * s;
     var buf: [256]u8 = undefined;
@@ -1552,23 +1552,13 @@ fn drawModelInfo(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         if (scene.models.items.len == 1) w.fmtZ(&buf, "#1 {s}", .{scene.models.items[0].name}) else if (scene.models.items.len > 1) w.fmtZ(&buf, "{d} models", .{scene.models.items.len}) else "no model",
         w.fmtZ(&cb, "{d} chains · {d} residues · {d} atoms", .{ chains, residues, scene.atomCount() }),
     };
-    var sb: [32]u8 = undefined;
-    const sel_text = w.fmtZ(&sb, "sel {d}", .{scene.selectedCount()});
-    // when the center is narrow, drop the counts before the name and the selection
-    const need = w.textSize(items[0]).x + gap + w.textSize(items[1]).x + gap + 13 * s + w.textSize(sel_text).x;
-    const skip_counts = x + need > p1.x - 12 * s;
     c.igPushClipRect(p0, p1, true);
     defer c.igPopClipRect();
-    for (items, 0..) |it, i| {
-        if (i == 1 and skip_counts) continue;
+    for (items) |it| {
         c.igSetCursorScreenPos(w.v2(x, ty));
         w.textColored(theme.text_muted, it);
         x = c.igGetItemRectMax().x + gap;
     }
-    // selection with its color square
-    w.rect(w.v2(x, ty + (line_h - 8 * s) / 2), w.v2(x + 8 * s, ty + (line_h + 8 * s) / 2), theme.selection, 255, 0);
-    c.igSetCursorScreenPos(w.v2(x + 13 * s, ty));
-    w.textColored(theme.text_muted, sel_text);
 }
 
 fn drawView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
