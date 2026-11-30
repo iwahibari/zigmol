@@ -62,6 +62,10 @@ pub const Window = struct {
         c.glfwWindowHint(c.GLFW_CLIENT_API, c.GLFW_NO_API);
         c.glfwWindowHint(c.GLFW_SCALE_TO_MONITOR, c.GLFW_TRUE);
         c.glfwWindowHint(c.GLFW_DECORATED, if (opts.decorated) c.GLFW_TRUE else c.GLFW_FALSE);
+        // the app id / WM_CLASS the desktop matches against zigmol.desktop (--install-desktop)
+        c.glfwWindowHintString(c.GLFW_WAYLAND_APP_ID, "zigmol");
+        c.glfwWindowHintString(c.GLFW_X11_CLASS_NAME, "zigmol");
+        c.glfwWindowHintString(c.GLFW_X11_INSTANCE_NAME, "zigmol");
         const handle = c.glfwCreateWindow(
             @intCast(opts.width),
             @intCast(opts.height),
@@ -70,6 +74,12 @@ pub const Window = struct {
             null,
         ) orelse return error.WindowCreate;
         log.info("window: GLFW {s}, platform {s}", .{ c.glfwGetVersionString(), platformName() });
+        // X11 / Windows take the icon from the window; Wayland shows the desktop entry's icon
+        if (c.glfwGetPlatform() != c.GLFW_PLATFORM_WAYLAND) {
+            const rgba = @import("assets").icon_64_rgba;
+            var img: c.GLFWimage = .{ .width = 64, .height = 64, .pixels = @constCast(rgba.ptr) };
+            c.glfwSetWindowIcon(handle, 1, &img);
+        }
         return .{ .handle = handle };
     }
 

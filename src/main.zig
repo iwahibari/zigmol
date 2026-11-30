@@ -41,6 +41,7 @@ const usage =
     \\  --render <file.png|.ppm>            headless: render the view at --size, write it, exit
     \\  --golden <dir> [--update-golden]    headless: run the golden image tests in <dir>
     \\  --write-commands-doc <file.md>      write docs/commands.md from the registry and exit
+    \\  --install-desktop / --uninstall-desktop   Linux: add / remove the desktop entry and icons (~/.local/share)
     \\  --version / --help
     \\
     \\environment: ZIGMOL_NO_SETTINGS=1 keeps settings in memory (tests);
@@ -105,6 +106,18 @@ pub fn main(init: std.process.Init) !void {
     if (init.environ_map.get("ZIGMOL_NO_CJK") != null) @import("ui/imgui.zig").disable_cjk = true;
     if (init.environ_map.get("ZIGMOL_DEBUG_WINDOW") != null) opts.debug_window = true;
     if (init.environ_map.get("ZIGMOL_PLUGIN_LOG")) |lvl| opts.plugin_log = std.meta.stringToEnum(@import("plugin/runtime.zig").LogLevel, lvl) orelse .warning;
+    if (cli.desktop != .none) {
+        const desktop = @import("desktop.zig");
+        var out: std.Io.Writer.Allocating = .init(init.gpa);
+        defer out.deinit();
+        const res = if (cli.desktop == .install) desktop.install(init.gpa, init.io, init.environ_map, &out.writer) else desktop.uninstall(init.io, init.environ_map, &out.writer);
+        res catch |e| {
+            std.debug.print("desktop entry: {s}\n", .{@errorName(e)});
+            return error.DesktopEntry;
+        };
+        std.debug.print("{s}", .{out.written()});
+        return;
+    }
     if (cli.golden_dir) |dir| {
         opts.headless = true;
         opts.config_dir = null; // golden renders must not depend on the user's setting.json
@@ -141,6 +154,7 @@ pub const Cli = struct {
     app: AppOptions = .{},
     commands_doc: ?[]const u8 = null,
     golden_dir: ?[]const u8 = null,
+    desktop: enum { none, install, uninstall } = .none,
     mcp: bool = false,
     update_golden: bool = false,
     /// `zigmol open <file>`: forward to the running window.
@@ -203,6 +217,10 @@ pub fn parseArgs(args: []const [:0]const u8) ParseError!Cli {
             i += 1;
             if (i >= args.len) return error.MissingValue;
             opts.render = args[i];
+        } else if (std.mem.eql(u8, a, "--install-desktop")) {
+            cli.desktop = .install;
+        } else if (std.mem.eql(u8, a, "--uninstall-desktop")) {
+            cli.desktop = .uninstall;
         } else if (std.mem.eql(u8, a, "--golden")) {
             i += 1;
             if (i >= args.len) return error.MissingValue;

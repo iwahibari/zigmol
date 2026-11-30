@@ -117,6 +117,13 @@ pub fn build(b: *std.Build) void {
     docs_run.has_side_effects = true;
     docs_step.dependOn(&docs_run.step);
 
+    const desktop_step = b.step("desktop", "Linux: install the desktop entry and icons for this build into ~/.local/share");
+    const desktop_run = b.addRunArtifact(exe);
+    desktop_run.addArgs(&.{"--install-desktop"});
+    desktop_run.has_side_effects = true;
+    desktop_run.stdio = .inherit;
+    desktop_step.dependOn(&desktop_run.step);
+
     const golden_step = b.step("golden", "Render tests/golden/cases.txt headless and compare with the reference PNGs");
     const golden_run = b.addRunArtifact(exe);
     golden_run.addArgs(&.{ "--golden", "tests/golden" });

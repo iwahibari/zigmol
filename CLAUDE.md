@@ -102,6 +102,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   色と寸法は src/ui/theme.zig にモックの CSS 値をそのまま置く。ボタン・チップ・タブ・アイコンは src/ui/widgets.zig が描く。
   説明文はUIに置かない（ツールチップまで）。仕切り（splitterHit）は重なる要素より先に出す：ImGui は同じ位置では先に出した
   要素がホバーを取る。ドックの子ウィンドウは仕切りの帯の分だけ内側で終える。
+- デスクトップ統合（Linux）: 窓の app id / WM_CLASS は "zigmol"（window.zig の GLFW ヒント）。`zigmol --install-desktop`
+  （src/desktop.zig、`zig build desktop`）が ~/.local/share に zigmol.desktop と hicolor アイコン（assets/icons、ロゴ SVG から
+  ImageMagick で生成）を書く。X11 / Windows は glfwSetWindowIcon（assets/icons/zigmol-64.rgba）、Wayland は .desktop のアイコン。
 - ウィンドウは既定で OS 装飾なし（GLFW_DECORATED false、setting window.decorations）。ヘッダー右端の窓ボタン・
   ドラッグ移動・縁のリサイズは layout.zig が Context に出力し、app.applyWindowControls が GLFW に適用する。
 - 日本語入力（IME）: Wayland では GLFW に IME 対応がないため、src/platform/glfw_wl.c が zwp_text_input_v3 を自前で
