@@ -84,7 +84,6 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 <button type="button" class="ib {{lv.sequence}}" aria-label="sequence" sc-camel-on-click="{{showSequence}}"><svg aria-hidden="true" width="16" height="16" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M2 4.5h3M6.5 4.5h3M11 4.5h3M2 8h3M6.5 8h3M11 8h3M2 11.5h3M6.5 11.5h3"></path></svg></button>
 <button type="button" class="ib {{lv.command}}" aria-label="command" sc-camel-on-click="{{showCommand}}"><svg aria-hidden="true" width="16" height="16" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5l4 3.5-4 3.5M8.5 12h5"></path></svg></button>
 <button type="button" class="ib {{lv.terminal}}" aria-label="terminal" sc-camel-on-click="{{showTerminal}}"><svg aria-hidden="true" width="16" height="16" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"></rect><path d="M4.5 6l2 2-2 2M8 10h3"></path></svg></button>
-<button type="button" class="ib {{lv.log}}" aria-label="log" sc-camel-on-click="{{showLog}}"><svg aria-hidden="true" width="16" height="16" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"></circle><path d="M8 4.5V8l2.5 1.5"></path></svg></button>
 <button type="button" class="ib {{lv.analysis}}" aria-label="analysis" sc-camel-on-click="{{showAnalysis}}"><svg aria-hidden="true" width="16" height="16" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 1.5h5.5L13 5v9.5H4z"></path><path d="M6.5 12V9.5M8.5 12V7M10.5 12v-1.5"></path></svg></button>
 <button type="button" class="ib {{lv.plugin}}" aria-label="plugin" sc-camel-on-click="{{showPlugin}}"><svg aria-hidden="true" width="16" height="16" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><path d="M6 3.5a1.5 1.5 0 013 0V5h3v3h1.2a1.5 1.5 0 010 3H12v3H9v-1.2a1.5 1.5 0 00-3 0V14H3v-3h1.2a1.5 1.5 0 000-3H3V5h3z"></path></svg></button>
 </div>
@@ -170,18 +169,6 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 </div>
 </sc-if>
 
-<sc-if value="{{isLog}}" hint-placeholder-val="{{false}}">
-<div style="display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; font-family: 'JetBrains Mono', monospace; font-size: 11px; line-height: 1.6">
-<div><span style="color: #b0b0b0">[info] </span>zigmol started · Vulkan</div>
-<div><span style="color: #b0b0b0">[info] </span>open test1.cif → #1</div>
-<div><span style="color: #b0b0b0">[gui ] </span>color bychain</div>
-<div><span style="color: #b0b0b0">[gui ] </span>select /A:35-39</div>
-<div><span style="color: #b0b0b0">[chat] </span>select ligand :&lt; 5</div>
-<div><span style="color: #b0b0b0">[chat] </span>show sel sticks</div>
-<div><span style="color: #b0b0b0">[chat] </span>color bychain</div>
-<div><span style="color: #e5c07b">[warn] </span>plugin pocket-finder: 許可待ち</div>
-</div>
-</sc-if>
 
 <sc-if value="{{isAnalysis}}" hint-placeholder-val="{{false}}">
 <div style="display: flex; flex-direction: column; padding: 4px">
@@ -342,8 +329,8 @@ class Component extends DCLogic {
     const preset = st.preset || '1';
     const scheme = st.scheme || 'chain';
     const sel = st.sel || {};
-    const leftW = st.leftW || 360;
-    const rightW = st.rightW || 430;
+    const leftW = st.leftW || 300;
+    const rightW = st.rightW || 340;
 
     const isHex = (s) => typeof s === 'string' && /^#[0-9a-fA-F]{6}$/.test(s);
     const hexToHsv = (hex) => {
@@ -517,19 +504,17 @@ class Component extends DCLogic {
       rightToggleBorder: rightOpen ? '1px solid #bdbdbd' : '0',
       toggleLeft: () => this.setState({ leftOpen: !leftOpen }),
       toggleRight: () => this.setState({ rightOpen: !rightOpen }),
-      lv: { view: on('view'), sequence: on('sequence'), command: on('command'), terminal: on('terminal'), log: on('log'), analysis: on('analysis'), plugin: on('plugin') },
+      lv: { view: on('view'), sequence: on('sequence'), command: on('command'), terminal: on('terminal'), analysis: on('analysis'), plugin: on('plugin') },
       showView: show('view'),
       showSequence: show('sequence'),
       showCommand: show('command'),
       showTerminal: show('terminal'),
-      showLog: show('log'),
       showAnalysis: show('analysis'),
       showPlugin: show('plugin'),
       isView: panel === 'view',
       isSequence: panel === 'sequence',
       isCommand: panel === 'command',
       isTerminal: panel === 'terminal',
-      isLog: panel === 'log',
       isAnalysis: panel === 'analysis',
       isPlugin: panel === 'plugin',
       fileTabs: pickers(['test1.cif', 'test2.cif'], file, 'file'),

@@ -409,8 +409,8 @@ pub fn icon(dl: [*c]c.ImDrawList, which: Icon, pos: Vec2, size: f32, col: c.ImU3
 pub const IconStyle = struct {
     w: f32 = theme.icon_btn_w,
     h: f32 = theme.icon_btn_h,
-    icon_size: f32 = 16,
-    /// null = theme defaults (icon_hover_bg, text)
+    icon_size: f32 = 15,
+    /// null = theme defaults (icon_hover_bg; text_soft, text when on)
     bg_hover: ?theme.Rgb = null,
     color: ?theme.Rgb = null,
     rounding: f32 = theme.radius,
@@ -429,7 +429,8 @@ pub fn iconButton(id: [:0]const u8, which: Icon, on: bool, style: IconStyle, sca
         c.ImDrawList_AddRectFilled(dl, pos, add(pos, size), theme.col32(style.bg_hover orelse theme.icon_hover_bg, 255), style.rounding * scale, 0);
     }
     const isz = style.icon_size * scale;
-    icon(dl, which, v2(pos.x + (size.x - isz) / 2, pos.y + (size.y - isz) / 2), isz, theme.col32(style.color orelse theme.text, 255), scale);
+    const col = style.color orelse (if (on) theme.text else theme.text_soft);
+    icon(dl, which, v2(pos.x + (size.x - isz) / 2, pos.y + (size.y - isz) / 2), isz, theme.col32(col, 255), scale);
     return clicked;
 }
 

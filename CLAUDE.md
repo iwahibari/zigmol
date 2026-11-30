@@ -11,7 +11,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - 画面確認: zigmol <file> --frames 10 --screenshot out.ppm（GPU 読み戻し）。ピッキング確認: --pick x,y、ID バッファのダンプは環境変数 ZIGMOL_DEBUG_PICK=out.pgm。
   ドラッグ確認: --drag x0,y0,x1,y1（論理 px、フレーム 3〜23 で左ドラッグを合成し、終了後にドック幅をログに出す）
 - コマンド確認: zigmol <file> --cmd "select :1-10; color sel red" --frames 6 --ui command --screenshot out.ppm
-  （--ui は view|sequence|command|terminal|log|analysis|plugin|chat|chat-model|docks-closed|tabs|settings|picker|open|open-native）。
+  （--ui は view|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|tabs|settings|picker|open|open-native）。
   テスト中は ZIGMOL_NO_SETTINGS=1 か XDG_CONFIG_HOME を一時ディレクトリにして、実際の setting.json を汚さない。
 - docs/commands.md の再生成: zig build docs（レジストリ src/cmd/commands.zig から生成。手で編集しない）
 - ゴールデン画像テスト: zig build golden（tests/golden/cases.txt をヘッドレスで描画し参照 PNG と比較。描画結果は zig-out/golden/）。
@@ -73,11 +73,12 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   中央のタブ（layout.State.settings_tab / settings_active、SettingsWindow.drawInline）。配色は src/ui/theme.zig の
   実行時変数（Palette dark / light、theme.setTheme）で、`setting appearance.theme` が app.applySettings で切り替える。
   構造体のデフォルト値に theme の色は書けない（ButtonStyle / IconStyle は null = テーマ既定）。
-- 画面構成（docs/mock、Zed 風）: 22 px ヘッダー / 左ドック（アイコンバーで view・sequence・command・terminal・log・
-  analysis・plugin を切替、layout.State.panel）/ 中央（モデルのタブ、3D ビュー、その下端にモデル情報の行 layout.drawModelInfo：名前・
+- 画面構成（docs/mock、Zed 風）: 22 px ヘッダー / 左ドック（アイコンバーで view・sequence・command・terminal・
+  analysis・plugin を切替、layout.State.panel。既定幅 300 / 右 340）/ 中央（モデルのタブ、3D ビュー、その下端にモデル情報の行 layout.drawModelInfo：名前・
   鎖数・残基数・原子数）/ 右ドック（chat）/ ステータスバー（左にコマンド入力行
   layout.drawCommandField（Enter で送信、↑↓履歴、Tab 補完）、右にメモリ・MCP・GPU バックエンド。fps は出さない）。
-  command パネルは転記だけで入力行を持たない（--ui command はステータスバーの入力にフォーカスする）。
+  command パネルはログ（コマンド・結果・メッセージ）を上端のフィルタ付きで表示し、入力行は持たない（--ui command は
+  ステータスバーの入力にフォーカスする。--ui log は command の別名）。アイコンは 15 px、色は text_soft（選択中は text）。
   色と寸法は src/ui/theme.zig にモックの CSS 値をそのまま置く。ボタン・チップ・タブ・アイコンは src/ui/widgets.zig が描く。
   説明文はUIに置かない（ツールチップまで）。仕切り（splitterHit）は重なる要素より先に出す：ImGui は同じ位置では先に出した
   要素がホバーを取る。ドックの子ウィンドウは仕切りの帯の分だけ内側で終える。
@@ -90,7 +91,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   --platform x11（GLFW の XIM、ibus-x11 / fcitx が必要）。X11・Windows は GLFW 任せ。
 - ファイル選択は OS のダイアログ（src/platform/native_dialog.zig: zenity / kdialog / comdlg32、別スレッド）を優先し、
   無ければ src/ui/file_dialog.zig の内蔵ブラウザ。--ui open は内蔵ブラウザ、--ui open-native は OS 側（テストは PATH に偽 zenity）。
-- chat の接続先チップ（入力欄の下）はモデルメニュー（layout.drawModelMenu）: provider ごとの候補は src/agent/chat.zig の
+- chat の接続先チップ（右ドックのヘッダー、layout.drawModelChip）はモデルメニュー（layout.drawModelMenu、チップの下に開く）: provider ごとの候補は src/agent/chat.zig の
   modelChoices、保存先キーは chat.modelKey（agent.model / agent.copilot_model / agent.claude_model）。確認は --ui chat-model。
   anthropic / openai（互換エンドポイント含む）はメニューを開いたときに `/v1/models` を裏で 1 回取得し（chat.requestModels、
   llm.listModels、結果は chat.fetched_models）、候補の下に足す。設定変更・ログインで取り直す。Claude Code と Copilot は静的のまま。

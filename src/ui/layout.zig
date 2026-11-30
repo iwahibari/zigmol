@@ -27,13 +27,13 @@ const sequence = @import("sequence.zig");
 const math = @import("../render/math.zig");
 
 /// Left dock panels (the icon bar, in this order).
-pub const Panel = enum { view, sequence, command, terminal, log, analysis, plugin };
+pub const Panel = enum { view, sequence, command, terminal, analysis, plugin };
 pub const Scheme = enum { chain, heteroatom, electrostatic, hydrophobic, bfactor };
 
 pub const scheme_labels = [_][]const u8{ "chain", "heteroatom", "electrostatic", "hydrophobic", "b-factor" };
 pub const scheme_commands = [_][]const u8{ "color bychain", "color byhetero", "color electrostatic", "color hydrophobic", "color bfactor" };
-pub const panel_labels = [_][]const u8{ "view", "sequence", "command", "terminal", "log", "analysis", "plugin" };
-const panel_icons = [_]w.Icon{ .eye, .sequence, .prompt, .terminal, .clock, .chart_doc, .puzzle };
+pub const panel_labels = [_][]const u8{ "view", "sequence", "command", "terminal", "analysis", "plugin" };
+const panel_icons = [_]w.Icon{ .eye, .sequence, .prompt, .terminal, .chart_doc, .puzzle };
 
 /// Persistent UI state (owned by the app).
 pub const State = struct {
@@ -81,7 +81,8 @@ pub const State = struct {
         return st.left_open and st.panel == .terminal;
     }
 
-    /// `--ui <name>` test hook: view|sequence|command|terminal|log|analysis|plugin|chat|chat-model|docks-closed|settings.
+    /// `--ui <name>` test hook: view|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|settings
+    /// ("log" is an alias of command).
     pub fn selectUi(st: *State, name: []const u8) bool {
         if (std.mem.eql(u8, name, "docks-closed")) {
             st.left_open = false;
@@ -102,7 +103,8 @@ pub const State = struct {
             st.settings_active = true;
             return true;
         }
-        if (std.meta.stringToEnum(Panel, name)) |p| {
+        const alias = if (std.mem.eql(u8, name, "log")) "command" else name;
+        if (std.meta.stringToEnum(Panel, alias)) |p| {
             st.left_open = true;
             st.panel = p;
             if (p == .command) st.focus_input = true;
@@ -597,15 +599,14 @@ fn drawLeftDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     // body (stops short of the splitter band so the splitter keeps the hover)
     const pad: f32 = switch (st.panel) {
         .view, .sequence => theme.dock_pad,
-        .command, .terminal, .log => 0,
+        .command, .terminal => 0,
         .analysis, .plugin => 4,
     };
     const inner = w.v2(p1.x - @floor(theme.splitter_w * s / 2), p1.y);
     c.igSetCursorScreenPos(w.v2(p0.x, body_y));
     switch (st.panel) {
-        .command => drawCommandPanel(ctx, w.v2(p0.x, body_y), inner),
+        .command => drawLogPanel(ctx, w.v2(p0.x, body_y), inner),
         .terminal => drawShellPanel(ctx, w.v2(p0.x, body_y), inner),
-        .log => drawLogPanel(ctx, w.v2(p0.x, body_y), inner),
         else => {
             c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(pad * s, pad * s));
             if (c.igBeginChild_Str("##left-body", w.v2(inner.x - p0.x, p1.y - body_y), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags)) {
@@ -617,7 +618,7 @@ fn drawLeftDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
                     },
                     .analysis => drawAnalysisPanel(ctx),
                     .plugin => drawPluginPanel(ctx),
-                    .command, .terminal, .log => {},
+                    .command, .terminal => {},
                 }
             }
             c.igEndChild();
@@ -1051,13 +1052,12 @@ fn drawPluginPanel(ctx: *Context) void {
 
 // ---------------------------------------------------------------- terminal / log panels
 
-/// The 26 px input bar at the bottom of the command transcript and the log (editor bg, top border, "> ").
-/// The log panel's filter line (bottom of the panel).
+/// The command panel's filter line (top of the panel; editor bg, bottom border, "/ ").
 fn drawFilterBar(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
     const st = ctx.state;
     w.rect(p0, p1, theme.field_bg, 255, 0);
-    w.hline(p0.x, p1.x, p0.y, theme.border);
+    w.hline(p0.x, p1.x, p1.y - 1, theme.border);
     w.pushFont(ctx.font_mono, theme.font_mono);
     defer w.popFont();
     c.igSetCursorScreenPos(w.v2(p0.x + 12 * s, p0.y + ((p1.y - p0.y) - c.igGetTextLineHeight()) / 2));
@@ -1102,18 +1102,6 @@ fn drawCommandField(ctx: *Context, x0: f32, x1: f32, y0: f32, y1: f32) void {
     }
 }
 
-/// The command panel: the transcript of commands and their results (the input line lives in the status bar).
-fn drawCommandPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
-    const s = ctx.scale;
-    c.igSetCursorScreenPos(p0);
-    c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(12 * s, 10 * s));
-    if (c.igBeginChild_Str("##command-body", w.v2(p1.x - p0.x, @max(1, p1.y - p0.y)), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags)) {
-        drawCommandTranscript(ctx);
-    }
-    c.igEndChild();
-    c.igPopStyleVar(1);
-}
-
 /// The terminal panel: the OS shell.
 fn drawShellPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
@@ -1127,46 +1115,19 @@ fn drawShellPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     c.igPopStyleVar(1);
 }
 
-fn drawCommandTranscript(ctx: *Context) void {
-    const s = ctx.scale;
-    w.pushFont(ctx.font_mono, theme.font_mono);
-    c.igPushTextWrapPos(0);
-    for (ctx.engine.s.transcript.items) |line| {
-        switch (line.kind) {
-            .input => {
-                w.textColored(theme.text_muted, "> ");
-                c.igSameLine(0, 0);
-                w.textSlice(line.text);
-            },
-            .output => {
-                w.textColored(theme.text_muted, "  ");
-                c.igSameLine(0, 0);
-                w.textColored(theme.text_muted, line.text);
-            },
-            .err => {
-                w.textColored(theme.err_red, "  ");
-                c.igSameLine(0, 0);
-                w.textColored(theme.err_red, line.text);
-            },
-        }
-    }
-    c.igPopTextWrapPos();
-    w.popFont();
-    if (c.igGetScrollY() >= c.igGetScrollMaxY() - 1) c.igSetScrollHereY(1.0);
-    c.igDummy(w.v2(0, 2 * s));
-}
-
+/// The command panel: the log (commands, results, messages) with the filter line on top;
+/// the command input is the status bar's.
 fn drawLogPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
     const input_h = theme.input_h * s;
-    c.igSetCursorScreenPos(p0);
+    drawFilterBar(ctx, p0, w.v2(p1.x, p0.y + input_h));
+    c.igSetCursorScreenPos(w.v2(p0.x, p0.y + input_h));
     c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(12 * s, 10 * s));
     if (c.igBeginChild_Str("##log-body", w.v2(p1.x - p0.x, @max(1, p1.y - input_h - p0.y)), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags)) {
         drawLogLines(ctx);
     }
     c.igEndChild();
     c.igPopStyleVar(1);
-    drawFilterBar(ctx, w.v2(p0.x, p1.y - input_h), p1);
 }
 
 fn drawLogLines(ctx: *Context) void {
@@ -1677,6 +1638,9 @@ fn drawRightDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     c.igSetCursorScreenPos(w.v2(bx, by));
     if (w.iconButton("##chat-new", .plus, false, .{ .icon_size = 13 }, s)) chat.clear();
     if (w.itemTooltip(ctx.font_ui, "New thread")) ctx.keep_awake = true;
+    // provider / model chip, left of the actions
+    const chip_x0 = p0.x + theme.dock_toggle_w * s + 6 * s;
+    drawModelChip(ctx, w.v2(chip_x0, p0.y + (theme.bar_h * s - 1 - theme.chip_h * s) / 2), bx - 6 * s - chip_x0);
 
     // body (transcript) above the composer
     const composer_h = theme.composer_h * s;
@@ -1994,31 +1958,6 @@ fn drawComposer(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     c.igPopStyleColor(3);
     if (submitted) c.igSetKeyboardFocusHere(-1);
 
-    // provider / model chip with a status dot and a chevron
-    const label = chat.labelText();
-    const dot: theme.Rgb = switch (chat.key_state) {
-        .ok => theme.ok_green,
-        .missing => theme.err_red,
-        .unknown => theme.text_muted,
-    };
-    const max_label_w = (p1.x - p0.x) - 2 * pad_x - 60 * s;
-    c.igSetCursorScreenPos(w.v2(p0.x + pad_x - 4 * s, row_y + (row_h - theme.chip_h * s) / 2));
-    const chip_w = @min(w.textSize(label).x + 36 * s, max_label_w);
-    const chip_pos = c.igGetCursorScreenPos();
-    const chip_clicked = c.igInvisibleButton("##chat-model", w.v2(@max(chip_w, 40 * s), theme.chip_h * s), 0);
-    const chip_hover = c.igIsItemHovered(0);
-    const dl = c.igGetWindowDrawList();
-    if (chip_hover) c.ImDrawList_AddRectFilled(dl, chip_pos, c.igGetItemRectMax(), theme.col32(theme.hover_bg, 255), theme.radius * s, 0);
-    c.ImDrawList_AddCircleFilled(dl, w.v2(chip_pos.x + 9 * s, chip_pos.y + theme.chip_h * s / 2), 3 * s, theme.col32(dot, 255), 0);
-    c.igPushClipRect(chip_pos, w.v2(c.igGetItemRectMax().x - 14 * s, c.igGetItemRectMax().y), true);
-    c.ImDrawList_AddText_Vec2(dl, w.v2(chip_pos.x + 17 * s, chip_pos.y + (theme.chip_h * s - c.igGetTextLineHeight()) / 2), theme.col32(if (chip_hover) theme.text_strong else theme.text_soft, 255), label.ptr, label.ptr + label.len);
-    c.igPopClipRect();
-    w.icon(dl, .chevron_down, w.v2(c.igGetItemRectMax().x - 14 * s, chip_pos.y + (theme.chip_h * s - 10 * s) / 2), 10 * s, theme.col32(if (chip_hover) theme.text_strong else theme.text_soft, 255), s);
-    if (chip_clicked or st.chat_model_menu) _ = c.igOpenPopup_Str("##chat-model-menu", 0);
-    st.chat_model_menu = false;
-    if (w.itemTooltip(ctx.font_ui, "Model, provider and login")) ctx.keep_awake = true;
-    drawModelMenu(ctx, chip_pos);
-
     // send / stop
     c.igSetCursorScreenPos(w.v2(p1.x - pad_x - 24 * s, row_y + (row_h - 22 * s) / 2));
     if (chat.isBusy()) {
@@ -2028,14 +1967,42 @@ fn drawComposer(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     }
 }
 
-/// The model menu that pops up above the provider chip: one row per suggested model of the
+/// The provider / model chip in the right dock's header: status dot, label, chevron. Opens the model menu.
+fn drawModelChip(ctx: *Context, pos: w.Vec2, max_w: f32) void {
+    const s = ctx.scale;
+    const st = ctx.state;
+    const chat = ctx.chat;
+    const label = chat.labelText();
+    const dot: theme.Rgb = switch (chat.key_state) {
+        .ok => theme.ok_green,
+        .missing => theme.err_red,
+        .unknown => theme.text_muted,
+    };
+    c.igSetCursorScreenPos(pos);
+    const chip_w = @max(@min(w.textSize(label).x + 36 * s, max_w), 40 * s);
+    const chip_clicked = c.igInvisibleButton("##chat-model", w.v2(chip_w, theme.chip_h * s), 0);
+    const chip_hover = c.igIsItemHovered(0);
+    const dl = c.igGetWindowDrawList();
+    if (chip_hover) c.ImDrawList_AddRectFilled(dl, pos, c.igGetItemRectMax(), theme.col32(theme.hover_bg, 255), theme.radius * s, 0);
+    c.ImDrawList_AddCircleFilled(dl, w.v2(pos.x + 9 * s, pos.y + theme.chip_h * s / 2), 3 * s, theme.col32(dot, 255), 0);
+    c.igPushClipRect(pos, w.v2(c.igGetItemRectMax().x - 14 * s, c.igGetItemRectMax().y), true);
+    c.ImDrawList_AddText_Vec2(dl, w.v2(pos.x + 17 * s, pos.y + (theme.chip_h * s - c.igGetTextLineHeight()) / 2), theme.col32(if (chip_hover) theme.text_strong else theme.text_soft, 255), label.ptr, label.ptr + label.len);
+    c.igPopClipRect();
+    w.icon(dl, .chevron_down, w.v2(c.igGetItemRectMax().x - 14 * s, pos.y + (theme.chip_h * s - 10 * s) / 2), 10 * s, theme.col32(if (chip_hover) theme.text_strong else theme.text_soft, 255), s);
+    if (chip_clicked or st.chat_model_menu) _ = c.igOpenPopup_Str("##chat-model-menu", 0);
+    st.chat_model_menu = false;
+    if (w.itemTooltip(ctx.font_ui, "Model, provider and login")) ctx.keep_awake = true;
+    drawModelMenu(ctx, w.v2(pos.x, pos.y + theme.chip_h * s));
+}
+
+/// The model menu that pops up below the provider chip: one row per suggested model of the
 /// current provider (check mark on the active one), a field for any other id, and the login box.
-fn drawModelMenu(ctx: *Context, chip_pos: w.Vec2) void {
+fn drawModelMenu(ctx: *Context, below: w.Vec2) void {
     const s = ctx.scale;
     const st = ctx.state;
     const chat = ctx.chat;
     const menu_w = 240 * s;
-    c.igSetNextWindowPos(w.v2(chip_pos.x, chip_pos.y - 4 * s), c.ImGuiCond_Always, w.v2(0, 1));
+    c.igSetNextWindowPos(w.v2(below.x, below.y + 4 * s), c.ImGuiCond_Always, w.v2(0, 0));
     c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(0, 2 * s));
     c.igPushStyleColor_Vec4(c.ImGuiCol_PopupBg, theme.vec4(theme.panel_bg, 1));
     c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.border, 1));
