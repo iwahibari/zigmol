@@ -315,21 +315,14 @@ pub const MolRenderer = struct {
         try self.updateSelectionLines(index, s);
     }
 
-    /// (Re)build the cartoon mesh buffers of `m` from the structure's current frame. `fast`
-    /// (trajectory playback) caps the spline sampling so a rebuild fits in a frame; the full
-    /// mesh comes back with the next non-playing coordinate update.
-    fn buildCartoon(self: *MolRenderer, m: *Model, s: *const Structure, fast: bool) !void {
-        if (m.mesh_vb != null) c.wgpuBufferRelease(m.mesh_vb);
-        if (m.mesh_ib != null) c.wgpuBufferRelease(m.mesh_ib);
-        m.mesh_vb = null;
-        m.mesh_ib = null;
-        m.mesh_index_count = 0;
+    /// (Re)build the cartoon mesh buffers of `m` from the structure's current frame.
+    fn buildCartoon(self: *MolRenderer, m: *Model, s: *const Structure, _: bool) !void {
         var any_cartoon = false;
         for (s.atom_repr) |r| if (r.cartoon) {
             any_cartoon = true;
             break;
         };
-        if (!any_cartoon) return;
+        if (!any_cartoon) return try self.uploadCartoon(m, &.{}, &.{});
         var copts = cartoon.Options.forResidueCount(s.residues.len);
         copts.xsection = self.cartoon_opts.xsection;
         copts.helix_width = self.cartoon_opts.helix_width;
@@ -338,28 +331,39 @@ pub const MolRenderer = struct {
         copts.thickness = self.cartoon_opts.thickness;
         copts.pipe_radius = self.cartoon_opts.pipe_radius;
         copts.trace = self.cartoon_opts.trace;
-        if (fast) {
-            copts.samples = @min(copts.samples, 4);
-            copts.ring = @min(copts.ring, 8);
-        }
         var mesh = try cartoon.build(self.gpa, s, copts);
         defer mesh.deinit(self.gpa);
-        if (mesh.indices.items.len == 0) return;
-        const vbytes = std.mem.sliceAsBytes(mesh.vertices.items);
-        m.mesh_vb = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("cartoon vb"), .usage = c.WGPUBufferUsage_Vertex | c.WGPUBufferUsage_CopyDst, .size = vbytes.len }) orelse return error.Buffer;
-        c.wgpuQueueWriteBuffer(self.gpu.queue, m.mesh_vb, 0, vbytes.ptr, vbytes.len);
-        const ibytes = std.mem.sliceAsBytes(mesh.indices.items);
-        m.mesh_ib = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("cartoon ib"), .usage = c.WGPUBufferUsage_Index | c.WGPUBufferUsage_CopyDst, .size = ibytes.len }) orelse return error.Buffer;
-        c.wgpuQueueWriteBuffer(self.gpu.queue, m.mesh_ib, 0, ibytes.ptr, ibytes.len);
-        m.mesh_index_count = @intCast(mesh.indices.items.len);
+        try self.uploadCartoon(m, mesh.vertices.items, mesh.indices.items);
     }
 
-    /// New coordinates for model `index` (trajectory frame): positions and the cartoon mesh
-    /// (coarser while `playing`).
-    pub fn updateCoords(self: *MolRenderer, index: usize, s: *const Structure, coords: []const f32, playing: bool) !void {
-        self.updatePositions(index, coords);
+    fn uploadCartoon(self: *MolRenderer, m: *Model, vertices: []const cartoon.Vertex, indices: []const u32) !void {
+        if (m.mesh_vb != null) c.wgpuBufferRelease(m.mesh_vb);
+        if (m.mesh_ib != null) c.wgpuBufferRelease(m.mesh_ib);
+        m.mesh_vb = null;
+        m.mesh_ib = null;
+        m.mesh_index_count = 0;
+        if (indices.len == 0) return;
+        const vbytes = std.mem.sliceAsBytes(vertices);
+        m.mesh_vb = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("cartoon vb"), .usage = c.WGPUBufferUsage_Vertex | c.WGPUBufferUsage_CopyDst, .size = vbytes.len }) orelse return error.Buffer;
+        c.wgpuQueueWriteBuffer(self.gpu.queue, m.mesh_vb, 0, vbytes.ptr, vbytes.len);
+        const ibytes = std.mem.sliceAsBytes(indices);
+        m.mesh_ib = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("cartoon ib"), .usage = c.WGPUBufferUsage_Index | c.WGPUBufferUsage_CopyDst, .size = ibytes.len }) orelse return error.Buffer;
+        c.wgpuQueueWriteBuffer(self.gpu.queue, m.mesh_ib, 0, ibytes.ptr, ibytes.len);
+        m.mesh_index_count = @intCast(indices.len);
+    }
+
+    /// Replace the cartoon mesh of model `index` with one built elsewhere (cartoon_jobs).
+    pub fn setCartoonMesh(self: *MolRenderer, index: usize, vertices: []const cartoon.Vertex, indices: []const u32) !void {
         if (index >= self.models.items.len) return;
-        try self.buildCartoon(&self.models.items[index], s, playing);
+        try self.uploadCartoon(&self.models.items[index], vertices, indices);
+    }
+
+    /// New coordinates for model `index` (trajectory frame): positions, plus the cartoon mesh
+    /// when `rebuild_cartoon` (playback leaves that to cartoon_jobs).
+    pub fn updateCoords(self: *MolRenderer, index: usize, s: *const Structure, coords: []const f32, rebuild_cartoon: bool) !void {
+        self.updatePositions(index, coords);
+        if (index >= self.models.items.len or !rebuild_cartoon) return;
+        try self.buildCartoon(&self.models.items[index], s, false);
     }
 
     /// Lines for the selected atoms that are not drawn as atoms (hidden or cartoon-only): the

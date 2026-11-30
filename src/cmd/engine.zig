@@ -459,6 +459,7 @@ pub const Engine = struct {
         self.scene.dirty.coords = true;
         self.scene.dirty.measures = true;
         self.scene.dirty.labels = true;
+        self.scene.refreshMeasures();
         self.needs_redraw = true;
     }
 
@@ -981,8 +982,14 @@ test "trajectory: open, frame, play, movie" {
     try trajectory.attach(s, &t);
     try std.testing.expectEqual(@as(usize, 501), env.engine.frameCount());
 
+    // a distance follows the frame
+    try std.testing.expect(env.run("measure distance #2:1@C #2:3@N").ok);
+    const d0 = env.scene.measures.items[0].value;
     try std.testing.expect(env.run("frame 300").ok);
     try std.testing.expectEqual(@as(u32, 299), s.current_frame);
+    const d1 = env.scene.measures.items[0].value;
+    try std.testing.expect(d0 > 0 and d1 > 0 and @abs(d0 - d1) > 1e-3);
+    try std.testing.expect(env.run("measure clear").ok);
     try std.testing.expect(env.scene.dirty.coords);
     try std.testing.expect(env.run("frame next").ok);
     try std.testing.expectEqual(@as(u32, 300), s.current_frame);

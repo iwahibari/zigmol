@@ -35,6 +35,8 @@ const overlay_mod = @import("render/overlay.zig");
 const labels_mod = @import("render/labels.zig");
 const surface_mod = @import("render/surface.zig");
 const SurfaceJobs = @import("render/surface_jobs.zig").Jobs;
+const CartoonJobs = @import("render/cartoon_jobs.zig").Jobs;
+const cartoon_mod = @import("render/cartoon.zig");
 const terminal_mod = @import("terminal/terminal.zig");
 const Terminal = terminal_mod.Terminal;
 const elements = @import("core/elements.zig");
@@ -166,6 +168,8 @@ pub const App = struct {
     chat: Chat,
     plugins: PluginManager,
     surface_jobs: SurfaceJobs,
+    /// Cartoon rebuilds during trajectory playback (one per structure in flight).
+    cartoon_jobs: CartoonJobs,
     /// Created the first time the terminal tab is opened (docs/SPEC.md §5).
     terminal: ?*Terminal = null,
     /// Cached window state (querying GLFW each frame costs an X11 round trip).
@@ -223,6 +227,7 @@ pub const App = struct {
             .chat = undefined,
             .plugins = undefined,
             .surface_jobs = SurfaceJobs.init(gpa, io),
+            .cartoon_jobs = CartoonJobs.init(gpa, io),
             .empty_env = std.process.Environ.Map.init(gpa),
         };
         log.global = &self.log;
@@ -335,6 +340,7 @@ pub const App = struct {
         self.chat.deinit();
         self.plugins.deinit();
         self.surface_jobs.deinit();
+        self.cartoon_jobs.deinit();
         if (self.terminal) |t| t.deinit();
         self.state.file_dialog.deinit(self.gpa);
         self.bridge.deinit();
@@ -720,7 +726,7 @@ pub const App = struct {
             if (self.terminal) |t| if (t.poll() catch false) {
                 self.pending_frames = @max(self.pending_frames, 2);
             };
-            if (!self.plugins.idle() or self.surface_jobs.pending()) self.pending_frames = @max(self.pending_frames, 1);
+            if (!self.plugins.idle() or self.surface_jobs.pending() or self.cartoon_jobs.pending()) self.pending_frames = @max(self.pending_frames, 1);
             if (self.bridge.pending()) {
                 _ = self.bridge.drain(self.toolHost());
                 self.pending_frames = @max(self.pending_frames, 2);
@@ -784,8 +790,10 @@ pub const App = struct {
             }
             d.colors = false;
         }
+        self.collectCartoons();
         if (d.coords) {
             const frac = self.engine.playbackFraction();
+            const playing = self.engine.s.playback.playing;
             for (self.scene.models.items, 0..) |m, i| {
                 var coords: []const f32 = m.coords();
                 if (frac > 0 and m.frames.len > 1) {
@@ -796,7 +804,15 @@ pub const App = struct {
                     for (self.lerp_buf.items, a, b) |*o, x, y| o.* = x + (y - x) * frac;
                     coords = self.lerp_buf.items;
                 }
-                try self.renderer.updateCoords(i, m, coords, self.engine.s.playback.playing);
+                // playing: positions now, the cartoon from a worker a frame or two later
+                try self.renderer.updateCoords(i, m, coords, !playing);
+                if (playing and !self.cartoon_jobs.inflight(@intFromPtr(m)) and hasCartoon(m)) {
+                    var opts = cartoon_mod.Options.fromView(self.scene.view, m.residues.len);
+                    const big = m.residues.len > 5000;
+                    opts.samples = @min(opts.samples, @as(u32, if (big) 4 else 8));
+                    opts.ring = @min(opts.ring, @as(u32, if (big) 8 else 16));
+                    self.cartoon_jobs.submit(@intFromPtr(m), m.current_frame, m, opts) catch |e| log.err("cartoon job: {s}", .{@errorName(e)});
+                }
             }
             d.coords = false;
             // surfaces follow the frame once playback is over (rebuilding every frame would never catch up)
@@ -966,6 +982,25 @@ pub const App = struct {
             const params = surface_mod.Params.forAtomCount(count);
             try self.surface_jobs.submit(key, gen, pos, radius, atoms, params);
             log.info("surface: building for #{d} ({d} atoms, grid {d:.2} Å)", .{ mi + 1, count, params.spacing });
+        }
+    }
+
+    fn hasCartoon(m: *const structure.Structure) bool {
+        for (m.atom_repr) |r| if (r.cartoon) return true;
+        return false;
+    }
+
+    /// Upload finished cartoon builds (playback only; a result after the stop is dropped, the
+    /// synchronous full-quality rebuild has already replaced it).
+    fn collectCartoons(self: *App) void {
+        while (self.cartoon_jobs.poll()) |done| {
+            var mesh = done.mesh;
+            defer mesh.deinit(self.gpa);
+            if (done.failed) continue;
+            const owner = self.sessionOfStructure(done.key) orelse continue;
+            if (owner.idx != self.active or !self.engine.s.playback.playing) continue;
+            self.renderer.setCartoonMesh(owner.model, mesh.vertices.items, mesh.indices.items) catch |e| log.err("cartoon: upload failed: {s}", .{@errorName(e)});
+            self.pending_frames = @max(self.pending_frames, 1);
         }
     }
 

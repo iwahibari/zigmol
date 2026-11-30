@@ -90,6 +90,26 @@ pub const Scene = struct {
         self.measures.deinit(self.gpa);
     }
 
+    /// Recompute every measurement's value from the current coordinates (trajectory frames).
+    pub fn refreshMeasures(self: *Scene) void {
+        const analysis = @import("analysis.zig");
+        const V = @Vector(3, f32);
+        outer: for (self.measures.items) |*m| {
+            var p: [4]V = undefined;
+            for (m.atoms[0..m.n], 0..) |a, i| {
+                if (a.model >= self.models.items.len or a.atom >= self.models.items[a.model].atomCount()) continue :outer;
+                const q = self.models.items[a.model].atomPos(a.atom);
+                p[i] = .{ q[0], q[1], q[2] };
+            }
+            m.value = switch (m.kind) {
+                .distance, .hbond => if (m.n >= 2) analysis.distance(p[0], p[1]) else m.value,
+                .angle => if (m.n >= 3) analysis.angle(p[0], p[1], p[2]) else m.value,
+                .dihedral => if (m.n >= 4) analysis.dihedral(p[0], p[1], p[2], p[3]) else m.value,
+            };
+        }
+        if (self.measures.items.len > 0) self.dirty.measures = true;
+    }
+
     pub fn addMeasure(self: *Scene, m: Measure) !void {
         try self.measures.append(self.gpa, m);
         self.dirty.measures = true;

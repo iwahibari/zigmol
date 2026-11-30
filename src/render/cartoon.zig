@@ -98,18 +98,46 @@ const Point = struct {
     nucleic: bool,
 };
 
-fn findAtom(s: *const Structure, r: *const structure.Residue, name: []const u8) ?u32 {
+/// What the builder reads from a structure. A snapshot of these slices (one frame of
+/// coordinates) can be built on another thread (cartoon_jobs).
+pub const Source = struct {
+    atom_name: []const [4]u8,
+    atom_repr: []const structure.Repr,
+    residues: []const structure.Residue,
+    chains: []const structure.Chain,
+    coords: []const f32,
+
+    pub fn fromStructure(s: *const Structure) Source {
+        return .{ .atom_name = s.atom_name, .atom_repr = s.atom_repr, .residues = s.residues, .chains = s.chains, .coords = s.coords() };
+    }
+
+    pub fn atomName(self: *const Source, i: usize) []const u8 {
+        return std.mem.sliceTo(&self.atom_name[i], 0);
+    }
+
+    pub fn atomPos(self: *const Source, i: usize) [3]f32 {
+        return .{ self.coords[3 * i], self.coords[3 * i + 1], self.coords[3 * i + 2] };
+    }
+};
+
+fn findAtom(s: *const Source, r: *const structure.Residue, name: []const u8) ?u32 {
     for (r.atom_start..r.atom_start + r.atom_count) |i| if (std.mem.eql(u8, s.atomName(i), name)) return @intCast(i);
     return null;
 }
 
-fn posOf(s: *const Structure, i: u32) Vec3 {
+fn posOf(s: *const Source, i: u32) Vec3 {
     const p = s.atomPos(i);
     return .{ p[0], p[1], p[2] };
 }
 
 /// Build the cartoon mesh of every chain whose residues carry the cartoon bit.
-pub fn build(gpa: std.mem.Allocator, s: *const Structure, opts: Options) !Mesh {
+pub fn build(gpa: std.mem.Allocator, st: *const Structure, opts: Options) !Mesh {
+    return buildFrom(gpa, Source.fromStructure(st), opts);
+}
+
+/// Same from a snapshot (see cartoon_jobs).
+pub fn buildFrom(gpa: std.mem.Allocator, src: Source, opts: Options) !Mesh {
+    const s = &src;
     var mesh: Mesh = .{};
     errdefer mesh.deinit(gpa);
     var trace: std.ArrayList(Point) = .empty;
