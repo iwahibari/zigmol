@@ -176,6 +176,7 @@ fn runWindows(gpa: std.mem.Allocator, mode: Mode, start_dir: ?[]const u8) Result
         .open => "",
         .save_image => "png",
         .save_session => "zms",
+        .save_html => "html",
     }) catch return .{ .problem = "out of memory" };
     var ofn: OPENFILENAMEW = std.mem.zeroes(OPENFILENAMEW);
     ofn.lStructSize = @sizeOf(OPENFILENAMEW);

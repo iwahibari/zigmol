@@ -18,7 +18,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   描画を意図して変えたら zig build golden-update で参照を更新し、差分を報告する。
 - ヘッドレス描画: zigmol <file> --cmd "…" --render out.png --size WxH（ウィンドウ不要。CI の lavapipe でも動く）。
   ヘッドレスではコマンドの結果も log に出る（surface の生成完了を待ってから描画する）。
-- 解析（M6）: measure / hbonds / contacts / align は src/core/analysis.zig の純関数を src/cmd/commands.zig から呼ぶ。
+- 解析（M6）: measure / hbonds / contacts / align は src/core/analysis.zig の純関数を src/cmd/commands.zig から呼ぶ
+  （SASA だけは src/core/sasa.zig 経由で zsasa）。
   結果表は解析ページ engine.s.pages（AnalysisPage の一覧。analysis パネルのクリックは毎回 openPage で新しいタブを開き、
   同種が複数あればタブ名に (2) を付ける。Run は run_page を立てて実行し、その表はそのページへ。コマンドから実行した表は
   同種の最新ページ、無ければ新しいページへ。layout.drawAnalysisPage がパラメータ・Run・表を描く）。中央のタブは
@@ -57,6 +58,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 
 ## 依存ライブラリ（build.zig.zon でハッシュ固定）
 - glfw 3.4、imgui 1.93.0-docking + cimgui（C API）、wgpu-native v29.0.1.1（プリビルト、OS別に lazy 取得）、sokol（スパイク専用、lazy）、
+  zsasa 0.14.0（MIT、Zig パッケージ。`measure sasa` の計算: src/core/sasa.zig が ProtOr 半径＋Shrake–Rupley を呼ぶ。
+  ビルド時に ztraj も取得されるがリンクはされない。analysis パネルと SASA ページの GitHub アイコンがリポジトリを開く）、
   WAMR 2.4.1（ソースから静的ライブラリ化。クラシックインタプリタ、命令数メータリング、ソフトウェア境界検査。build.zig の buildWamr）
 - Linux の X11/Wayland/GL ヘッダは vendor/linux-sdk/include に同梱（-dev パッケージ不要）。
   Wayland プロトコル生成物は vendor/glfw-wayland に同梱。

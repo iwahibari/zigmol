@@ -122,6 +122,8 @@ pub const State = struct {
 /// Per-frame inputs from the app.
 pub const Context = struct {
     gpa: std.mem.Allocator,
+    /// Process environment (opening links in the browser; ZIGMOL_NO_BROWSER in tests).
+    environ: *const std.process.Environ.Map,
     state: *State,
     log: *log.Log,
     engine: *Engine,
@@ -911,11 +913,17 @@ fn drawAnalysisPanel(ctx: *Context) void {
         }
         c.igSetCursorScreenPos(w.v2(x0 + 6 * s, y + 3 * s + line_h + 1 * s));
         w.pushFont(ctx.font_ui, theme.font_small);
-        c.igPushClipRect(w.v2(x0, y), w.v2(x1 - 4 * s, y + row_h), true);
+        c.igPushClipRect(w.v2(x0, y), w.v2(x1 - 34 * s, y + row_h), true);
         w.textColored(theme.text_muted, k.blurb());
         c.igPopClipRect();
         w.popFont();
-        if (clicked) {
+        // SASA is computed by zsasa: its repository, one click away
+        if (k == .sasa) {
+            c.igSetCursorScreenPos(w.v2(x1 - 30 * s, y + (row_h - 22 * s) / 2));
+            if (w.iconButton("##an-zsasa-gh", .github, false, .{ .w = 24, .h = 22, .icon_size = 16 }, s)) openZsasa(ctx);
+            if (w.itemTooltip(ctx.font_ui, "zsasa on GitHub")) ctx.keep_awake = true;
+        }
+        if (clicked and !c.igIsItemHovered(0)) {
             // every click opens another page of this analysis
             if (eng.s.openPage(ctx.gpa, k)) |idx| {
                 st.analysis_active = idx;
@@ -1559,6 +1567,12 @@ fn drawAnalysisPage(ctx: *Context, index: usize, p0: w.Vec2, p1: w.Vec2) void {
     w.pushFont(ctx.font_ui, theme.font_ui + 3);
     w.textColored(theme.text_strong, kind.title());
     w.popFont();
+    if (kind == .sasa) {
+        c.igSameLine(0, 10 * s);
+        c.igSetCursorPosY(c.igGetCursorPosY() + 2 * s);
+        if (w.iconButton("##an-page-zsasa-gh", .github, false, .{ .w = 24, .h = 22, .icon_size = 16 }, s)) openZsasa(ctx);
+        if (w.itemTooltip(ctx.font_ui, "zsasa on GitHub — the SASA engine")) ctx.keep_awake = true;
+    }
     y = c.igGetItemRectMax().y + 2 * s;
     c.igSetCursorScreenPos(w.v2(x0, y));
     w.pushFont(ctx.font_ui, theme.font_small);
@@ -1652,6 +1666,13 @@ fn drawAnalysisPage(ctx: *Context, index: usize, p0: w.Vec2, p1: w.Vec2) void {
         c.igSetCursorScreenPos(w.v2(x0, y + 12 * s));
         w.textColored(theme.text_muted, "No results yet.");
     }
+}
+
+/// Open the zsasa repository in the browser (the SASA numbers come from that library).
+fn openZsasa(ctx: *Context) void {
+    const url = @import("../core/sasa.zig").repo_url;
+    if (!@import("../agent/chat.zig").openBrowser(ctx.gpa, ctx.engine.io, ctx.environ, url)) log.warn("cannot open a browser; the address is {s}", .{url});
+    log.info("opened {s}", .{url});
 }
 
 /// A one-line specifier field for the analysis pages; returns the y below it.

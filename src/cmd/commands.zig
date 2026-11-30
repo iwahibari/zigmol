@@ -428,6 +428,7 @@ fn cmdOpen(ctx: *Context, args: *Args) RunError!Result {
 const session = @import("../io/session.zig");
 const html_export = @import("../io/html_export.zig");
 const trajectory = @import("../io/trajectory.zig");
+const sasa_mod = @import("../core/sasa.zig");
 
 /// `open file.zms`: replace the scene with the saved one (sources are re-read).
 fn openSession(ctx: *Context, tok: @import("engine.zig").Token) RunError!Result {
@@ -1239,13 +1240,17 @@ fn measureSasa(ctx: *Context, args: *Args) RunError!Result {
     const set = try specOrSelection(ctx, args);
     try ctx.rejectExtra(args);
     const eng = ctx.engine;
-    const res = try eng.s.newResults(eng.gpa, .sasa, "SASA (probe 1.4 Å)", &.{ "residue", "area Å²", "atoms" }, eng.cur_line);
-    var total: f32 = 0;
+    const res = try eng.s.newResults(eng.gpa, .sasa, "SASA (zsasa, ProtOr radii, probe 1.4 Å)", &.{ "residue", "area Å²", "atoms" }, eng.cur_line);
+    var total: f64 = 0;
     var natoms: usize = 0;
     for (ctx.models(), 0..) |m, mi| {
         if (set.masks[mi].count() == 0) continue;
         const per_atom = try ctx.arena.alloc(f32, m.atomCount());
-        total += analysis.sasa(eng.gpa, m, &set.masks[mi], 120, per_atom) catch |e| return ctx.fail(null, "sasa: {s}", .{@errorName(e)});
+        // every atom of the model occludes; the selection decides what is summed and listed
+        _ = sasa_mod.perAtom(eng.gpa, m, .{}, per_atom) catch |e| return ctx.fail(null, "sasa: {s}", .{@errorName(e)});
+        for (0..m.atomCount()) |i| if (set.masks[mi].isSet(i)) {
+            total += per_atom[i];
+        };
         // per residue
         var ri: usize = 0;
         while (ri < m.residues.len) : (ri += 1) {

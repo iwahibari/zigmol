@@ -1433,6 +1433,7 @@ pub const App = struct {
         self.ui.newFrame();
         var ctx: layout.Context = .{
             .gpa = self.gpa,
+            .environ = self.opts.environ orelse &self.empty_env,
             .state = &self.state,
             .log = &self.log,
             .engine = &self.engine,

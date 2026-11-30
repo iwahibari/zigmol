@@ -311,6 +311,7 @@ pub const Icon = enum {
     sliders, // three slider rows: settings tab
     search, // magnifier
     copy, // two sheets
+    github, // the GitHub mark (cat in a circle), simplified
     minus,
     play,
     pause,
@@ -423,6 +424,17 @@ pub fn icon(dl: [*c]c.ImDrawList, which: Icon, pos: Vec2, size: f32, col: c.ImU3
             c.ImDrawList_AddCircleFilled(dl, p.at(4.5, 11), 2.2 * k, col, 0);
             c.ImDrawList_AddCircleFilled(dl, p.at(8, 4.5), 2.2 * k, col, 0);
             c.ImDrawList_AddCircleFilled(dl, p.at(12, 11), 2.2 * k, col, 0);
+        },
+        .github => {
+            c.ImDrawList_AddCircleFilled(dl, p.at(8, 8), 7 * k, col, 0);
+            const hole = theme.col32(theme.panel_bg, 255);
+            // head with ears
+            c.ImDrawList_AddCircleFilled(dl, p.at(8, 7.2), 3.4 * k, hole, 0);
+            c.ImDrawList_AddTriangleFilled(dl, p.at(4.9, 6.2), p.at(5.2, 3.0), p.at(7.6, 4.3), hole);
+            c.ImDrawList_AddTriangleFilled(dl, p.at(11.1, 6.2), p.at(10.8, 3.0), p.at(8.4, 4.3), hole);
+            // body and tail
+            c.ImDrawList_AddRectFilled(dl, p.at(6.1, 9.6), p.at(9.9, 13.6), hole, 1.2 * k, 0);
+            c.ImDrawList_AddRectFilled(dl, p.at(3.6, 10.6), p.at(6.2, 11.6), hole, 0.5 * k, 0);
         },
         .copy => {
             c.ImDrawList_AddRect(dl, p.at(5.5, 5.5), p.at(13.5, 13.5), col, 1.5 * k, th, 0);

@@ -1,5 +1,5 @@
 //! Structural analysis (docs/SPEC.md M6): distances and angles, hydrogen bonds,
-//! residue contacts, Kabsch superposition and Shrake–Rupley SASA. Pure functions
+//! residue contacts and Kabsch superposition (SASA lives in sasa.zig, via zsasa). Pure functions
 //! over the SoA structure; the command layer turns results into scene state.
 const std = @import("std");
 const structure = @import("structure.zig");
@@ -502,75 +502,6 @@ fn caList(gpa: std.mem.Allocator, s: *const Structure) ![]u32 {
     return list.toOwnedSlice(gpa);
 }
 
-// ---------------------------------------------------------------- SASA
-
-pub const probe_radius: f32 = 1.4;
-
-/// Shrake–Rupley solvent accessible surface area (Å²) per atom in `mask`
-/// (all atoms of the structure occlude). `points` sphere samples per atom.
-pub fn sasa(gpa: std.mem.Allocator, s: *const Structure, mask: ?*const std.DynamicBitSetUnmanaged, points: u32, out: []f32) !f32 {
-    const n = s.atomCount();
-    const radii = try gpa.alloc(f32, n);
-    defer gpa.free(radii);
-    var max_r: f32 = 0;
-    for (0..n) |i| {
-        radii[i] = elements.vdwRadius(s.atom_element[i]) + probe_radius;
-        max_r = @max(max_r, radii[i]);
-    }
-    var grid = try Grid.init(gpa, s, 2 * max_r, null);
-    defer grid.deinit(gpa);
-    // golden-section spiral sample directions
-    const dirs = try gpa.alloc(Vec3, points);
-    defer gpa.free(dirs);
-    const golden = std.math.pi * (3.0 - @sqrt(5.0));
-    for (0..points) |k| {
-        const y = 1.0 - 2.0 * (@as(f32, @floatFromInt(k)) + 0.5) / @as(f32, @floatFromInt(points));
-        const r = @sqrt(@max(0, 1 - y * y));
-        const th = golden * @as(f32, @floatFromInt(k));
-        dirs[k] = .{ r * @cos(th), y, r * @sin(th) };
-    }
-    const Ctx = struct {
-        s: *const Structure,
-        radii: []const f32,
-        i: u32,
-        p: Vec3,
-        neigh: *std.ArrayList(u32),
-        gpa: std.mem.Allocator,
-        fn visit(c: @This(), j: u32) void {
-            if (j == c.i) return;
-            const d = distance(c.p, pos(c.s, j));
-            if (d < c.radii[c.i] + c.radii[j]) c.neigh.append(c.gpa, j) catch {};
-        }
-    };
-    var neigh: std.ArrayList(u32) = .empty;
-    defer neigh.deinit(gpa);
-    var total: f32 = 0;
-    @memset(out, 0);
-    for (0..n) |i| {
-        if (mask) |m| if (!m.isSet(i)) continue;
-        neigh.clearRetainingCapacity();
-        const p = pos(s, i);
-        grid.forNeighbours(p, Ctx{ .s = s, .radii = radii, .i = @intCast(i), .p = p, .neigh = &neigh, .gpa = gpa }, Ctx.visit);
-        var exposed: u32 = 0;
-        for (dirs) |dir| {
-            const q = p + dir * @as(Vec3, @splat(radii[i]));
-            var buried = false;
-            for (neigh.items) |j| {
-                const dq = q - pos(s, j);
-                if (dot(dq, dq) < radii[j] * radii[j]) {
-                    buried = true;
-                    break;
-                }
-            }
-            if (!buried) exposed += 1;
-        }
-        const area = 4.0 * std.math.pi * radii[i] * radii[i] * @as(f32, @floatFromInt(exposed)) / @as(f32, @floatFromInt(points));
-        out[i] = area;
-        total += area;
-    }
-    return total;
-}
-
 // ---------------------------------------------------------------- tests
 
 test "angle, dihedral and kabsch recover a known transform" {
@@ -597,7 +528,7 @@ test "angle, dihedral and kabsch recover a known transform" {
     try std.testing.expectApproxEqAbs(@as(f32, 1), d, 1e-3);
 }
 
-test "hbonds, contacts and sasa on crambin" {
+test "hbonds, contacts and CA pairing on crambin" {
     const gpa = std.testing.allocator;
     const fixtures = @import("fixtures");
     const loader = @import("../io/loader.zig");
@@ -627,12 +558,6 @@ test "hbonds, contacts and sasa on crambin" {
         try std.testing.expect(mask.isSet(cc.atom_a) != mask.isSet(cc.atom_b));
         if (i > 0) try std.testing.expect(ct[i - 1].dist <= cc.dist);
     }
-    // SASA of crambin ≈ 2,900–3,300 Å² (heavy atoms, probe 1.4)
-    const per_atom = try gpa.alloc(f32, s.atomCount());
-    defer gpa.free(per_atom);
-    const total = try sasa(gpa, s, null, 200, per_atom);
-    try std.testing.expect(total > 2500 and total < 3800);
-    // an isolated atom: full sphere
     const pa = try pairCA(gpa, s, s);
     defer gpa.free(pa.a);
     defer gpa.free(pa.b);

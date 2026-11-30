@@ -298,6 +298,7 @@ test {
     _ = @import("io/pdb.zig");
     _ = @import("io/mmcif.zig");
     _ = @import("io/trajectory.zig");
+    _ = @import("core/sasa.zig");
     _ = @import("io/loader.zig");
     _ = @import("core/scene.zig");
     _ = @import("render/math.zig");

@@ -196,7 +196,7 @@ pub const AnalysisKind = enum(u8) {
             .hbonds => "hydrogen bonds in the selection, drawn as dashes",
             .contacts => "residues in contact within a cutoff of the selection",
             .superpose => "superpose one model onto another by CA atoms (RMSD)",
-            .sasa => "solvent accessible surface area per residue",
+            .sasa => "solvent accessible surface area per residue (zsasa)",
         };
     }
 };

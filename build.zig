@@ -23,6 +23,8 @@ pub fn build(b: *std.Build) void {
     const imgui_dep = b.dependency("imgui", .{});
     const wamr_dep = b.dependency("wamr", .{});
     const cimgui_dep = b.dependency("cimgui", .{});
+    // zsasa (MIT): solvent accessible surface area, used by `measure sasa`
+    const zsasa_dep = b.dependency("zsasa", .{ .target = target, .optimize = optimize });
 
     // Prebuilt wgpu-native, fetched lazily per host OS.
     const wgpu_dep: ?*std.Build.Dependency = switch (os) {
@@ -72,6 +74,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "build_options", .module = opts.createModule() },
             .{ .name = "assets", .module = assets_mod },
             .{ .name = "fixtures", .module = fixtures_mod },
+            .{ .name = "zsasa", .module = zsasa_dep.module("zsasa") },
         },
     });
     exe_mod.addIncludePath(cimgui_dep.path(""));

@@ -32,6 +32,10 @@
             .url = "https://github.com/bytecodealliance/wasm-micro-runtime/archive/refs/tags/WAMR-2.4.1.tar.gz",
             .hash = "N-V-__8AAPoFMQFZBGOLQEikMv9zpLnt8ew_4OPyEfp--6Ft",
         },
+        .zsasa = .{
+            .url = "git+https://github.com/N283T/zsasa.git?ref=v0.14.0#25c39e588614e8638ba1f87888f40829baecdc1f",
+            .hash = "zsasa-0.14.0-d7uHxORgKQB3C3oHhYuqnCFSP1_2aFRqCNiv43ZNPj12",
+        },
     },
     .paths = .{
         "build.zig",
