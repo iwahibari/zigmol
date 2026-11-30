@@ -13,6 +13,7 @@ const log = @import("../log.zig");
 const build_options = @import("build_options");
 const io_shim = @import("io_shim.zig");
 const Engine = @import("../cmd/engine.zig").Engine;
+const AnalysisKind = @import("../cmd/engine.zig").AnalysisKind;
 const Scene = @import("../core/scene.zig").Scene;
 const structure = @import("../core/structure.zig");
 const Settings = @import("../platform/settings.zig").Settings;
@@ -52,8 +53,15 @@ pub const State = struct {
     /// The setting page as a center tab (exists / is the active tab).
     settings_tab: bool = false,
     settings_active: bool = false,
-    /// Analysis result table shown in the center (index into engine.s.result_tabs).
-    result_active: ?usize = null,
+    /// Analysis page shown in the center (one tab per analysis, see engine.AnalysisKind).
+    analysis_active: ?AnalysisKind = null,
+    /// Analysis page parameters (shared by the pages / tabs).
+    an_spec: [128]u8 = @splat(0),
+    an_measure: u8 = 0, // 0 distance, 1 angle, 2 dihedral
+    an_cutoff_h: f32 = 3.5,
+    an_cutoff_c: f32 = 4.0,
+    an_mobile: u8 = 1,
+    an_ref: u8 = 0,
     file_dialog: FileDialog = .{},
     /// Chat login box: typed key / code and the "remember" choice.
     chat_key_buf: [256]u8 = @splat(0),
@@ -875,41 +883,42 @@ fn drawListRows(ctx: *Context, rows: []const [3][]const u8, action: []const u8) 
 fn drawAnalysisPanel(ctx: *Context) void {
     const s = ctx.scale;
     const st = ctx.state;
-    drawListRows(ctx, &.{
-        .{ "distance", "distance between two selected atoms", "measure distance sel" },
-        .{ "hbonds", "hydrogen bonds in the selection, drawn as dashes", "hbonds" },
-        .{ "contacts", "residues in contact within 4 Å of the selection", "contacts" },
-        .{ "align", "superpose #2 onto #1 by CA atoms and report RMSD", "align #2 #1" },
-        .{ "sasa", "solvent accessible surface area per residue", "measure sasa" },
-    }, "run");
-    // the result tables, one center tab each: click to show
-    const tabs = ctx.engine.s.result_tabs.items;
-    if (tabs.len == 0) {
-        c.igDummy(w.v2(0, 0));
-        return;
-    }
+    const eng = ctx.engine;
     const x0 = c.igGetCursorScreenPos().x;
     const x1 = x0 + c.igGetContentRegionAvail().x;
     var y = c.igGetCursorScreenPos().y;
-    w.hline(x0, x1, y, theme.border_soft);
-    y += 8 * s;
-    w.pushFont(ctx.font_ui, theme.font_small);
-    c.igSetCursorScreenPos(w.v2(x0 + 6 * s, y));
-    w.textColored(theme.text_muted, "Results");
-    w.popFont();
-    y = c.igGetItemRectMax().y + 4 * s;
-    const row_h = 24 * s;
+    const line_h = c.igGetTextLineHeight();
+    const row_h = @max(theme.row_h * s, 2 * line_h + 8 * s);
     var id_buf: [32]u8 = undefined;
-    var lb: [80]u8 = undefined;
-    for (tabs, 0..) |res, k| {
-        const on = st.result_active == k;
+    var nb: [16]u8 = undefined;
+    for (std.enums.values(AnalysisKind)) |k| {
+        const page = &eng.s.pages[@backingInt(k)];
+        const on = st.analysis_active == k;
         c.igSetCursorScreenPos(w.v2(x0, y));
-        const clicked = c.igInvisibleButton(w.fmtZ(&id_buf, "##res-tab-{d}", .{k}), w.v2(x1 - x0, row_h), 0);
+        const clicked = c.igInvisibleButton(w.fmtZ(&id_buf, "##an-row-{d}", .{@backingInt(k)}), w.v2(x1 - x0, row_h), 0);
         if (on) w.rect(w.v2(x0, y), w.v2(x1, y + row_h), theme.chip_on_bg, 255, 0) else if (c.igIsItemHovered(0)) w.rect(w.v2(x0, y), w.v2(x1, y + row_h), theme.row_hover_bg, 255, 0);
-        c.igSetCursorScreenPos(w.v2(x0 + 6 * s, y + (row_h - c.igGetTextLineHeight()) / 2));
-        w.textColored(if (on) theme.text_strong else theme.text, w.fmtZ(&lb, "{s} ({d})", .{ res.title[0..@min(res.title.len, 40)], res.rows.items.len }));
+        c.igSetCursorScreenPos(w.v2(x0 + 6 * s, y + 3 * s));
+        w.textColored(if (on) theme.text_strong else theme.text, k.title());
+        if (page.results) |res| {
+            c.igSameLine(0, 8 * s);
+            w.pushFont(ctx.font_mono, theme.font_tiny);
+            w.textColored(theme.text_dim, w.fmtZ(&nb, "{d}", .{res.rows.items.len}));
+            w.popFont();
+        } else if (page.open) {
+            c.igSameLine(0, 8 * s);
+            w.pushFont(ctx.font_ui, theme.font_tiny);
+            w.textColored(theme.text_dim, "open");
+            w.popFont();
+        }
+        c.igSetCursorScreenPos(w.v2(x0 + 6 * s, y + 3 * s + line_h + 1 * s));
+        w.pushFont(ctx.font_ui, theme.font_small);
+        c.igPushClipRect(w.v2(x0, y), w.v2(x1 - 4 * s, y + row_h), true);
+        w.textColored(theme.text_muted, k.blurb());
+        c.igPopClipRect();
+        w.popFont();
         if (clicked) {
-            st.result_active = k;
+            page.open = true;
+            st.analysis_active = k;
             st.settings_active = false;
         }
         y += row_h;
@@ -1420,25 +1429,25 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     c.igPushClipRect(p0, w.v2(p1.x - 30 * s, strip_y1), true);
     const st = ctx.state;
     const eng = ctx.engine;
-    // a table a command just made takes the center; a stale index is dropped
-    if (eng.s.results_focus) |k| {
-        st.result_active = k;
+    // a page a command just filled takes the center; a closed page drops out
+    if (eng.s.analysis_focus) |k| {
+        st.analysis_active = k;
         st.settings_active = false;
-        eng.s.results_focus = null;
+        eng.s.analysis_focus = null;
     }
-    if (st.result_active) |k| if (k >= eng.s.result_tabs.items.len) {
-        st.result_active = null;
+    if (st.analysis_active) |k| if (!eng.s.pages[@backingInt(k)].open) {
+        st.analysis_active = null;
     };
     for (ctx.tabs, 0..) |tab, i| {
         if (x >= p1.x - 30 * s) break;
         c.igSetCursorScreenPos(w.v2(x, p0.y));
         const name = if (tab.name.len > 28) tab.name[0..28] else tab.name;
         const label = if (tab.models > 1) w.fmtZ(&lb, "{s} +{d}", .{ name, tab.models - 1 }) else w.fmtZ(&lb, "{s}", .{name});
-        const tr = w.tab(w.fmtZ(&id_buf, "##tab-{d}", .{i}), label, i == ctx.active_tab and !st.settings_active and st.result_active == null, s);
+        const tr = w.tab(w.fmtZ(&id_buf, "##tab-{d}", .{i}), label, i == ctx.active_tab and !st.settings_active and st.analysis_active == null, s);
         const tab_x1 = c.igGetItemRectMax().x;
         if (tr.clicked) {
             st.settings_active = false;
-            st.result_active = null;
+            st.analysis_active = null;
             if (i != ctx.active_tab) {
                 var cb: [32]u8 = undefined;
                 _ = ctx.engine.run(.gui, w.fmtZ(&cb, "tab {d}", .{i + 1}));
@@ -1451,20 +1460,22 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         }
         x = tab_x1;
     }
-    // analysis result tabs of the active session
-    for (eng.s.result_tabs.items, 0..) |res, k| {
+    // analysis pages of the active session
+    for (std.enums.values(AnalysisKind)) |k| {
+        const page = &eng.s.pages[@backingInt(k)];
+        if (!page.open) continue;
         if (x >= p1.x - 30 * s) break;
         c.igSetCursorScreenPos(w.v2(x, p0.y));
-        const rl = w.fmtZ(&lb, "{s} ({d})", .{ res.title[0..@min(res.title.len, 24)], res.rows.items.len });
-        const tr = w.tab(w.fmtZ(&id_buf, "##tab-res-{d}", .{k}), rl, st.result_active == k, s);
+        const rl = if (page.results) |res| w.fmtZ(&lb, "{s} ({d})", .{ k.title(), res.rows.items.len }) else w.fmtZ(&lb, "{s}", .{k.title()});
+        const tr = w.tab(w.fmtZ(&id_buf, "##tab-an-{d}", .{@backingInt(k)}), rl, st.analysis_active == k, s);
         x = c.igGetItemRectMax().x;
         if (tr.clicked) {
-            st.result_active = k;
+            st.analysis_active = k;
             st.settings_active = false;
         }
         if (tr.close or (c.igIsItemHovered(0) and c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Middle, false))) {
-            eng.s.removeResults(ctx.gpa, k);
-            if (st.result_active) |a| st.result_active = if (a == k) null else if (a > k) a - 1 else a;
+            eng.s.closePage(ctx.gpa, k);
+            if (st.analysis_active == k) st.analysis_active = null;
             break;
         }
     }
@@ -1474,7 +1485,7 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         x = c.igGetItemRectMax().x;
         if (tr.clicked) {
             st.settings_active = true;
-            st.result_active = null;
+            st.analysis_active = null;
         }
         if (tr.close or (c.igIsItemHovered(0) and c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Middle, false))) {
             st.settings_tab = false;
@@ -1495,9 +1506,9 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         st.settings_win.drawInline(ctx.engine, ctx.settings, &st.picker, ctx.font_ui, ctx.font_mono, s, w.v2(p0.x, strip_y1), p1);
         return;
     }
-    if (st.result_active) |k| {
+    if (st.analysis_active) |k| {
         ctx.view_rect = .{};
-        drawResultView(ctx, k, w.v2(p0.x, strip_y1), p1);
+        drawAnalysisPage(ctx, k, w.v2(p0.x, strip_y1), p1);
         return;
     }
     const info_y0 = p1.y - theme.info_h * s;
@@ -1505,74 +1516,170 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     drawModelInfo(ctx, w.v2(p0.x, info_y0), p1);
 }
 
-/// An analysis table as a center tab: title, the command that made it, row count, and the
-/// rows (click = `view` the row's atoms). Rerun replays the command; copy puts TSV on the clipboard.
-fn drawResultView(ctx: *Context, index: usize, p0: w.Vec2, p1: w.Vec2) void {
+/// An analysis page (center tab): title and blurb, the parameters, Run, and the latest table.
+fn drawAnalysisPage(ctx: *Context, kind: AnalysisKind, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
     const st = ctx.state;
     const eng = ctx.engine;
-    const res = eng.s.result_tabs.items[index];
+    const page = &eng.s.pages[@backingInt(kind)];
     w.rect(p0, p1, theme.app_bg, 255, 0);
     const pad = 16 * s;
+    const x0 = p0.x + pad;
+    const x1 = p1.x - pad;
     var y = p0.y + 14 * s;
-    // header: title, command, count
-    c.igSetCursorScreenPos(w.v2(p0.x + pad, y));
+    c.igSetCursorScreenPos(w.v2(x0, y));
     w.pushFont(ctx.font_ui, theme.font_ui + 3);
-    w.textColored(theme.text_strong, res.title);
+    w.textColored(theme.text_strong, kind.title());
     w.popFont();
-    y = c.igGetItemRectMax().y + 4 * s;
-    c.igSetCursorScreenPos(w.v2(p0.x + pad, y));
-    w.pushFont(ctx.font_mono, theme.font_small);
-    var cb: [96]u8 = undefined;
-    w.textColored(theme.text_muted, w.fmtZ(&cb, "> {s}", .{res.command[0..@min(res.command.len, 90)]}));
-    c.igSameLine(0, 14 * s);
-    var nb: [32]u8 = undefined;
-    w.textColored(theme.text_dim, w.fmtZ(&nb, "{d} row(s)", .{res.rows.items.len}));
+    y = c.igGetItemRectMax().y + 2 * s;
+    c.igSetCursorScreenPos(w.v2(x0, y));
+    w.pushFont(ctx.font_ui, theme.font_small);
+    w.textColored(theme.text_muted, kind.blurb());
     w.popFont();
-    // actions, right-aligned on the title line
-    var bx = p1.x - pad;
-    const actions = [_]struct { id: [:0]const u8, label: []const u8 }{ .{ .id = "##res-close", .label = "close" }, .{ .id = "##res-copy", .label = "copy" }, .{ .id = "##res-rerun", .label = "rerun" } };
-    for (actions, 0..) |a, i| {
-        bx -= w.buttonWidth(a.label, .{ .pad_x = 10 }, s);
-        c.igSetCursorScreenPos(w.v2(bx, p0.y + 14 * s));
-        if (w.outlineButton(a.id, a.label, s)) switch (i) {
-            0 => {
-                eng.s.removeResults(ctx.gpa, index);
-                st.result_active = null;
-                return;
-            },
-            1 => copyResults(ctx, res),
-            else => {
-                if (res.command.len > 0) {
-                    var line: [512]u8 = undefined;
-                    _ = eng.run(.gui, w.fmtZ(&line, "{s}", .{res.command[0..@min(res.command.len, line.len - 1)]}));
-                    return; // the table list changed
+    y = c.igGetItemRectMax().y + 12 * s;
+
+    // ---- parameters
+    var id_buf: [32]u8 = undefined;
+    var cmd: [256]u8 = undefined;
+    var cmd_len: usize = 0;
+    const spec_text = std.mem.sliceTo(&st.an_spec, 0);
+    const nmodels = ctx.scene.models.items.len;
+    switch (kind) {
+        .measure => {
+            var f = Flow.init(x0, x1, y, s);
+            const kinds = [_][]const u8{ "distance", "angle", "dihedral" };
+            for (kinds, 0..) |label, i| {
+                if (chipFlow(&f, w.fmtZ(&id_buf, "##an-mk-{d}", .{i}), label, st.an_measure == i, s)) st.an_measure = @intCast(i);
+            }
+            y = f.end() + 8 * s;
+            y = specField(ctx, x0, x1, y, "atoms (the selection when empty; name them with @, e.g. :10@CA | :20@CA)");
+            cmd_len = (std.fmt.bufPrint(&cmd, "measure {s} {s}", .{ kinds[st.an_measure], if (spec_text.len > 0) spec_text else @as([]const u8, "sel") }) catch @as([]const u8, "")).len;
+        },
+        .hbonds => {
+            y = cutoffSlider(ctx, x0, y, "##an-hc", &st.an_cutoff_h, 2.5, 4.5, "donor–acceptor cutoff");
+            y = specField(ctx, x0, x1, y, "atoms involved (the selection, or everything when empty)");
+            cmd_len = (std.fmt.bufPrint(&cmd, "hbonds {s}{s}cutoff {d:.1}", .{ spec_text, if (spec_text.len > 0) " " else "", st.an_cutoff_h }) catch @as([]const u8, "")).len;
+        },
+        .contacts => {
+            y = cutoffSlider(ctx, x0, y, "##an-cc", &st.an_cutoff_c, 3.0, 8.0, "atom–atom cutoff");
+            y = specField(ctx, x0, x1, y, "atoms to look around (the selection, or everything when empty)");
+            cmd_len = (std.fmt.bufPrint(&cmd, "contacts {s}{s}cutoff {d:.1}", .{ spec_text, if (spec_text.len > 0) " " else "", st.an_cutoff_c }) catch @as([]const u8, "")).len;
+        },
+        .superpose => {
+            if (st.an_mobile >= nmodels) st.an_mobile = @intCast(nmodels -| 1);
+            if (st.an_ref >= nmodels) st.an_ref = 0;
+            var lb2: [16]u8 = undefined;
+            for ([_]struct { label: []const u8, which: *u8 }{ .{ .label = "Model to move", .which = &st.an_mobile }, .{ .label = "Reference", .which = &st.an_ref } }, 0..) |row, r| {
+                y = sectionLabel(x0, y, row.label, s);
+                var f = Flow.init(x0, x1, y, s);
+                for (0..nmodels) |mi| {
+                    if (chipFlow(&f, w.fmtZ(&id_buf, "##an-al-{d}-{d}", .{ r, mi }), w.fmtZ(&lb2, "#{d}", .{mi + 1}), row.which.* == mi, s)) row.which.* = @intCast(mi);
                 }
-            },
-        };
-        bx -= 6 * s;
+                y = f.end() + 8 * s;
+            }
+            if (nmodels < 2) {
+                c.igSetCursorScreenPos(w.v2(x0, y));
+                w.textColored(theme.text_muted, "Open a second model to align (File > Open or `open`).");
+                y = c.igGetItemRectMax().y + 8 * s;
+            }
+            cmd_len = (std.fmt.bufPrint(&cmd, "align #{d} #{d}", .{ st.an_mobile + 1, st.an_ref + 1 }) catch @as([]const u8, "")).len;
+        },
+        .sasa => {
+            y = specField(ctx, x0, x1, y, "atoms (the selection, or everything when empty)");
+            cmd_len = (std.mem.trimEnd(u8, std.fmt.bufPrint(&cmd, "measure sasa {s}", .{spec_text}) catch @as([]const u8, ""), " ")).len;
+        },
+    }
+    // the command the page will run, Run, and the extras
+    c.igSetCursorScreenPos(w.v2(x0, y + 4 * s));
+    w.pushFont(ctx.font_mono, theme.font_small);
+    var cb: [280]u8 = undefined;
+    w.textColored(theme.text_dim, w.fmtZ(&cb, "> {s}", .{cmd[0..cmd_len]}));
+    w.popFont();
+    y = c.igGetItemRectMax().y + 8 * s;
+    c.igSetCursorScreenPos(w.v2(x0, y));
+    const can_run = kind != .superpose or nmodels >= 2;
+    if (w.button("##an-run", "run", .{ .pad_x = 18, .border = theme.chip_on_border, .text = theme.text_strong }, s) and can_run) {
+        var line: [256]u8 = undefined;
+        _ = eng.run(.gui, w.fmtZ(&line, "{s}", .{cmd[0..cmd_len]}));
+        return; // the page's table changed
+    }
+    c.igSameLine(0, 8 * s);
+    if (kind == .hbonds or kind == .measure) {
+        if (w.outlineButton("##an-clear", "clear", s)) _ = eng.run(.gui, if (kind == .hbonds) "hbonds clear" else "measure clear");
+        c.igSameLine(0, 8 * s);
+    }
+    if (page.results) |res| {
+        if (w.outlineButton("##an-copy", "copy", s)) copyResults(ctx, res);
     }
     y = c.igGetItemRectMax().y + 12 * s;
-    w.hline(p0.x + pad, p1.x - pad, y, theme.border_soft);
+    w.hline(x0, x1, y, theme.border_soft);
     y += 1;
 
-    // the table, scrolling
-    c.igSetCursorScreenPos(w.v2(p0.x + pad, y));
+    // ---- results
+    if (page.results) |res| {
+        drawResultTable(ctx, res, x0, x1, y, p1.y - 8 * s);
+    } else {
+        c.igSetCursorScreenPos(w.v2(x0, y + 12 * s));
+        w.textColored(theme.text_muted, "No results yet.");
+    }
+}
+
+/// A one-line specifier field for the analysis pages; returns the y below it.
+fn specField(ctx: *Context, x0: f32, x1: f32, y: f32, hint: [:0]const u8) f32 {
+    const s = ctx.scale;
+    const st = ctx.state;
+    c.igSetCursorScreenPos(w.v2(x0, y));
+    c.igSetNextItemWidth(@min(x1 - x0, 520 * s));
+    w.pushFont(ctx.font_mono, theme.font_mono);
+    c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBg, theme.vec4(theme.field_bg, 1));
+    _ = c.igInputTextWithHint("##an-spec", hint, &st.an_spec, st.an_spec.len, 0, null, null);
+    c.igPopStyleColor(1);
+    w.popFont();
+    return c.igGetItemRectMax().y + 8 * s;
+}
+
+/// A labelled Å slider for the analysis pages; returns the y below it.
+fn cutoffSlider(ctx: *Context, x0: f32, y: f32, id: [:0]const u8, value: *f32, min: f32, max: f32, label: []const u8) f32 {
+    const s = ctx.scale;
+    c.igSetCursorScreenPos(w.v2(x0, y + 2 * s));
+    w.pushFont(ctx.font_ui, theme.font_small);
+    w.textColored(theme.text_muted, label);
+    w.popFont();
+    c.igSameLine(0, 10 * s);
+    c.igSetNextItemWidth(200 * s);
+    c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBg, theme.vec4(theme.field_bg, 1));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_SliderGrab, theme.vec4(theme.text_soft, 1));
+    _ = c.igSliderFloat(id, value, min, max, "", c.ImGuiSliderFlags_AlwaysClamp);
+    c.igPopStyleColor(2);
+    const y1 = c.igGetItemRectMax().y;
+    c.igSameLine(0, 8 * s);
+    w.pushFont(ctx.font_mono, theme.font_mono);
+    var vb: [16]u8 = undefined;
+    w.textColored(theme.text, w.fmtZ(&vb, "{d:.1} Å", .{value.*}));
+    w.popFont();
+    return y1 + 8 * s;
+}
+
+/// The rows of a result table in a scrolling region between y0 and y1 (click = `view`).
+fn drawResultTable(ctx: *Context, res: *const @import("../cmd/engine.zig").Results, x0: f32, x1: f32, y0: f32, y1: f32) void {
+    const s = ctx.scale;
+    const eng = ctx.engine;
+    c.igSetCursorScreenPos(w.v2(x0, y0));
     c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(0, 6 * s));
     defer c.igPopStyleVar(1);
-    if (!c.igBeginChild_Str("##result-body", w.v2(p1.x - p0.x - 2 * pad, @max(1, p1.y - y - 8 * s)), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags)) {
+    if (!c.igBeginChild_Str("##result-body", w.v2(x1 - x0, @max(1, y1 - y0)), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags)) {
         c.igEndChild();
         return;
     }
     defer c.igEndChild();
-    const x0 = c.igGetCursorScreenPos().x;
+    const bx0 = c.igGetCursorScreenPos().x;
     const avail = c.igGetContentRegionAvail().x;
-    const x1 = x0 + avail;
+    const bx1 = bx0 + avail;
     var ry = c.igGetCursorScreenPos().y;
     const ncols: usize = res.ncols;
     if (ncols == 0) return;
     var col_x: [5]f32 = undefined;
-    for (0..ncols + 1) |k| col_x[k] = x0 + avail * @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(ncols));
+    for (0..ncols + 1) |k| col_x[k] = bx0 + avail * @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(ncols));
     w.pushFont(ctx.font_ui, theme.font_small);
     for (0..ncols) |k| {
         c.igSetCursorScreenPos(w.v2(col_x[k] + 2 * s, ry));
@@ -1580,16 +1687,16 @@ fn drawResultView(ctx: *Context, index: usize, p0: w.Vec2, p1: w.Vec2) void {
     }
     w.popFont();
     ry += c.igGetTextLineHeight() + 6 * s;
-    w.hline(x0, x1, ry, theme.border_soft);
+    w.hline(bx0, bx1, ry, theme.border_soft);
     ry += 3 * s;
     w.pushFont(ctx.font_mono, theme.font_mono);
     const row_h = c.igGetTextLineHeight() + 8 * s;
     var id_buf: [32]u8 = undefined;
     for (res.rows.items, 0..) |row, i| {
-        c.igSetCursorScreenPos(w.v2(x0, ry));
+        c.igSetCursorScreenPos(w.v2(bx0, ry));
         const clicked = c.igInvisibleButton(w.fmtZ(&id_buf, "##rrow-{d}", .{i}), w.v2(avail, row_h), 0);
-        if (c.igIsItemHovered(0)) w.rect(w.v2(x0, ry), w.v2(x1, ry + row_h), theme.row_hover_bg, 255, 0);
-        if (i % 2 == 1) w.rect(w.v2(x0, ry), w.v2(x1, ry + row_h), theme.panel_bg, 120, 0);
+        if (c.igIsItemHovered(0)) w.rect(w.v2(bx0, ry), w.v2(bx1, ry + row_h), theme.row_hover_bg, 255, 0);
+        if (i % 2 == 1) w.rect(w.v2(bx0, ry), w.v2(bx1, ry + row_h), theme.panel_bg, 120, 0);
         for (0..ncols) |k| {
             c.igSetCursorScreenPos(w.v2(col_x[k] + 4 * s, ry + 4 * s));
             c.igPushClipRect(w.v2(col_x[k], ry), w.v2(col_x[k + 1] - 4 * s, ry + row_h), true);
@@ -1603,7 +1710,7 @@ fn drawResultView(ctx: *Context, index: usize, p0: w.Vec2, p1: w.Vec2) void {
         ry += row_h;
     }
     w.popFont();
-    c.igSetCursorScreenPos(w.v2(x0, ry));
+    c.igSetCursorScreenPos(w.v2(bx0, ry));
     c.igDummy(w.v2(0, 4 * s));
 }
 

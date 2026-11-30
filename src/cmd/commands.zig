@@ -1148,7 +1148,7 @@ fn cmdMeasure(ctx: *Context, args: *Args) RunError!Result {
             m.kind = .distance;
             m.value = analysis.distance(refPos(ctx, atoms[0]), refPos(ctx, atoms[1]));
             try sc.addMeasure(m);
-            const res = try ctx.engine.s.newResults(ctx.engine.gpa, "distance", &.{ "atom", "atom", "distance" }, ctx.engine.cur_line);
+            const res = try ctx.engine.s.newResults(ctx.engine.gpa, .measure, "distance", &.{ "atom", "atom", "distance" }, ctx.engine.cur_line);
             var vb: [24]u8 = undefined;
             const v = std.fmt.bufPrint(&vb, "{d:.2} Å", .{m.value}) catch "";
             try res.add(ctx.engine.gpa, &.{ names[0], names[1], v }, try std.fmt.allocPrint(ctx.arena, "{s} | {s}", .{ names[0], names[1] }));
@@ -1176,7 +1176,7 @@ fn measureSasa(ctx: *Context, args: *Args) RunError!Result {
     const set = try specOrSelection(ctx, args);
     try ctx.rejectExtra(args);
     const eng = ctx.engine;
-    const res = try eng.s.newResults(eng.gpa, "SASA (probe 1.4 Å)", &.{ "residue", "area Å²", "atoms" }, eng.cur_line);
+    const res = try eng.s.newResults(eng.gpa, .sasa, "SASA (probe 1.4 Å)", &.{ "residue", "area Å²", "atoms" }, eng.cur_line);
     var total: f32 = 0;
     var natoms: usize = 0;
     for (ctx.models(), 0..) |m, mi| {
@@ -1247,7 +1247,7 @@ fn hbondsRun(ctx: *Context, set: spec.Set, cutoff: f32) RunError!Result {
     const sc = ctx.scene();
     const eng = ctx.engine;
     _ = sc.clearMeasures(.hbond);
-    const res = try eng.s.newResults(eng.gpa, "hydrogen bonds", &.{ "donor", "acceptor", "distance" }, eng.cur_line);
+    const res = try eng.s.newResults(eng.gpa, .hbonds, "hydrogen bonds", &.{ "donor", "acceptor", "distance" }, eng.cur_line);
     var total: usize = 0;
     for (ctx.models(), 0..) |m, mi| {
         if (set.masks[mi].count() == 0) continue;
@@ -1295,7 +1295,7 @@ fn cmdContacts(ctx: *Context, args: *Args) RunError!Result {
 
 fn contactsRun(ctx: *Context, set: spec.Set, cutoff: f32) RunError!Result {
     const eng = ctx.engine;
-    const res = try eng.s.newResults(eng.gpa, "contacts", &.{ "residue", "contact residue", "closest atoms", "distance" }, eng.cur_line);
+    const res = try eng.s.newResults(eng.gpa, .contacts, "contacts", &.{ "residue", "contact residue", "closest atoms", "distance" }, eng.cur_line);
     var total: usize = 0;
     for (ctx.models(), 0..) |m, mi| {
         if (set.masks[mi].count() == 0) continue;
@@ -1366,7 +1366,7 @@ fn cmdAlign(ctx: *Context, args: *Args) RunError!Result {
         coords[i + 2] = q[2];
     }
     eng.markDirtyPublic(.coords);
-    const res = try eng.s.newResults(eng.gpa, "align", &.{ "model", "reference", "CA pairs", "RMSD" }, eng.cur_line);
+    const res = try eng.s.newResults(eng.gpa, .superpose, "align", &.{ "model", "reference", "CA pairs", "RMSD" }, eng.cur_line);
     var b1: [16]u8 = undefined;
     var b2: [16]u8 = undefined;
     var b3: [16]u8 = undefined;

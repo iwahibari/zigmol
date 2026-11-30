@@ -157,6 +157,42 @@ pub const DynCommand = struct {
 
 /// A table produced by an analysis command, shown in the analysis tab
 /// (docs/SPEC.md M6). Rows carry a specifier so a click can `view` them.
+/// The analyses that have a page (center tab) with parameters, a Run button and the table.
+pub const AnalysisKind = enum(u8) {
+    measure,
+    hbonds,
+    contacts,
+    superpose,
+    sasa,
+
+    pub const count = 5;
+
+    pub fn title(k: AnalysisKind) []const u8 {
+        return switch (k) {
+            .measure => "Measure",
+            .hbonds => "Hydrogen bonds",
+            .contacts => "Contacts",
+            .superpose => "Align",
+            .sasa => "SASA",
+        };
+    }
+
+    pub fn blurb(k: AnalysisKind) []const u8 {
+        return switch (k) {
+            .measure => "distance, angle or dihedral between selected atoms",
+            .hbonds => "hydrogen bonds in the selection, drawn as dashes",
+            .contacts => "residues in contact within a cutoff of the selection",
+            .superpose => "superpose one model onto another by CA atoms (RMSD)",
+            .sasa => "solvent accessible surface area per residue",
+        };
+    }
+};
+
+pub const AnalysisPage = struct {
+    open: bool = false,
+    results: ?*Results = null,
+};
+
 pub const Results = struct {
     title: []u8 = &.{},
     /// The command line that produced the table (shown in the tab; "rerun" replays it).
@@ -365,10 +401,10 @@ pub const SessionState = struct {
     last_timing: loader.Timing = .{},
     /// Last preset applied (quick bar highlight).
     preset: u8 = 1,
-    /// Analysis tables, one center tab each (oldest first; at most `max_result_tabs`).
-    result_tabs: std.ArrayList(*Results) = .empty,
-    /// Index of a table just created, for the UI to show (consumed by the layout).
-    results_focus: ?usize = null,
+    /// One page per analysis (center tab): open or not, and its latest table.
+    pages: [AnalysisKind.count]AnalysisPage = @splat(.{}),
+    /// A page a command just filled, for the UI to show (consumed by the layout).
+    analysis_focus: ?AnalysisKind = null,
     /// Bumped whenever a table is created or removed.
     results_version: u32 = 0,
 
@@ -376,10 +412,8 @@ pub const SessionState = struct {
     turn_group: u32 = 0,
     next_group: u32 = 1,
 
-    pub const max_result_tabs = 8;
-
-    /// Start a new analysis table (its own center tab); rows are added to the returned table.
-    pub fn newResults(self: *SessionState, gpa: std.mem.Allocator, title: []const u8, columns: []const []const u8, command: []const u8) !*Results {
+    /// Replace the table of `kind`'s page (opening the page); rows are added to the returned table.
+    pub fn newResults(self: *SessionState, gpa: std.mem.Allocator, kind: AnalysisKind, title: []const u8, columns: []const []const u8, command: []const u8) !*Results {
         const r = try gpa.create(Results);
         r.* = .{};
         errdefer {
@@ -388,28 +422,33 @@ pub const SessionState = struct {
         }
         try r.begin(gpa, title, columns);
         r.command = try gpa.dupe(u8, command);
-        if (self.result_tabs.items.len >= max_result_tabs) {
-            const old = self.result_tabs.orderedRemove(0);
+        const page = &self.pages[@backingInt(kind)];
+        if (page.results) |old| {
             old.deinit(gpa);
             gpa.destroy(old);
         }
-        try self.result_tabs.append(gpa, r);
-        self.results_focus = self.result_tabs.items.len - 1;
+        page.results = r;
+        page.open = true;
+        self.analysis_focus = kind;
         self.results_version +%= 1;
         return r;
     }
 
-    pub fn removeResults(self: *SessionState, gpa: std.mem.Allocator, index: usize) void {
-        if (index >= self.result_tabs.items.len) return;
-        const r = self.result_tabs.orderedRemove(index);
-        r.deinit(gpa);
-        gpa.destroy(r);
+    /// Close an analysis page (its table is freed).
+    pub fn closePage(self: *SessionState, gpa: std.mem.Allocator, kind: AnalysisKind) void {
+        const page = &self.pages[@backingInt(kind)];
+        if (page.results) |r| {
+            r.deinit(gpa);
+            gpa.destroy(r);
+        }
+        page.* = .{};
         self.results_version +%= 1;
     }
 
     pub fn clearResults(self: *SessionState, gpa: std.mem.Allocator) void {
-        while (self.result_tabs.items.len > 0) self.removeResults(gpa, self.result_tabs.items.len - 1);
+        for (std.enums.values(AnalysisKind)) |k| self.closePage(gpa, k);
     }
+
     pub fn deinit(self: *SessionState, gpa: std.mem.Allocator) void {
         for (self.undo_stack.items) |*e| e.deinit(gpa);
         self.undo_stack.deinit(gpa);
@@ -420,7 +459,6 @@ pub const SessionState = struct {
         self.transcript.deinit(gpa);
         self.pending.deinit(gpa);
         self.clearResults(gpa);
-        self.result_tabs.deinit(gpa);
         self.* = undefined;
     }
 };
