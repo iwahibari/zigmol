@@ -119,9 +119,10 @@ pub const LoadJob = struct {
     result: ?*structure.Structure = null,
     err: ?anyerror = null,
     timing: loader.Timing = .{},
+    progress: loader.Progress = .{},
 
     fn run(j: *LoadJob, gpa: std.mem.Allocator, io: std.Io, cache_dir: []const u8) void {
-        j.result = loader.open(gpa, io, j.path, cache_dir, &j.timing) catch |e| blk: {
+        j.result = loader.openWith(gpa, io, j.path, cache_dir, &j.timing, &j.progress) catch |e| blk: {
             j.err = e;
             break :blk null;
         };
@@ -153,8 +154,11 @@ pub const Session = struct {
     /// Tab title: the first model's name (plus a count), or "untitled".
     pub fn info(s: *const Session) layout.TabInfo {
         const n = s.scene.models.items.len;
-        const loading: ?[]const u8 = if (s.loads.items.len > 0) std.fs.path.basename(s.loads.items[0].path) else null;
-        return .{ .name = if (n > 0) s.scene.models.items[0].name else "untitled", .models = n, .loading = loading };
+        if (s.loads.items.len > 0) {
+            const j = s.loads.items[0];
+            return .{ .name = if (n > 0) s.scene.models.items[0].name else "untitled", .models = n, .loading = std.fs.path.basename(j.path), .progress = j.progress.fraction(), .stage = j.progress.stageName() };
+        }
+        return .{ .name = if (n > 0) s.scene.models.items[0].name else "untitled", .models = n };
     }
 };
 
@@ -311,14 +315,26 @@ pub const App = struct {
         // let plugins register their commands before the startup command runs (init is milliseconds)
         _ = self.plugins.waitIdle(if (opts.headless) 30_000 else 5_000);
 
+        // a lone `open` loads in the background (not in headless / bench runs)
+        self.engine.async_open = !opts.headless and !opts.bench;
         if (opts.file) |f| {
             if (!opts.headless) self.load_started_at = Window.time();
-            var cb: [1024]u8 = undefined;
-            _ = self.engine.run(.cmd, std.fmt.bufPrint(&cb, "open \"{s}\"", .{f}) catch "open");
+            // interactive start: the window comes up at once and the file loads behind a progress
+            // bar; test hooks (frames, screenshot, commands) need the model before the first frame
+            const background = self.engine.async_open and opts.frames == 0 and opts.cmd == null and opts.screenshot == null and f.len < 1024;
+            if (background) {
+                var req: @import("cmd/engine.zig").OpenRequest = .{};
+                @memcpy(req.path_buf[0..f.len], f);
+                req.path_len = f.len;
+                self.engine.pending_opens.append(self.gpa, req) catch {};
+                log.command(.cmd, f);
+            } else {
+                self.engine.async_open = false;
+                var cb: [1024]u8 = undefined;
+                _ = self.engine.run(.cmd, std.fmt.bufPrint(&cb, "open \"{s}\"", .{f}) catch "open");
+                self.engine.async_open = !opts.headless and !opts.bench;
+            }
         }
-        // from here on a lone `open` loads in the background (not in headless / bench runs);
-        // the file named on the command line above was opened synchronously
-        self.engine.async_open = !opts.headless and !opts.bench;
         if (opts.cmd) |line| _ = self.engine.run(.cmd, line);
         if (opts.bench_frames > 1) self.synthesizeFrames(opts.bench_frames) catch |e| log.err("bench frames: {s}", .{@errorName(e)});
         if (opts.headless) _ = self.plugins.waitIdle(120_000);

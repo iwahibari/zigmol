@@ -13,6 +13,11 @@ pub const max_bond_len: f32 = 2.5; // S-S 2.05, metal-ligand up to ~2.5
 
 /// Infer bonds for the current frame and store them in `s.bonds` (arena).
 pub fn infer(gpa: std.mem.Allocator, s: *Structure) !void {
+    return inferWith(gpa, s, null);
+}
+
+/// `progress` (when given) follows the per-atom neighbour search.
+pub fn inferWith(gpa: std.mem.Allocator, s: *Structure, progress: ?*@import("../io/loader.zig").Progress) !void {
     const n = s.atomCount();
     if (n == 0) return;
     const c = s.coords();
@@ -54,6 +59,7 @@ pub fn infer(gpa: std.mem.Allocator, s: *Structure) !void {
 
     const radii = s.atom_element;
     for (0..n) |ia| {
+        if (ia % 16384 == 0) if (progress) |p| p.set(.bonds, ia, n);
         const i: u32 = @intCast(ia);
         const ei = radii[i];
         const ri = elements.covalentRadius(ei);

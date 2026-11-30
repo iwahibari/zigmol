@@ -44,14 +44,22 @@ const SsRange = struct { chain: [4]u8, start: i32, end: i32, kind: structure.Sec
 
 /// Parse PDB text into `s` (which must be freshly initialized).
 pub fn parse(gpa: std.mem.Allocator, s: *Structure, text: []const u8) !void {
+    return parseWith(gpa, s, text, null);
+}
+
+/// `progress` (when given) is advanced over both passes (0..2·text.len).
+pub fn parseWith(gpa: std.mem.Allocator, s: *Structure, text: []const u8, progress: ?*@import("loader.zig").Progress) !void {
     // Pass 1: count atoms of the first model and the number of models.
     var atom_count: usize = 0;
     var model_count: usize = 0;
     var in_first_model = true;
     var seen_model = false;
+    var lines_seen: usize = 0;
     {
         var it = std.mem.splitScalar(u8, text, '\n');
         while (it.next()) |raw| {
+            lines_seen += 1;
+            if (lines_seen % 4096 == 0) if (progress) |p| p.set(.parse, @intFromPtr(raw.ptr) - @intFromPtr(text.ptr), 2 * text.len);
             const line = std.mem.trimEnd(u8, raw, "\r");
             if (std.mem.startsWith(u8, line, "MODEL ")) {
                 model_count += 1;
@@ -83,6 +91,8 @@ pub fn parse(gpa: std.mem.Allocator, s: *Structure, text: []const u8) !void {
     var frames_valid = true;
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |raw| {
+        lines_seen += 1;
+        if (lines_seen % 4096 == 0) if (progress) |p| p.set(.parse, text.len + (@intFromPtr(raw.ptr) - @intFromPtr(text.ptr)), 2 * text.len);
         const line = std.mem.trimEnd(u8, raw, "\r");
         if (line.len < 6) continue;
         if (std.mem.startsWith(u8, line, "MODEL ")) {

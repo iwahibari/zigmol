@@ -46,25 +46,72 @@ fn nowMs(io: std.Io) f64 {
     return @as(f64, @floatFromInt(std.Io.Timestamp.now(io, .awake).nanoseconds)) / 1e6;
 }
 
+/// Progress of a load, written by the loading thread and read by the UI (atomics only).
+/// `done / total` is the position inside the current stage; `fraction` weighs the stages
+/// by their usual share of the time (parsing dominates).
+pub const Progress = struct {
+    stage: std.atomic.Value(u8) = .init(0),
+    done: std.atomic.Value(u64) = .init(0),
+    total: std.atomic.Value(u64) = .init(0),
+
+    pub const Stage = enum(u8) { read, parse, bonds, ss, finished };
+    const weights = [_]f32{ 0.05, 0.65, 0.25, 0.05 };
+
+    pub fn set(p: *Progress, stage: Stage, done: u64, total: u64) void {
+        p.total.store(total, .monotonic);
+        p.done.store(done, .monotonic);
+        p.stage.store(@backingInt(stage), .release);
+    }
+
+    pub fn stageName(p: *const Progress) []const u8 {
+        return switch (@as(Stage, @fromBackingInt(@intCast(p.stage.load(.acquire))))) {
+            .read => "reading",
+            .parse => "parsing",
+            .bonds => "bonds",
+            .ss => "secondary structure",
+            .finished => "done",
+        };
+    }
+
+    /// 0..1 over the whole load; 0 while nothing measurable has happened yet.
+    pub fn fraction(p: *const Progress) f32 {
+        const st = p.stage.load(.acquire);
+        if (st >= weights.len) return 1;
+        var f: f32 = 0;
+        for (weights[0..st]) |wgt| f += wgt;
+        const total = p.total.load(.monotonic);
+        if (total > 0) f += weights[st] * @min(1, @as(f32, @floatFromInt(p.done.load(.monotonic))) / @as(f32, @floatFromInt(total)));
+        return f;
+    }
+};
+
 /// Parse text into a new heap-allocated structure and infer bonds.
 pub fn parseText(gpa: std.mem.Allocator, io: std.Io, name: []const u8, format: Format, text: []const u8, timing: *Timing) !*Structure {
+    return parseTextWith(gpa, io, name, format, text, timing, null);
+}
+
+pub fn parseTextWith(gpa: std.mem.Allocator, io: std.Io, name: []const u8, format: Format, text: []const u8, timing: *Timing, progress: ?*Progress) !*Structure {
     const s = try gpa.create(Structure);
     errdefer gpa.destroy(s);
     s.* = Structure.init(gpa);
     errdefer s.deinit();
     const t0 = nowMs(io);
+    if (progress) |p| p.set(.parse, 0, text.len);
     switch (format) {
-        .pdb => try pdb.parse(gpa, s, text),
-        .mmcif => try mmcif.parse(gpa, s, text),
+        .pdb => try pdb.parseWith(gpa, s, text, progress),
+        .mmcif => try mmcif.parseWith(gpa, s, text, progress),
         .sdf => try sdf.parse(gpa, s, text),
         .mol2 => try mol2.parse(gpa, s, text),
         .session => return error.NotAStructure,
     }
     const t1 = nowMs(io);
     // small-molecule formats carry their own bond block
-    if (format != .sdf and format != .mol2) try bonds.infer(gpa, s);
+    if (progress) |p| p.set(.bonds, 0, s.atomCount());
+    if (format != .sdf and format != .mol2) try bonds.inferWith(gpa, s, progress);
     // secondary structure from the file wins; otherwise a DSSP-like assignment
+    if (progress) |p| p.set(.ss, 0, 1);
     ss.assign(gpa, s) catch |e| log.warn("secondary structure assignment failed: {s}", .{@errorName(e)});
+    if (progress) |p| p.set(.finished, 1, 1);
     const t2 = nowMs(io);
     timing.parse_ms = t1 - t0;
     timing.bonds_ms = t2 - t1;
@@ -75,7 +122,12 @@ pub fn parseText(gpa: std.mem.Allocator, io: std.Io, name: []const u8, format: F
 
 /// Open `spec`: an existing file path, or a PDB id to fetch.
 pub fn open(gpa: std.mem.Allocator, io: std.Io, spec: []const u8, cache_dir: []const u8, timing: *Timing) !*Structure {
+    return openWith(gpa, io, spec, cache_dir, timing, null);
+}
+
+pub fn openWith(gpa: std.mem.Allocator, io: std.Io, spec: []const u8, cache_dir: []const u8, timing: *Timing, progress: ?*Progress) !*Structure {
     const t0 = nowMs(io);
+    if (progress) |p| p.set(.read, 0, 0);
     var text: []u8 = undefined;
     var name: []const u8 = spec;
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -91,7 +143,7 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, spec: []const u8, cache_dir: []c
     timing.read_ms = nowMs(io) - t0;
     const base = std.fs.path.basename(name);
     const format = detectFormat(path, text);
-    const s = try parseText(gpa, io, base, format, text, timing);
+    const s = try parseTextWith(gpa, io, base, format, text, timing, progress);
     s.source = try s.allocator().dupe(u8, path);
     return s;
 }

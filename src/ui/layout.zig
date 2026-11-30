@@ -174,7 +174,14 @@ pub const Context = struct {
 pub const Rect = struct { x: f32 = 0, y: f32 = 0, w: f32 = 0, h: f32 = 0 };
 
 /// One tab of the center strip (a session): its title and how many models it holds.
-pub const TabInfo = struct { name: []const u8, models: usize, loading: ?[]const u8 = null };
+pub const TabInfo = struct {
+    name: []const u8,
+    models: usize,
+    /// File loading in the background for this tab, its progress (0 = unknown yet) and stage.
+    loading: ?[]const u8 = null,
+    progress: f32 = 0,
+    stage: []const u8 = "",
+};
 
 pub const ViewInput = struct {
     hovered: bool = false,
@@ -1768,8 +1775,12 @@ fn drawLoading(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const empty = scene.models.items.len == 0;
     const bar_w = @as(f32, if (empty) 240 else 140) * s;
     const bar_h = 4 * s;
-    var lb: [96]u8 = undefined;
-    const text = w.fmtZ(&lb, "Loading {s} …", .{name[0..@min(name.len, 60)]});
+    var lb: [128]u8 = undefined;
+    const pct: u32 = @intFromFloat(@round(tab.progress * 100));
+    const text = if (tab.progress > 0)
+        w.fmtZ(&lb, "Loading {s} — {s} {d}%", .{ name[0..@min(name.len, 60)], tab.stage, pct })
+    else
+        w.fmtZ(&lb, "Loading {s} …", .{name[0..@min(name.len, 60)]});
     w.pushFont(ctx.font_ui, if (empty) theme.font_ui else theme.font_small);
     const ts = w.textSize(text);
     const cx = if (empty) (p0.x + p1.x) / 2 else p0.x + 16 * s + bar_w / 2;
@@ -1779,7 +1790,12 @@ fn drawLoading(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const by = ty + ts.y + 10 * s;
     const bx0 = cx - bar_w / 2;
     c.ImDrawList_AddRectFilled(dl, w.v2(bx0, by), w.v2(bx0 + bar_w, by + bar_h), theme.col32(fg, 60), bar_h / 2, 0);
-    // the sweeping segment: a 2 s cycle, eased
+    if (tab.progress > 0) {
+        // measured progress: the parsers and the bond search report their position
+        c.ImDrawList_AddRectFilled(dl, w.v2(bx0, by), w.v2(bx0 + bar_w * @min(1, tab.progress), by + bar_h), theme.col32(theme.accent, 255), bar_h / 2, 0);
+        return;
+    }
+    // nothing measurable yet (reading / downloading): a sweeping segment, 2 s cycle
     const t: f32 = @floatCast(@mod(c.igGetTime(), 2.0) / 2.0);
     const seg = bar_w * 0.3;
     const x = bx0 - seg + (bar_w + seg) * t;

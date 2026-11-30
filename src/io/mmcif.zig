@@ -170,13 +170,21 @@ const SsRange = struct { chain: [4]u8, start: i32, end: i32, kind: structure.Sec
 
 /// Parse mmCIF text into `s` (freshly initialized).
 pub fn parse(gpa: std.mem.Allocator, s: *Structure, text: []const u8) !void {
+    return parseWith(gpa, s, text, null);
+}
+
+/// `progress` (when given) is advanced over both passes (0..2·text.len).
+pub fn parseWith(gpa: std.mem.Allocator, s: *Structure, text: []const u8, progress: ?*@import("loader.zig").Progress) !void {
     // Pass 1: locate the atom_site loop, read its column order, count rows per model.
     var cols: AtomSiteCols = .{};
     var values_start: usize = 0;
+    var toks: usize = 0;
     {
         var t = Tokenizer{ .text = text };
         var found = false;
         while (t.next()) |tok| {
+            toks += 1;
+            if (toks % 8192 == 0) if (progress) |p| p.set(.parse, t.pos, 2 * text.len);
             if (tok.kind != .loop) continue;
             // collect tags of this loop
             var idx: usize = 0;
@@ -210,6 +218,8 @@ pub fn parse(gpa: std.mem.Allocator, s: *Structure, text: []const u8) !void {
         var first_model: ?[]const u8 = null;
         var keep_alt = true;
         while (t.next()) |tok| {
+            toks += 1;
+            if (toks % 8192 == 0) if (progress) |p| p.set(.parse, text.len + t.pos, 2 * text.len);
             if (tok.kind != .value) break;
             if (cols.model_num != null and col == cols.model_num.?) {
                 if (first_model == null) first_model = tok.text;

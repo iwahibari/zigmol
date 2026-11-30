@@ -38,8 +38,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   ページの JS は WebGL2 で同じインポスター（球・円柱）と照明式を持つ。効果・プラグイン描画は含まない。確認は CI の m6.log。
 - 対話的な `open <file>`（GUI・ステータスバーからの単独の文）は engine.pending_opens に積まれ、app.startLoads が
   スレッドで loader.open を走らせ、collectLoads が完了時にモデルを足す（タブに「名前 …」、ビューに
-  layout.drawLoading の掃引バー）。`open a; show b` のように複数文のとき、スクリプト、LLM/MCP、ヘッドレス、
-  起動時のファイルは従来どおり同期。閉じたタブの読み込み中ジョブは app.orphan_loads で完了を待って捨てる。
+  layout.drawLoading の進捗バー。loader.Progress をパーサ（pdb/mmcif の 2 パス）・bonds.inferWith・ss が更新し、
+  段階の重み read 5 / parse 65 / bonds 25 / ss 5 % で 1 本の割合にする。読み出し中など割合が無い間は掃引）。
+  起動時のファイルも対話起動（--frames / --cmd / --screenshot なし）なら同じ経路で裏読みする。`open a; show b` の
+  ように複数文のとき、スクリプト、LLM/MCP、ヘッドレス、テスト用の起動は従来どおり同期。閉じたタブの読み込み中ジョブは app.orphan_loads で完了を待って捨てる。
 - セッション: save x.zms / open x.zms（src/io/session.zig、JSON + RLE）。terminal タブ: src/terminal/（pty / vt / terminal）。
   端末内から `zigmol open <file>` で起動中のウィンドウに開かせる（IPC）。
 - チャット経路の確認: python3 tests/agent/fake_llm.py 8765 を起動し、zigmol 4hhb --cmd "setting agent.provider openai; setting agent.endpoint http://127.0.0.1:8765/v1" --ask "リガンド周辺をスティック表示して" --frames 2000（ターン終了後に transcript を出力して終了）。
