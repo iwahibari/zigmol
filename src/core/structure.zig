@@ -66,6 +66,8 @@ pub const Structure = struct {
     name: []const u8 = "",
     /// Source file path or PDB id (for the terminal's working directory and the HUD).
     source: []const u8 = "",
+    /// Trajectory file attached with `open x.xtc` ("" = none); frames come from it.
+    trajectory_source: []const u8 = "",
 
     chains: []Chain = &.{},
     residues: []Residue = &.{},

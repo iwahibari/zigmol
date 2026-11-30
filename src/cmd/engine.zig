@@ -139,6 +139,8 @@ pub const SaveRequest = struct {
     height: u32 = 0,
     transparent: bool = false,
     supersample: u32 = 1,
+    /// Trajectory frame to show for this image (`movie`); null = the current one.
+    frame: ?u32 = null,
 
     pub fn path(r: *const SaveRequest) []const u8 {
         return r.path_buf[0..r.path_len];
@@ -320,7 +322,35 @@ pub const Context = struct {
 
 /// Everything a tab (session) owns besides its scene: undo/redo, the command transcript,
 /// the analysis results and the quick-bar preset. The engine works on one at a time.
+/// Trajectory playback (per session; see `play`).
+pub const Playback = struct {
+    playing: bool = false,
+    fps: f32 = 30,
+    loop: bool = true,
+    interpolate: bool = false,
+    /// Fractional frame position while playing.
+    pos: f64 = 0,
+};
+
+/// `movie out.mp4`: after the frames are written, encode them with ffmpeg (the app does it).
+pub const MovieRequest = struct {
+    out_buf: [512]u8 = undefined,
+    out_len: usize = 0,
+    dir_buf: [512]u8 = undefined,
+    dir_len: usize = 0,
+    fps: u32 = 30,
+    count: u32 = 0,
+
+    pub fn out(r: *const MovieRequest) []const u8 {
+        return r.out_buf[0..r.out_len];
+    }
+    pub fn dir(r: *const MovieRequest) []const u8 {
+        return r.dir_buf[0..r.dir_len];
+    }
+};
+
 pub const SessionState = struct {
+    playback: Playback = .{},
     undo_stack: std.ArrayList(UndoEntry) = .empty,
     redo_stack: std.ArrayList([]u8) = .empty,
     pending: UndoEntry = .{},
@@ -397,6 +427,72 @@ pub const Engine = struct {
     echo_results: bool = false,
     /// Set by `save <image>`; the app renders and writes the files, then clears the list.
     pending_saves: std.ArrayList(SaveRequest) = .empty,
+    /// Set by `movie x.mp4` after its frames were queued; the app encodes them.
+    pending_movie: ?MovieRequest = null,
+
+    // --- trajectory playback
+
+    /// Highest frame count among the models (1 for static structures).
+    pub fn frameCount(self: *const Engine) usize {
+        var n: usize = 1;
+        for (self.scene.models.items) |m| n = @max(n, m.frames.len);
+        return n;
+    }
+
+    /// Current frame (of the model with the most frames).
+    pub fn currentFrame(self: *const Engine) usize {
+        var best: usize = 0;
+        var best_n: usize = 0;
+        for (self.scene.models.items) |m| if (m.frames.len > best_n) {
+            best_n = m.frames.len;
+            best = m.current_frame;
+        };
+        return best;
+    }
+
+    /// Show frame `frame` (clamped per model) and mark everything that follows the coordinates.
+    pub fn setFrame(self: *Engine, frame: usize) void {
+        for (self.scene.models.items) |m| {
+            if (m.frames.len == 0) continue;
+            m.current_frame = @intCast(@min(frame, m.frames.len - 1));
+        }
+        self.scene.dirty.coords = true;
+        self.scene.dirty.measures = true;
+        self.scene.dirty.labels = true;
+        self.needs_redraw = true;
+    }
+
+    /// Advance playback by `dt` seconds. Returns true while playing (the app keeps rendering).
+    pub fn tickPlayback(self: *Engine, dt: f64) bool {
+        const pb = &self.s.playback;
+        if (!pb.playing) return false;
+        const n = self.frameCount();
+        if (n < 2) {
+            pb.playing = false;
+            return false;
+        }
+        const nf: f64 = @floatFromInt(n);
+        pb.pos += dt * pb.fps;
+        if (pb.pos >= nf) {
+            if (pb.loop) {
+                pb.pos = @mod(pb.pos, nf);
+            } else {
+                pb.pos = nf - 1;
+                pb.playing = false;
+            }
+        }
+        if (pb.pos < 0) pb.pos = 0;
+        const k: usize = @intFromFloat(@floor(pb.pos));
+        if (k != self.currentFrame() or pb.interpolate) self.setFrame(k);
+        return true;
+    }
+
+    /// Fraction toward the next frame for interpolated playback (0 otherwise).
+    pub fn playbackFraction(self: *const Engine) f32 {
+        const pb = self.s.playback;
+        if (!pb.playing or !pb.interpolate) return 0;
+        return @floatCast(pb.pos - @floor(pb.pos));
+    }
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, scene: *Scene, settings: *Settings) !Engine {
         const own = try gpa.create(SessionState);
@@ -866,6 +962,49 @@ const TestEnv = struct {
         return env.engine.run(.cmd, line);
     }
 };
+
+test "trajectory: open, frame, play, movie" {
+    const gpa = std.testing.allocator;
+    var env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    // the 22-atom peptide as a second model, with the fixture trajectory attached by hand
+    const trajectory = @import("../io/trajectory.zig");
+    const s = try gpa.create(Structure);
+    s.* = Structure.init(gpa);
+    try pdb.parse(gpa, s, fixtures.ala2_pdb);
+    try bonds.infer(gpa, s);
+    s.name = "ala2";
+    _ = try env.scene.addModel(s);
+    var r = std.Io.Reader.fixed(fixtures.ala2_xtc);
+    var t = try trajectory.read(gpa, &r, .xtc, 22);
+    defer t.deinit(gpa);
+    try trajectory.attach(s, &t);
+    try std.testing.expectEqual(@as(usize, 501), env.engine.frameCount());
+
+    try std.testing.expect(env.run("frame 300").ok);
+    try std.testing.expectEqual(@as(u32, 299), s.current_frame);
+    try std.testing.expect(env.scene.dirty.coords);
+    try std.testing.expect(env.run("frame next").ok);
+    try std.testing.expectEqual(@as(u32, 300), s.current_frame);
+    try std.testing.expect(env.run("frame last").ok);
+    try std.testing.expectEqual(@as(u32, 500), s.current_frame);
+    try std.testing.expect(env.run("frame next").ok); // loops to the start
+    try std.testing.expectEqual(@as(u32, 0), s.current_frame);
+    try std.testing.expect(!env.run("frame 999").ok);
+    try std.testing.expect(env.run("play fps 100 loop off").ok);
+    try std.testing.expect(env.engine.s.playback.playing);
+    _ = env.engine.tickPlayback(0.5); // 50 frames
+    try std.testing.expectEqual(@as(u32, 50), s.current_frame);
+    _ = env.engine.tickPlayback(10); // runs off the end without looping: stops on the last frame
+    try std.testing.expect(!env.engine.s.playback.playing);
+    try std.testing.expectEqual(@as(u32, 500), s.current_frame);
+    try std.testing.expect(env.run("play stop").ok);
+    // movie queues one save per frame
+    try std.testing.expect(env.run("movie zig-out/movie-test from 1 to 9 step 4 width 64").ok);
+    try std.testing.expectEqual(@as(usize, 3), env.engine.pending_saves.items.len);
+    try std.testing.expectEqual(@as(?u32, 8), env.engine.pending_saves.items[2].frame);
+    env.engine.pending_saves.clearRetainingCapacity();
+}
 
 test "select, color, undo and redo" {
     const gpa = std.testing.allocator;

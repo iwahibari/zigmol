@@ -60,6 +60,8 @@ pub const Options = struct {
     repr: ?structure.Repr = null,
     /// Benchmark mode: open the file, rotate for 300 frames without vsync, print JSON.
     bench: bool = false,
+    /// `--bench-frames N`: synthesize N trajectory frames for the opened model and play them (bench).
+    bench_frames: u32 = 0,
     cache_dir: []const u8 = ".",
     /// Config directory holding setting.json (null = in-memory settings).
     config_dir: ?[]const u8 = null,
@@ -172,6 +174,8 @@ pub const App = struct {
     window_state_checked_at: f64 = 0,
     /// Per structure (keyed by pointer): hash of the surfaced atoms + coords and the build generation.
     surface_state: std.AutoHashMapUnmanaged(usize, SurfaceState) = .empty,
+    /// Interpolated coordinates during playback (reused; no per-frame allocation once sized).
+    lerp_buf: std.ArrayList(f32) = .empty,
     ipc_server: ?*ipc.Server = null,
     /// Empty environment used when the caller passed none.
     empty_env: std.process.Environ.Map,
@@ -285,6 +289,7 @@ pub const App = struct {
             _ = self.engine.run(.cmd, std.fmt.bufPrint(&cb, "open \"{s}\"", .{f}) catch "open");
         }
         if (opts.cmd) |line| _ = self.engine.run(.cmd, line);
+        if (opts.bench_frames > 1) self.synthesizeFrames(opts.bench_frames) catch |e| log.err("bench frames: {s}", .{@errorName(e)});
         if (opts.headless) _ = self.plugins.waitIdle(120_000);
         if (!opts.headless and self.settings.getBool("agent.mcp_enabled")) {
             if (opts.socket_path) |path| {
@@ -341,6 +346,7 @@ pub const App = struct {
         for (self.sessions.items) |s| self.destroySession(s);
         self.sessions.deinit(self.gpa);
         self.surface_state.deinit(self.gpa);
+        self.lerp_buf.deinit(self.gpa);
         self.labels.deinit();
         self.post.deinit();
         self.renderer.deinit();
@@ -507,12 +513,67 @@ pub const App = struct {
     }
 
     /// Headless entry: run `--cmd`, render the view at --size and write `--render`.
-    /// Write every image requested by `save` commands.
+    /// `--bench-frames N`: give every model N frames (a slow breathing motion around the file's
+    /// coordinates) and start 60 fps playback, so `--bench` measures trajectory playback.
+    fn synthesizeFrames(self: *App, n: u32) !void {
+        for (self.scene.models.items) |m| {
+            const a = m.allocator();
+            const base = m.frames[0];
+            const frames = try a.alloc([]f32, n);
+            frames[0] = base;
+            for (1..n) |k| {
+                const f = try a.alloc(f32, base.len);
+                const phase: f32 = 2 * std.math.pi * @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(n));
+                for (f, base, 0..) |*o, v, i| o.* = v + 0.5 * @sin(phase + @as(f32, @floatFromInt(i % 97)) * 0.1);
+                frames[k] = f;
+            }
+            m.frames = frames;
+            m.current_frame = 0;
+        }
+        _ = self.engine.run(.cmd, "play fps 60");
+        log.info("bench: {d} synthetic frames per model, playing", .{n});
+    }
+
+    /// Write every image requested by `save` / `movie` commands (movie frames switch the
+    /// trajectory frame first and restore it afterwards), then encode a pending movie.
     fn flushSaves(self: *App) void {
+        const restore = self.engine.currentFrame();
+        var switched = false;
         for (self.engine.pending_saves.items) |req| {
+            if (req.frame) |f| {
+                self.engine.setFrame(f);
+                self.syncRenderer() catch |err| log.err("movie: {s}", .{@errorName(err)});
+                self.waitSurfaces();
+                switched = true;
+            }
             self.saveImage(req) catch |err| log.err("save {s}: {s}", .{ req.path(), @errorName(err) });
         }
         self.engine.pending_saves.clearRetainingCapacity();
+        if (switched) {
+            self.engine.setFrame(restore);
+            self.syncRenderer() catch {};
+        }
+        if (self.engine.pending_movie) |mr| {
+            self.engine.pending_movie = null;
+            self.encodeMovie(mr) catch |err| log.err("movie {s}: {s} (is ffmpeg installed? the frames are in {s})", .{ mr.out(), @errorName(err), mr.dir() });
+        }
+    }
+
+    /// `movie x.mp4`: ffmpeg over the numbered frames (H.264, yuv420p so every player opens it).
+    fn encodeMovie(self: *App, mr: @import("cmd/engine.zig").MovieRequest) !void {
+        var fps_buf: [16]u8 = undefined;
+        var pat_buf: [600]u8 = undefined;
+        const fps = try std.fmt.bufPrint(&fps_buf, "{d}", .{mr.fps});
+        const pattern = try std.fmt.bufPrint(&pat_buf, "{s}/frame_%04d.png", .{mr.dir()});
+        const argv = [_][]const u8{ "ffmpeg", "-y", "-loglevel", "error", "-framerate", fps, "-i", pattern, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", mr.out() };
+        const res = try std.process.run(self.gpa, self.io, .{ .argv = &argv, .stdout_limit = .limited(1 << 16), .stderr_limit = .limited(1 << 16) });
+        defer self.gpa.free(res.stdout);
+        defer self.gpa.free(res.stderr);
+        if (!res.term.success()) {
+            log.err("ffmpeg: {s}", .{std.mem.trim(u8, res.stderr, " \n")});
+            return error.FfmpegFailed;
+        }
+        log.info("movie: wrote {s} ({d} frames, {d} fps)", .{ mr.out(), mr.count, mr.fps });
     }
 
     pub fn runHeadless(self: *App) !void {
@@ -724,8 +785,22 @@ pub const App = struct {
             d.colors = false;
         }
         if (d.coords) {
-            for (self.scene.models.items, 0..) |m, i| self.renderer.updatePositions(i, m.coords());
+            const frac = self.engine.playbackFraction();
+            for (self.scene.models.items, 0..) |m, i| {
+                var coords: []const f32 = m.coords();
+                if (frac > 0 and m.frames.len > 1) {
+                    // interpolated playback: blend toward the next frame in a scratch buffer
+                    const a = m.frames[m.current_frame];
+                    const b = m.frames[(m.current_frame + 1) % m.frames.len];
+                    try self.lerp_buf.resize(self.gpa, a.len);
+                    for (self.lerp_buf.items, a, b) |*o, x, y| o.* = x + (y - x) * frac;
+                    coords = self.lerp_buf.items;
+                }
+                try self.renderer.updateCoords(i, m, coords);
+            }
             d.coords = false;
+            // surfaces follow the frame once playback is over (rebuilding every frame would never catch up)
+            if (!self.engine.s.playback.playing) try self.requestSurfaces();
         }
         if (gaps_dirty) try self.syncGaps();
         if (d.labels or self.labels_scale != self.currentScale()) {
@@ -1120,6 +1195,7 @@ pub const App = struct {
         const dt = now - self.last_frame_time;
         self.last_frame_time = now;
         if (dt > 0 and dt < 1) self.fps = self.fps * 0.9 + @as(f32, @floatCast(1.0 / dt)) * 0.1;
+        if (self.engine.tickPlayback(if (dt > 0 and dt < 1) dt else 1.0 / 60.0)) self.pending_frames = @max(self.pending_frames, 2);
         if (now - self.rss_checked_at > 1.0) {
             self.rss_checked_at = now;
             self.rss_kb = sysinfo.rssKb(self.io);

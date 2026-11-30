@@ -24,6 +24,9 @@
 | `setting` | `setting [key [value]]` | Show or change persistent settings (setting.json); the setting screen issues this command | ○ |
 | `preset` | `preset <1-4>` | Apply a display preset: 1 cartoon + chain colors, 2 ligand site, 3 surface + electrostatic, 4 publication figure | ○ |
 | `save` | `save <file.png|.html|.zms> [width W] [height H] [transparent] [supersample N]` | Save the 3D view as an image (.png or .ppm) at any size, as an interactive web page (.html), or the session (.zms) | — |
+| `frame` | `frame [<n>|first|last|next|prev]` | Show a trajectory frame (1-based), or step through the frames | — |
+| `play` | `play [fps N] [loop on|off] [interpolate on|off] | play stop | play toggle` | Play the trajectory (frames per second, looping, interpolation), or stop | — |
+| `movie` | `movie <dir|out.mp4> [from A] [to B] [step S] [fps F] [width W] [height H]` | Render trajectory frames to numbered PNGs in a directory, or to an .mp4 (needs ffmpeg) | — |
 | `undo` | `undo` | Undo the last command | — |
 | `redo` | `redo` | Redo the last undone command | — |
 | `help` | `help [command]` | List commands, or show the syntax of one command | — |
@@ -297,6 +300,62 @@ Save the 3D view as an image (.png or .ppm) at any size, as an interactive web p
 save figure.png width 3000 transparent
 save view.png supersample 2
 save view.html
+```
+
+### frame
+
+`frame [<n>|first|last|next|prev]`
+
+Show a trajectory frame (1-based), or step through the frames
+
+| 引数 | 種類 | 説明 |
+| --- | --- | --- |
+| `which`（省略可） | text | frame number (1-based) or first / last / next / prev; nothing reports the current frame |
+
+例:
+
+```
+frame 120
+frame next
+frame last
+```
+
+### play
+
+`play [fps N] [loop on|off] [interpolate on|off] | play stop | play toggle`
+
+Play the trajectory (frames per second, looping, interpolation), or stop
+
+| 引数 | 種類 | 説明 |
+| --- | --- | --- |
+| `options`（省略可） | text | fps N, loop on|off, interpolate on|off; or stop / toggle |
+
+例:
+
+```
+play
+play fps 10 loop off
+play interpolate on
+play stop
+```
+
+### movie
+
+`movie <dir|out.mp4> [from A] [to B] [step S] [fps F] [width W] [height H]`
+
+Render trajectory frames to numbered PNGs in a directory, or to an .mp4 (needs ffmpeg)
+
+| 引数 | 種類 | 説明 |
+| --- | --- | --- |
+| `out` | path | output directory for frame_0001.png …, or an .mp4 file |
+| `options`（省略可） | text | from / to (1-based frames), step, fps (mp4), width, height |
+
+例:
+
+```
+movie frames/
+movie run.mp4 fps 24 width 1280
+movie frames/ from 1 to 100 step 2
 ```
 
 ### undo

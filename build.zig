@@ -148,10 +148,17 @@ pub fn build(b: *std.Build) void {
         plugins_step.dependOn(&install_toml.step);
     }
 
-    const bench_step = b.step("bench", "Run load/render benchmarks (1crn, 4hhb, 1aon, 3j3q)");
+    const bench_step = b.step("bench", "Run load/render benchmarks (1crn, 4hhb, 1aon, 3j3q; 1aon trajectory playback)");
     for ([_][]const u8{ "1crn", "4hhb", "1aon", "3j3q" }) |id| {
         const run = b.addRunArtifact(exe);
         run.addArgs(&.{ id, "--bench", "--no-libdecor" });
+        run.stdio = .inherit;
+        bench_step.dependOn(&run.step);
+    }
+    // trajectory playback (M7): 100 synthetic frames of 1aon (58k atoms), default style and lines
+    for ([_][]const []const u8{ &.{ "1aon", "--bench", "--bench-frames", "100", "--no-libdecor" }, &.{ "1aon", "--bench", "--bench-frames", "100", "--repr", "lines", "--no-libdecor" } }) |argv| {
+        const run = b.addRunArtifact(exe);
+        run.addArgs(argv);
         run.stdio = .inherit;
         bench_step.dependOn(&run.step);
     }

@@ -37,6 +37,7 @@ const usage =
     \\  --plugin-dir <dir>                  also load plugins from <dir>/*/plugin.toml with permissions pre-approved
     \\  zigmol open <file>                  open a file in the already running window (used from the terminal tab)
     \\  --bench                             open, rotate 300 frames without vsync, print JSON
+    \\  --bench-frames <N>                  with --bench: play N synthetic trajectory frames at 60 fps
     \\  --render <file.png|.ppm>            headless: render the view at --size, write it, exit
     \\  --golden <dir> [--update-golden]    headless: run the golden image tests in <dir>
     \\  --write-commands-doc <file.md>      write docs/commands.md from the registry and exit
@@ -160,6 +161,10 @@ pub fn parseArgs(args: []const [:0]const u8) ParseError!Cli {
             opts.libdecor = false;
         } else if (std.mem.eql(u8, a, "--bench")) {
             opts.bench = true;
+        } else if (std.mem.eql(u8, a, "--bench-frames")) {
+            i += 1;
+            if (i >= args.len) return error.MissingValue;
+            opts.bench_frames = std.fmt.parseInt(u32, args[i], 10) catch return error.InvalidArgument;
         } else if (std.mem.eql(u8, a, "--pick")) {
             i += 1;
             if (i >= args.len) return error.MissingValue;

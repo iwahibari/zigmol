@@ -170,6 +170,40 @@ pub const all = [_]Command{
         .run = cmdSave,
     },
     .{
+        .name = "frame",
+        .summary = "Show a trajectory frame (1-based), or step through the frames",
+        .usage = "frame [<n>|first|last|next|prev]",
+        .args = &.{
+            .{ .name = "which", .kind = .text, .optional = true, .desc = "frame number (1-based) or first / last / next / prev; nothing reports the current frame" },
+        },
+        .examples = &.{ "frame 120", "frame next", "frame last" },
+        .undoable = false,
+        .run = cmdFrame,
+    },
+    .{
+        .name = "play",
+        .summary = "Play the trajectory (frames per second, looping, interpolation), or stop",
+        .usage = "play [fps N] [loop on|off] [interpolate on|off] | play stop | play toggle",
+        .args = &.{
+            .{ .name = "options", .kind = .text, .optional = true, .desc = "fps N, loop on|off, interpolate on|off; or stop / toggle" },
+        },
+        .examples = &.{ "play", "play fps 10 loop off", "play interpolate on", "play stop" },
+        .undoable = false,
+        .run = cmdPlay,
+    },
+    .{
+        .name = "movie",
+        .summary = "Render trajectory frames to numbered PNGs in a directory, or to an .mp4 (needs ffmpeg)",
+        .usage = "movie <dir|out.mp4> [from A] [to B] [step S] [fps F] [width W] [height H]",
+        .args = &.{
+            .{ .name = "out", .kind = .path, .desc = "output directory for frame_0001.png …, or an .mp4 file" },
+            .{ .name = "options", .kind = .text, .optional = true, .desc = "from / to (1-based frames), step, fps (mp4), width, height" },
+        },
+        .examples = &.{ "movie frames/", "movie run.mp4 fps 24 width 1280", "movie frames/ from 1 to 100 step 2" },
+        .undoable = false,
+        .run = cmdMovie,
+    },
+    .{
         .name = "undo",
         .summary = "Undo the last command",
         .usage = "undo",
@@ -343,6 +377,7 @@ fn cmdOpen(ctx: *Context, args: *Args) RunError!Result {
     try ctx.rejectExtra(args);
     const eng = ctx.engine;
     if (std.ascii.eqlIgnoreCase(std.fs.path.extension(tok.text), ".zms")) return openSession(ctx, tok);
+    if (trajectory.detect(tok.text)) |fmt| return openTrajectory(ctx, tok, fmt);
     var timing: loader.Timing = .{};
     const s = loader.open(eng.gpa, eng.io, tok.text, eng.cache_dir, &timing) catch |e| {
         return ctx.fail(tok.pos, "cannot open '{s}': {s}", .{ tok.text, @errorName(e) });
@@ -373,6 +408,7 @@ fn cmdOpen(ctx: *Context, args: *Args) RunError!Result {
 
 const session = @import("../io/session.zig");
 const html_export = @import("../io/html_export.zig");
+const trajectory = @import("../io/trajectory.zig");
 
 /// `open file.zms`: replace the scene with the saved one (sources are re-read).
 fn openSession(ctx: *Context, tok: @import("engine.zig").Token) RunError!Result {
@@ -397,12 +433,174 @@ fn openSession(ctx: *Context, tok: @import("engine.zig").Token) RunError!Result 
             return ctx.fail(null, "cannot add model: {s}", .{@errorName(e)});
         };
         if (session.applyModel(ms, s)) restyled += 1 else log.warn("session: {s} has {d} atoms now, {d} when saved — default style applied", .{ ms.source, s.atomCount(), ms.atoms });
+        if (ms.trajectory.len > 0) {
+            if (trajectory.detect(ms.trajectory)) |fmt| {
+                if (trajectory.readFile(eng.gpa, eng.io, ms.trajectory, fmt, s.atomCount())) |*t| {
+                    var tt = t.*;
+                    defer tt.deinit(eng.gpa);
+                    trajectory.attach(s, &tt) catch {};
+                    s.trajectory_source = s.allocator().dupe(u8, ms.trajectory) catch "";
+                    if (s.frames.len > 0) s.current_frame = @min(ms.frame, @as(u32, @intCast(s.frames.len - 1)));
+                } else |e| log.warn("session: cannot read trajectory '{s}': {s}", .{ ms.trajectory, @errorName(e) });
+            }
+        }
     }
     session.applyScene(sess, eng.scene) catch return error.OutOfMemory;
     eng.clearHistory();
     eng.models_changed = true;
     eng.needs_redraw = true;
     return ctx.ok(eng.scene.atomCount(), "restored session {s}: {d} model(s), {d} measurement(s)", .{ tok.text, sess.models.len, sess.measures.len });
+}
+
+/// `open x.xtc|.dcd|.nc`: attach the frames to the last model (same atom count required).
+fn openTrajectory(ctx: *Context, tok: @import("engine.zig").Token, fmt: trajectory.Format) RunError!Result {
+    const eng = ctx.engine;
+    try ctx.requireModels();
+    const s = eng.scene.models.items[eng.scene.models.items.len - 1];
+    var t = trajectory.readFile(eng.gpa, eng.io, tok.text, fmt, s.atomCount()) catch |e| {
+        if (e == error.AtomCountMismatch) return ctx.fail(tok.pos, "'{s}' has a different atom count than #{d} ({d} atoms)", .{ tok.text, eng.scene.models.items.len, s.atomCount() });
+        return ctx.fail(tok.pos, "cannot read '{s}': {s}", .{ tok.text, @errorName(e) });
+    };
+    defer t.deinit(eng.gpa);
+    trajectory.attach(s, &t) catch |e| return ctx.fail(null, "cannot attach: {s}", .{@errorName(e)});
+    s.trajectory_source = s.allocator().dupe(u8, tok.text) catch return error.OutOfMemory;
+    eng.s.playback.pos = 0;
+    eng.s.playback.playing = false;
+    eng.setFrame(0);
+    eng.clearHistory();
+    eng.models_changed = true;
+    return ctx.ok(s.atomCount(), "trajectory {s}: {d} frames for #{d} ({d} atoms)", .{ tok.text, s.frames.len, eng.scene.models.items.len, s.atomCount() });
+}
+
+fn cmdFrame(ctx: *Context, args: *Args) RunError!Result {
+    const eng = ctx.engine;
+    try ctx.requireModels();
+    const n = eng.frameCount();
+    const cur = eng.currentFrame();
+    const tok = args.next() orelse return ctx.ok(0, "frame {d} / {d}", .{ cur + 1, n });
+    try ctx.rejectExtra(args);
+    var target: usize = cur;
+    if (std.mem.eql(u8, tok.text, "first")) {
+        target = 0;
+    } else if (std.mem.eql(u8, tok.text, "last")) {
+        target = n - 1;
+    } else if (std.mem.eql(u8, tok.text, "next")) {
+        target = if (cur + 1 < n) cur + 1 else if (eng.s.playback.loop) 0 else cur;
+    } else if (std.mem.eql(u8, tok.text, "prev")) {
+        target = if (cur > 0) cur - 1 else if (eng.s.playback.loop) n - 1 else 0;
+    } else {
+        const v = std.fmt.parseInt(usize, tok.text, 10) catch return ctx.failUnknown(tok, "frame", spec.closest(tok.text, &.{ "first", "last", "next", "prev" }, 2));
+        if (v < 1 or v > n) return ctx.fail(tok.pos, "frame must be 1-{d}", .{n});
+        target = v - 1;
+    }
+    eng.s.playback.pos = @floatFromInt(target);
+    eng.setFrame(target);
+    return ctx.ok(0, "frame {d} / {d}", .{ target + 1, n });
+}
+
+fn parseOnOff(ctx: *Context, args: *Args, what: []const u8) RunError!bool {
+    const v = args.next() orelse return ctx.fail(args.i, "expected on or off after '{s}'", .{what});
+    if (std.mem.eql(u8, v.text, "on")) return true;
+    if (std.mem.eql(u8, v.text, "off")) return false;
+    return ctx.failUnknown(v, what, spec.closest(v.text, &.{ "on", "off" }, 1));
+}
+
+fn cmdPlay(ctx: *Context, args: *Args) RunError!Result {
+    const eng = ctx.engine;
+    try ctx.requireModels();
+    const pb = &eng.s.playback;
+    var start = true;
+    while (args.next()) |tok| {
+        if (std.mem.eql(u8, tok.text, "stop")) {
+            start = false;
+        } else if (std.mem.eql(u8, tok.text, "toggle")) {
+            start = !pb.playing;
+        } else if (std.mem.eql(u8, tok.text, "fps")) {
+            const v = args.next() orelse return ctx.fail(args.i, "expected a number after 'fps'", .{});
+            const f = std.fmt.parseFloat(f32, v.text) catch return ctx.fail(v.pos, "expected a number, got '{s}'", .{v.text});
+            if (!(f > 0 and f <= 1000)) return ctx.fail(v.pos, "fps must be between 0 and 1000", .{});
+            pb.fps = f;
+        } else if (std.mem.eql(u8, tok.text, "loop")) {
+            pb.loop = try parseOnOff(ctx, args, "loop");
+        } else if (std.mem.eql(u8, tok.text, "interpolate")) {
+            pb.interpolate = try parseOnOff(ctx, args, "interpolate");
+        } else {
+            return ctx.failUnknown(tok, "play option", spec.closest(tok.text, &.{ "stop", "toggle", "fps", "loop", "interpolate" }, 2));
+        }
+    }
+    const n = eng.frameCount();
+    if (start and n < 2) return ctx.fail(null, "no trajectory loaded (open a .xtc / .dcd / .nc file first)", .{});
+    if (start) {
+        pb.pos = @floatFromInt(eng.currentFrame());
+        pb.playing = true;
+        eng.needs_redraw = true;
+        return ctx.ok(0, "playing {d} frames at {d:.0} fps{s}{s}", .{ n, pb.fps, if (pb.loop) ", looping" else "", if (pb.interpolate) ", interpolated" else "" });
+    }
+    pb.playing = false;
+    eng.setFrame(eng.currentFrame());
+    return ctx.ok(0, "stopped at frame {d} / {d}", .{ eng.currentFrame() + 1, n });
+}
+
+fn cmdMovie(ctx: *Context, args: *Args) RunError!Result {
+    const eng = ctx.engine;
+    try ctx.requireModels();
+    const out = args.next() orelse return ctx.fail(null, "usage: movie <dir|out.mp4> [from A] [to B] [step S] [fps F] [width W] [height H]", .{});
+    if (out.text.len >= 400) return ctx.fail(out.pos, "path too long", .{});
+    const n = eng.frameCount();
+    var from: usize = 1;
+    var to: usize = n;
+    var step: usize = 1;
+    var fps: u32 = 30;
+    var width: u32 = 0;
+    var height: u32 = 0;
+    while (args.next()) |tok| {
+        const v = args.next() orelse return ctx.fail(args.i, "expected a number after '{s}'", .{tok.text});
+        const num = std.fmt.parseInt(u32, v.text, 10) catch return ctx.fail(v.pos, "expected an integer, got '{s}'", .{v.text});
+        if (std.mem.eql(u8, tok.text, "from")) {
+            from = num;
+        } else if (std.mem.eql(u8, tok.text, "to")) {
+            to = num;
+        } else if (std.mem.eql(u8, tok.text, "step")) {
+            step = num;
+        } else if (std.mem.eql(u8, tok.text, "fps")) {
+            fps = num;
+        } else if (std.mem.eql(u8, tok.text, "width")) {
+            width = num;
+        } else if (std.mem.eql(u8, tok.text, "height")) {
+            height = num;
+        } else {
+            return ctx.failUnknown(tok, "movie option", spec.closest(tok.text, &.{ "from", "to", "step", "fps", "width", "height" }, 2));
+        }
+    }
+    if (from < 1 or to > n or from > to) return ctx.fail(null, "frames must satisfy 1 <= from <= to <= {d}", .{n});
+    if (step < 1) return ctx.fail(null, "step must be at least 1", .{});
+    if (fps < 1 or fps > 240) return ctx.fail(null, "fps must be between 1 and 240", .{});
+    const mp4 = std.ascii.eqlIgnoreCase(std.fs.path.extension(out.text), ".mp4");
+    var dir_buf: [512]u8 = undefined;
+    const dir = if (mp4)
+        std.fmt.bufPrint(&dir_buf, "{s}/movie-frames", .{eng.cache_dir}) catch return ctx.fail(out.pos, "path too long", .{})
+    else
+        std.mem.trimEnd(u8, out.text, "/\\");
+    std.Io.Dir.cwd().createDirPath(eng.io, dir) catch |e| return ctx.fail(out.pos, "cannot create '{s}': {s}", .{ dir, @errorName(e) });
+    var count: u32 = 0;
+    var k = from;
+    while (k <= to) : (k += step) {
+        var req: @import("engine.zig").SaveRequest = .{ .width = width, .height = height, .frame = @intCast(k - 1) };
+        const p = std.fmt.bufPrint(&req.path_buf, "{s}/frame_{d:0>4}.png", .{ dir, count + 1 }) catch return ctx.fail(out.pos, "path too long", .{});
+        req.path_len = p.len;
+        eng.pending_saves.append(eng.gpa, req) catch return error.OutOfMemory;
+        count += 1;
+    }
+    if (mp4) {
+        var mr: @import("engine.zig").MovieRequest = .{ .fps = fps, .count = count };
+        @memcpy(mr.out_buf[0..out.text.len], out.text);
+        mr.out_len = out.text.len;
+        @memcpy(mr.dir_buf[0..dir.len], dir);
+        mr.dir_len = dir.len;
+        eng.pending_movie = mr;
+        return ctx.ok(0, "rendering {d} frames for {s} ({d} fps)", .{ count, out.text, fps });
+    }
+    return ctx.ok(0, "rendering {d} frames to {s}/frame_0001.png …", .{ count, dir });
 }
 
 fn cmdClose(ctx: *Context, args: *Args) RunError!Result {

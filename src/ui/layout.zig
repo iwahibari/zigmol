@@ -1520,6 +1520,74 @@ fn drawModelInfo(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         w.textColored(theme.text_muted, it);
         x = c.igGetItemRectMax().x + gap;
     }
+    drawTransport(ctx, x, p1.x - 12 * s, p0.y + 1, p1.y - 1);
+}
+
+/// Trajectory controls at the right of the model info line: |◀ ◀ ▶/❚❚ ▶ ▶| , a frame
+/// slider (scrubbing previews, release commits one `frame` command) and "k / N".
+fn drawTransport(ctx: *Context, x_min: f32, x1: f32, y0: f32, y1: f32) void {
+    const s = ctx.scale;
+    const eng = ctx.engine;
+    const n = eng.frameCount();
+    if (n < 2) return;
+    const cur = eng.currentFrame();
+    const pb = &eng.s.playback;
+    if (pb.playing) ctx.keep_awake = true;
+    const h = y1 - y0;
+    var cb: [48]u8 = undefined;
+    var x = x1;
+
+    // "k / N"
+    w.pushFont(ctx.font_mono, theme.font_tiny);
+    const label = w.fmtZ(&cb, "{d} / {d}", .{ cur + 1, n });
+    const tw = w.textSize(label).x;
+    x -= tw;
+    c.igSetCursorScreenPos(w.v2(x, y0 + (h - c.igGetTextLineHeight()) / 2));
+    w.textColored(theme.text_muted, label);
+    w.popFont();
+    x -= 10 * s;
+
+    // slider
+    const slider_w = @min(160 * s, @max(0, x - x_min - 5 * 20 * s - 20 * s));
+    if (slider_w > 30 * s) {
+        x -= slider_w;
+        c.igPushStyleVar_Vec2(c.ImGuiStyleVar_FramePadding, w.v2(2 * s, 1 * s));
+        c.igPushStyleVar_Float(c.ImGuiStyleVar_GrabMinSize, 6 * s);
+        c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBg, theme.vec4(theme.panel_bg, 1));
+        c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBgHovered, theme.vec4(theme.hover_bg, 1));
+        c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBgActive, theme.vec4(theme.hover_bg, 1));
+        c.igPushStyleColor_Vec4(c.ImGuiCol_SliderGrab, theme.vec4(theme.text_soft, 1));
+        c.igPushStyleColor_Vec4(c.ImGuiCol_SliderGrabActive, theme.vec4(theme.text_strong, 1));
+        w.pushFont(ctx.font_ui, theme.font_tiny);
+        c.igSetCursorScreenPos(w.v2(x, y0 + (h - c.igGetFrameHeight()) / 2));
+        c.igSetNextItemWidth(slider_w);
+        var v: c_int = @intCast(cur + 1);
+        if (c.igSliderInt("##frame-slider", &v, 1, @intCast(n), "", c.ImGuiSliderFlags_AlwaysClamp | c.ImGuiSliderFlags_NoInput)) {
+            eng.preview(w.fmtZ(&cb, "frame {d}", .{v}));
+        }
+        if (c.igIsItemDeactivatedAfterEdit()) _ = eng.commitPreview(.gui, w.fmtZ(&cb, "frame {d}", .{v}));
+        w.popFont();
+        c.igPopStyleColor(5);
+        c.igPopStyleVar(2);
+        x -= 8 * s;
+    }
+
+    // buttons, right to left
+    const Btn = struct { id: [:0]const u8, icon: w.Icon, cmd: []const u8, tip: []const u8 };
+    const btns = [_]Btn{
+        .{ .id = "##tr-last", .icon = .skip_fwd, .cmd = "frame last", .tip = "Last frame" },
+        .{ .id = "##tr-next", .icon = .step_fwd, .cmd = "frame next", .tip = "Next frame" },
+        .{ .id = "##tr-play", .icon = if (pb.playing) .pause else .play, .cmd = if (pb.playing) "play stop" else "play", .tip = if (pb.playing) "Stop" else "Play" },
+        .{ .id = "##tr-prev", .icon = .step_back, .cmd = "frame prev", .tip = "Previous frame" },
+        .{ .id = "##tr-first", .icon = .skip_back, .cmd = "frame first", .tip = "First frame" },
+    };
+    for (btns) |b| {
+        x -= 20 * s;
+        if (x < x_min) break;
+        c.igSetCursorScreenPos(w.v2(x, y0 + (h - 18 * s) / 2));
+        if (w.iconButton(b.id, b.icon, false, .{ .w = 20, .h = 18, .icon_size = 12 }, s)) _ = eng.run(.gui, b.cmd);
+        if (w.itemTooltip(ctx.font_ui, b.tip)) ctx.keep_awake = true;
+    }
 }
 
 fn drawView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {

@@ -302,6 +302,12 @@ pub const Icon = enum {
     minimize,
     maximize,
     prompt, // ">_" command line
+    play,
+    pause,
+    step_back, // ◀
+    step_fwd, // ▶
+    skip_back, // |◀
+    skip_fwd, // ▶|
 };
 
 /// Draw `icon` inside the `size`×`size` box at `pos` (screen px) in `col`.
@@ -400,6 +406,21 @@ pub fn icon(dl: [*c]c.ImDrawList, which: Icon, pos: Vec2, size: f32, col: c.ImU3
             c.ImDrawList_AddLine(dl, p.at(2.5, 4.5), p.at(6.5, 8), col, th, 0);
             c.ImDrawList_AddLine(dl, p.at(6.5, 8), p.at(2.5, 11.5), col, th, 0);
             c.ImDrawList_AddLine(dl, p.at(8.5, 12), p.at(13.5, 12), col, th, 0);
+        },
+        .play => c.ImDrawList_AddTriangleFilled(dl, p.at(4.5, 3), p.at(13, 8), p.at(4.5, 13), col),
+        .pause => {
+            c.ImDrawList_AddRectFilled(dl, p.at(4, 3), p.at(7, 13), col, 0, 0);
+            c.ImDrawList_AddRectFilled(dl, p.at(9, 3), p.at(12, 13), col, 0, 0);
+        },
+        .step_back => c.ImDrawList_AddTriangleFilled(dl, p.at(11.5, 3), p.at(4, 8), p.at(11.5, 13), col),
+        .step_fwd => c.ImDrawList_AddTriangleFilled(dl, p.at(4.5, 3), p.at(12, 8), p.at(4.5, 13), col),
+        .skip_back => {
+            c.ImDrawList_AddRectFilled(dl, p.at(3, 3), p.at(4.5, 13), col, 0, 0);
+            c.ImDrawList_AddTriangleFilled(dl, p.at(13, 3), p.at(5.5, 8), p.at(13, 13), col);
+        },
+        .skip_fwd => {
+            c.ImDrawList_AddTriangleFilled(dl, p.at(3, 3), p.at(10.5, 8), p.at(3, 13), col);
+            c.ImDrawList_AddRectFilled(dl, p.at(11.5, 3), p.at(13, 13), col, 0, 0);
         },
         .minimize => c.ImDrawList_AddLine(dl, p.at(3.5, 8.5), p.at(12.5, 8.5), col, th, 0),
         .maximize => c.ImDrawList_AddRect(dl, p.at(3.5, 3.5), p.at(12.5, 12.5), col, 0, th, 0),

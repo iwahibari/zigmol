@@ -20,6 +20,12 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   ヘッドレスではコマンドの結果も log に出る（surface の生成完了を待ってから描画する）。
 - 解析（M6）: measure / hbonds / contacts / align は src/core/analysis.zig の純関数を src/cmd/commands.zig から呼ぶ。
   結果表は engine.results（analysis タブ）、描画される計測は scene.measures（app.syncMeasures が破線とラベルに変換）。
+- トラジェクトリ（M7）: src/io/trajectory.zig（dcd.zig / xtc.zig / netcdf.zig、Reader からフレームごとに読む、Å）。
+  `open x.xtc|.dcd|.nc` は最後のモデルに付く（原子数一致、frames を置き換え、structure.trajectory_source）。`frame`・`play`・
+  `movie` は undo 対象外。再生は engine.tickPlayback（app.frame が毎フレーム呼ぶ）、補間は app.lerp_buf（確保は 1 回）、
+  座標が変わると renderer.updateCoords（位置と cartoon メッシュ）。surface は再生中は作り直さない。movie は SaveRequest.frame
+  付きの連番 PNG、.mp4 なら ffmpeg を起動（engine.pending_movie → app.encodeMovie）。UI は layout.drawTransport（情報行の右）。
+  フィクスチャは tests/fixtures/ala2.*（mdtraj の 22 原子 × 501 フレーム）。ベンチは `--bench --bench-frames 100`。
 - Web 書き出し: save view.html（src/io/html_export.zig + src/io/view_template.html）。球・棒・線のインスタンス列挙は
   src/render/geometry.zig（mol_renderer と共用、wgpu 非依存）、計測・欠損の破線は overlay.addMeasures / addGaps（app と共用）、
   cartoon は cartoon.Options.fromView、surface は同期的に surface.build。色は scene.displayColors（選択のティント込み）。

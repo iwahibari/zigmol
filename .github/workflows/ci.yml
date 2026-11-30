@@ -141,6 +141,8 @@ jobs:
           grep -q '<canvas id="gl">' m6.html
           ./zig-out/bin/zigmol --cmd "open m6.zms; open tests/fixtures/1crn.cif; align #4 #1; measure list" --size 320x240 --render m6b.png 2>&1 | tee m6b.log
           grep -q "restored session" m6b.log && grep -q "RMSD" m6b.log
+          ./zig-out/bin/zigmol tests/fixtures/ala2.pdb --cmd "open tests/fixtures/ala2.xtc; show sticks; frame 300; play fps 10; play stop; movie m7 from 1 to 5 step 2 width 160" --size 320x240 --render m7.png 2>&1 | tee m7.log
+          grep -q "501 frames" m7.log && grep -q "frame 300 / 501" m7.log && test -f m7/frame_0003.png
           ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --cmd "tab new; open tests/fixtures/5f2b.cif; select all; tab 1; select all; tab close 2" --size 320x240 --render tabs.png 2>&1 | tee tabs.log
           grep -q "1017 atoms in 179 residues selected" tabs.log && grep -q "327 atoms in 46 residues selected" tabs.log && grep -q "tab 2: closed" tabs.log
       - name: terminal tab (bash prompt via pty) and plugin screens

@@ -19,6 +19,9 @@ pub const ModelState = struct {
     colors: []const u8,
     labels: []const u8,
     selected: []const u8,
+    /// Trajectory file attached with `open` ("" = none) and the frame shown.
+    trajectory: []const u8 = "",
+    frame: u32 = 0,
 };
 
 pub const MeasureState = struct { kind: []const u8, atoms: []const [2]u32, value: f32 };
@@ -100,6 +103,8 @@ pub fn capture(arena: std.mem.Allocator, scene: *const Scene) !Session {
             .colors = try rleAlloc(arena, std.mem.sliceAsBytes(m.atom_color), 4),
             .labels = try rleAlloc(arena, std.mem.sliceAsBytes(m.atom_label), 1),
             .selected = try rleAlloc(arena, sel, 1),
+            .trajectory = m.trajectory_source,
+            .frame = m.current_frame,
         };
     }
     const measures = try arena.alloc(MeasureState, scene.measures.items.len);
