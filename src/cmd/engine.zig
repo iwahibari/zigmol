@@ -86,6 +86,8 @@ pub const EditKind = enum {
     repr,
     labels,
     coords,
+    /// Residue numbering (`renumber`): the residue table is snapshotted whole.
+    numbering,
 
     fn elemSize(k: EditKind) usize {
         return switch (k) {
@@ -93,6 +95,7 @@ pub const EditKind = enum {
             .repr => 1,
             .labels => 1,
             .coords => 12,
+            .numbering => @sizeOf(structure.Residue),
         };
     }
 };
@@ -851,6 +854,7 @@ pub const Engine = struct {
             .repr => std.mem.sliceAsBytes(m.atom_repr),
             .labels => std.mem.sliceAsBytes(m.atom_label),
             .coords => std.mem.sliceAsBytes(m.coords()),
+            .numbering => std.mem.sliceAsBytes(m.residues),
         };
     }
 
@@ -871,6 +875,10 @@ pub const Engine = struct {
                 self.scene.dirty.geometry = true;
                 self.scene.dirty.coords = true;
                 self.scene.dirty.measures = true;
+                self.needs_redraw = true;
+            },
+            .numbering => {
+                self.scene.dirty.labels = true; // residue labels carry the number
                 self.needs_redraw = true;
             },
         }
@@ -1155,6 +1163,23 @@ test "trajectory: open, frame, play, movie" {
     try std.testing.expectEqual(@as(usize, 3), env.engine.pending_saves.items.len);
     try std.testing.expectEqual(@as(?u32, 8), env.engine.pending_saves.items[2].frame);
     env.engine.pending_saves.clearRetainingCapacity();
+}
+
+test "renumber shifts a chain and undoes" {
+    const gpa = std.testing.allocator;
+    var env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    const s = env.scene.models.items[0];
+    const first = s.residues[0].seq;
+    try std.testing.expect(env.run("renumber /A +10").ok);
+    try std.testing.expectEqual(first + 10, s.residues[0].seq);
+    try std.testing.expect(env.run("renumber /A start 100").ok);
+    try std.testing.expectEqual(@as(i32, 100), s.residues[0].seq);
+    try std.testing.expect(env.run("undo").ok);
+    try std.testing.expectEqual(first + 10, s.residues[0].seq);
+    try std.testing.expect(env.run("undo").ok);
+    try std.testing.expectEqual(first, s.residues[0].seq);
+    try std.testing.expect(!env.run("renumber /A zzz").ok);
 }
 
 test "select, color, undo and redo" {

@@ -16,6 +16,7 @@
 | `show` | `show [spec] [sticks|spheres|ballstick|lines|cartoon|surface]` | Show atoms in a representation | ○ |
 | `hide` | `hide [spec] [repr]` | Hide a representation (all representations when none is given) | ○ |
 | `color` | `color [spec] <color|scheme>` | Color atoms with a single color or a scheme | ○ |
+| `renumber` | `renumber <spec> <+n|-n|start N>` | Shift the residue numbers of the chains touched by spec (+n / -n), or start them at N | ○ |
 | `label` | `label [spec] [residues|atoms|off]` | Show residue or atom labels, or remove labels | ○ |
 | `view` | `view [center] [spec]` | Fit the view to atoms, or move the center of rotation to them | ○ |
 | `turn` | `turn <x|y|z> [degrees]` | Rotate the view about a screen axis | ○ |
@@ -149,6 +150,25 @@ color /A red
 color sel #ffaa00
 color bychain
 color ligand :< 5 byhetero
+```
+
+### renumber
+
+`renumber <spec> <+n|-n|start N>`
+
+Shift the residue numbers of the chains touched by spec (+n / -n), or start them at N
+
+| 引数 | 種類 | 説明 |
+| --- | --- | --- |
+| `spec` | spec | atoms whose chains are renumbered (whole chains) |
+| `how` | text | +n or -n to shift, or 'start N' to make the first residue N |
+
+例:
+
+```
+renumber /A +10
+renumber #1 -1
+renumber /B start 1
 ```
 
 ### label

@@ -311,6 +311,7 @@ pub const Icon = enum {
     sliders, // three slider rows: settings tab
     search, // magnifier
     copy, // two sheets
+    minus,
     play,
     pause,
     step_back, // ◀
@@ -456,6 +457,7 @@ pub fn icon(dl: [*c]c.ImDrawList, which: Icon, pos: Vec2, size: f32, col: c.ImU3
             c.ImDrawList_AddTriangleFilled(dl, p.at(3, 3), p.at(10.5, 8), p.at(3, 13), col);
             c.ImDrawList_AddRectFilled(dl, p.at(11.5, 3), p.at(13, 13), col, 0, 0);
         },
+        .minus => c.ImDrawList_AddLine(dl, p.at(4, 8), p.at(12, 8), col, th * 1.1, 0),
         .minimize => c.ImDrawList_AddLine(dl, p.at(3.5, 8.5), p.at(12.5, 8.5), col, th, 0),
         .maximize => c.ImDrawList_AddRect(dl, p.at(3.5, 3.5), p.at(12.5, 12.5), col, 0, th, 0),
     }

@@ -311,13 +311,6 @@ pub fn draw(ctx: *Context) void {
             if (w.itemTooltip(ctx.font_ui, if (collapsed) "Show sequence" else "Fold sequence")) {}
             hx += fold_w + 8 * s;
 
-            const tri = chainSelection(m, ch);
-            if (checkbox(w.fmtZ(&id_buf, "##seq-cb-{d}-{d}", .{ mi, ci }), w.v2(hx, y0 + (header_h - 14 * s) / 2), tri, s)) {
-                _ = ctx.engine.run(.gui, w.fmtZ(&cmd_buf, "{s} #{d}/{s}", .{ if (tri == .all) "select subtract" else "select add", mi + 1, ch.name() }));
-            }
-            if (w.itemTooltip(ctx.font_ui, if (tri == .all) "Deselect chain" else "Select chain")) {}
-            hx += 14 * s + 8 * s;
-
             const col = chainColor(m, ch);
             c.igSetCursorScreenPos(w.v2(hx, y0 + (header_h - 12 * s) / 2));
             if (w.swatch(w.fmtZ(&id_buf, "##chain-sw-{d}-{d}", .{ mi, ci }), col, 12, s)) {
@@ -342,6 +335,28 @@ pub fn draw(ctx: *Context) void {
             c.igSetCursorScreenPos(w.v2(hx, y0 + (header_h - c.igGetTextLineHeight()) / 2));
             w.textColored(theme.text_dim, w.fmtZ(&rb, "{d}", .{if (n > 0) n else hetero.items.len}));
             w.popFont();
+            // residue numbering: -/+ shift the whole chain by 1 (Shift: 10)
+            if (n > 0) {
+                hx = c.igGetItemRectMax().x + 6 * s;
+                const step: i32 = if (io_shim.zm_io_key_shift()) 10 else 1;
+                c.igSetCursorScreenPos(w.v2(hx, y0 + (header_h - 18 * s) / 2));
+                if (w.iconButton(w.fmtZ(&id_buf, "##seq-num-dn-{d}-{d}", .{ mi, ci }), .minus, false, .{ .w = 18, .h = 18, .icon_size = 11, .color = theme.text_dim }, s)) {
+                    _ = ctx.engine.run(.gui, w.fmtZ(&cmd_buf, "renumber #{d}/{s} -{d}", .{ mi + 1, ch.name(), step }));
+                }
+                if (w.itemTooltip(ctx.font_ui, "Numbering −1 (Shift: −10)")) {}
+                c.igSetCursorScreenPos(w.v2(hx + 18 * s, y0 + (header_h - 18 * s) / 2));
+                if (w.iconButton(w.fmtZ(&id_buf, "##seq-num-up-{d}-{d}", .{ mi, ci }), .plus, false, .{ .w = 18, .h = 18, .icon_size = 11, .color = theme.text_dim }, s)) {
+                    _ = ctx.engine.run(.gui, w.fmtZ(&cmd_buf, "renumber #{d}/{s} +{d}", .{ mi + 1, ch.name(), step }));
+                }
+                if (w.itemTooltip(ctx.font_ui, "Numbering +1 (Shift: +10)")) {}
+            }
+
+            // right end: select chain, copy, eye
+            const tri = chainSelection(m, ch);
+            if (checkbox(w.fmtZ(&id_buf, "##seq-cb-{d}-{d}", .{ mi, ci }), w.v2(x0 + avail_w - 48 * s - 8 * s - 14 * s, y0 + (header_h - 14 * s) / 2), tri, s)) {
+                _ = ctx.engine.run(.gui, w.fmtZ(&cmd_buf, "{s} #{d}/{s}", .{ if (tri == .all) "select subtract" else "select add", mi + 1, ch.name() }));
+            }
+            if (w.itemTooltip(ctx.font_ui, if (tri == .all) "Deselect chain" else "Select chain")) {}
 
             // copy the one-letter sequence
             if (n > 0) {

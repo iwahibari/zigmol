@@ -84,6 +84,17 @@ pub const all = [_]Command{
         .run = cmdColor,
     },
     .{
+        .name = "renumber",
+        .summary = "Shift the residue numbers of the chains touched by spec (+n / -n), or start them at N",
+        .usage = "renumber <spec> <+n|-n|start N>",
+        .args = &.{
+            .{ .name = "spec", .kind = .spec, .desc = "atoms whose chains are renumbered (whole chains)" },
+            .{ .name = "how", .kind = .text, .desc = "+n or -n to shift, or 'start N' to make the first residue N" },
+        },
+        .examples = &.{ "renumber /A +10", "renumber #1 -1", "renumber /B start 1" },
+        .run = cmdRenumber,
+    },
+    .{
         .name = "label",
         .summary = "Show residue or atom labels, or remove labels",
         .usage = "label [spec] [residues|atoms|off]",
@@ -470,6 +481,50 @@ fn openTrajectory(ctx: *Context, tok: @import("engine.zig").Token, fmt: trajecto
     eng.clearHistory();
     eng.models_changed = true;
     return ctx.ok(s.atomCount(), "trajectory {s}: {d} frames for #{d} ({d} atoms, {d} MB cached)", .{ tok.text, s.frameCount(), eng.scene.models.items.len, s.atomCount(), lz.memoryBytes() >> 20 });
+}
+
+fn cmdRenumber(ctx: *Context, args: *Args) RunError!Result {
+    try ctx.requireModels();
+    const set = (try ctx.parseSpec(args)) orelse return ctx.fail(args.i, "expected a specifier (e.g. /A) before the offset", .{});
+    const tok = args.next() orelse return ctx.fail(args.i, "expected +n, -n or 'start N'", .{});
+    var offset: ?i32 = null;
+    var start: ?i32 = null;
+    if (std.mem.eql(u8, tok.text, "start")) {
+        const v = args.next() orelse return ctx.fail(args.i, "expected a number after 'start'", .{});
+        start = std.fmt.parseInt(i32, v.text, 10) catch return ctx.fail(v.pos, "expected an integer, got '{s}'", .{v.text});
+    } else {
+        offset = std.fmt.parseInt(i32, tok.text, 10) catch return ctx.fail(tok.pos, "expected +n, -n or 'start N', got '{s}'", .{tok.text});
+    }
+    try ctx.rejectExtra(args);
+    var chains: usize = 0;
+    var residues: usize = 0;
+    for (ctx.models(), 0..) |m, mi| {
+        if (set.masks[mi].count() == 0) continue;
+        var touched = false;
+        for (m.chains) |*ch| {
+            if (ch.residue_count == 0) continue;
+            const r0 = m.residues[ch.residue_start];
+            const r1 = m.residues[ch.residue_start + ch.residue_count - 1];
+            var hit = false;
+            for (r0.atom_start..r1.atom_start + r1.atom_count) |i| if (set.masks[mi].isSet(i)) {
+                hit = true;
+                break;
+            };
+            if (!hit) continue;
+            if (!touched) {
+                try ctx.beginEdit(mi, .numbering);
+                touched = true;
+            }
+            const delta: i32 = offset orelse (start.? - r0.seq);
+            for (m.residues[ch.residue_start .. ch.residue_start + ch.residue_count]) |*r| r.seq +%= delta;
+            chains += 1;
+            residues += ch.residue_count;
+        }
+        if (touched) ctx.engine.markDirtyPublic(.numbering);
+    }
+    if (chains == 0) return ctx.fail(null, "no atoms match", .{});
+    if (offset) |d| return ctx.ok(residues, "renumbered {d} chain(s) by {s}{d} ({d} residues)", .{ chains, if (d >= 0) "+" else "", d, residues });
+    return ctx.ok(residues, "renumbered {d} chain(s) to start at {d} ({d} residues)", .{ chains, start.?, residues });
 }
 
 fn cmdFrame(ctx: *Context, args: *Args) RunError!Result {
