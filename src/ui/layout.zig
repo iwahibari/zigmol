@@ -920,8 +920,8 @@ fn drawAnalysisPanel(ctx: *Context) void {
         // SASA is computed by zsasa: its repository, one click away
         if (k == .sasa) {
             c.igSetCursorScreenPos(w.v2(x1 - 30 * s, y + (row_h - 22 * s) / 2));
-            if (w.iconButton("##an-zsasa-gh", .github, false, .{ .w = 24, .h = 22, .icon_size = 16 }, s)) openZsasa(ctx);
-            if (w.itemTooltip(ctx.font_ui, "zsasa on GitHub")) ctx.keep_awake = true;
+            if (w.iconButton("##an-zsasa-gh", .link, false, .{ .w = 24, .h = 22, .icon_size = 15 }, s)) openZsasa(ctx);
+            if (w.itemTooltip(ctx.font_ui, "zsasa (github.com/N283T/zsasa)")) ctx.keep_awake = true;
         }
         if (clicked and !c.igIsItemHovered(0)) {
             // every click opens another page of this analysis
@@ -1570,8 +1570,8 @@ fn drawAnalysisPage(ctx: *Context, index: usize, p0: w.Vec2, p1: w.Vec2) void {
     if (kind == .sasa) {
         c.igSameLine(0, 10 * s);
         c.igSetCursorPosY(c.igGetCursorPosY() + 2 * s);
-        if (w.iconButton("##an-page-zsasa-gh", .github, false, .{ .w = 24, .h = 22, .icon_size = 16 }, s)) openZsasa(ctx);
-        if (w.itemTooltip(ctx.font_ui, "zsasa on GitHub — the SASA engine")) ctx.keep_awake = true;
+        if (w.iconButton("##an-page-zsasa-gh", .link, false, .{ .w = 24, .h = 22, .icon_size = 15 }, s)) openZsasa(ctx);
+        if (w.itemTooltip(ctx.font_ui, "zsasa (github.com/N283T/zsasa) — the SASA engine")) ctx.keep_awake = true;
     }
     y = c.igGetItemRectMax().y + 2 * s;
     c.igSetCursorScreenPos(w.v2(x0, y));
