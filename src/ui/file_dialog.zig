@@ -122,6 +122,7 @@ pub const FileDialog = struct {
             .open => "",
             .save_image => "zigmol.png",
             .save_session => "zigmol.zms",
+            .save_html => "zigmol.html",
         };
         @memset(&d.name_buf, 0);
         @memcpy(d.name_buf[0..default_name.len], default_name);
@@ -147,6 +148,7 @@ pub const FileDialog = struct {
         switch (d.mode) {
             .save_image => return std.ascii.eqlIgnoreCase(ext, ".png") or std.ascii.eqlIgnoreCase(ext, ".ppm"),
             .save_session => return std.ascii.eqlIgnoreCase(ext, ".zms"),
+            .save_html => return std.ascii.eqlIgnoreCase(ext, ".html") or std.ascii.eqlIgnoreCase(ext, ".htm"),
             .open => {
                 for (structure_exts) |e| if (std.ascii.eqlIgnoreCase(ext, e)) return true;
                 return false;
@@ -211,7 +213,7 @@ pub const FileDialog = struct {
         // a structure opens in a new tab unless the current one is still empty (File > Open)
         const cmd = switch (d.mode) {
             .open => if (engine.scene.models.items.len > 0) std.fmt.bufPrint(&cb, "tab new; open \"{s}\"", .{path}) catch return else std.fmt.bufPrint(&cb, "open \"{s}\"", .{path}) catch return,
-            .save_image, .save_session => std.fmt.bufPrint(&cb, "save \"{s}\"", .{path}) catch return,
+            .save_image, .save_session, .save_html => std.fmt.bufPrint(&cb, "save \"{s}\"", .{path}) catch return,
         };
         const out = engine.run(.gui, cmd);
         if (out.ok) {
@@ -256,6 +258,7 @@ pub const FileDialog = struct {
             .open => "Open structure or session",
             .save_image => "Save image",
             .save_session => "Save session",
+            .save_html => "Export web page",
         };
         w.pushFont(font_ui, theme.font_ui);
         w.textSlice(title);
@@ -266,6 +269,7 @@ pub const FileDialog = struct {
             .open => "PDB / mmCIF / SDF / MOL2 / .zms — or type a PDB id",
             .save_image => ".png or .ppm",
             .save_session => ".zms",
+            .save_html => ".html",
         });
         w.popFont();
 

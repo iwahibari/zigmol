@@ -176,6 +176,16 @@ fn splitResidues(m: *const Structure, ch: *const structure.Chain, polymer: *std.
     }
 }
 
+/// Put the chain's one-letter sequence (polymer residues) on the clipboard.
+fn copySequence(gpa: std.mem.Allocator, m: *const Structure, ch: *const structure.Chain, polymer: []const u32) void {
+    const text = gpa.alloc(u8, polymer.len + 1) catch return;
+    defer gpa.free(text);
+    for (polymer, 0..) |ri, i| text[i] = structure.oneLetter(m.residues[ri].compId());
+    text[polymer.len] = 0;
+    c.igSetClipboardText(@ptrCast(text.ptr));
+    @import("../log.zig").info("copied chain {s}: {d} residues", .{ ch.name(), polymer.len });
+}
+
 /// Selection verb for a click: an already selected residue is deselected, ctrl adds, plain replaces.
 fn selectVerb(ctrl: bool, already: bool) []const u8 {
     return if (already) "select subtract" else if (ctrl) "select add" else "select";
@@ -333,6 +343,14 @@ pub fn draw(ctx: *Context) void {
             w.textColored(theme.text_dim, w.fmtZ(&rb, "{d}", .{if (n > 0) n else hetero.items.len}));
             w.popFont();
 
+            // copy the one-letter sequence
+            if (n > 0) {
+                c.igSetCursorScreenPos(w.v2(x0 + avail_w - 48 * s, y0 + (header_h - 20 * s) / 2));
+                if (w.iconButton(w.fmtZ(&id_buf, "##seq-copy-{d}-{d}", .{ mi, ci }), .copy, false, .{ .w = 24, .h = 20, .icon_size = 14, .color = theme.text_muted }, s)) {
+                    copySequence(gpa, m, ch, polymer.items);
+                }
+                if (w.itemTooltip(ctx.font_ui, "Copy sequence")) {}
+            }
             const repr_bits = chainRepr(m, ch);
             const visible = repr_bits != 0;
             c.igSetCursorScreenPos(w.v2(x0 + avail_w - 24 * s, y0 + (header_h - 20 * s) / 2));

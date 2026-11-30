@@ -5,7 +5,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-pub const Mode = enum { open, save_image, save_session };
+pub const Mode = enum { open, save_image, save_session, save_html };
 
 pub const Result = struct {
     /// Chosen path (gpa-owned), null when cancelled or unavailable.
@@ -62,11 +62,13 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.
         .open => "",
         .save_image => "zigmol.png",
         .save_session => "zigmol.zms",
+        .save_html => "zigmol.html",
     };
     const title: []const u8 = switch (mode) {
         .open => "Open structure or session",
         .save_image => "Save image",
         .save_session => "Save session",
+        .save_html => "Export web page",
     };
     const dir = start_dir orelse ".";
     switch (tool) {
@@ -79,6 +81,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.
                 .open => "--file-filter=Structures and sessions | *.pdb *.ent *.cif *.mmcif *.sdf *.sd *.mol *.mol2 *.zms *.gz",
                 .save_image => "--file-filter=Images | *.png *.ppm",
                 .save_session => "--file-filter=zigmol sessions | *.zms",
+                .save_html => "--file-filter=Web pages | *.html *.htm",
             };
             argv.appendSlice(arena, &.{ filter, "--file-filter=All files | *" }) catch return .{ .problem = "out of memory" };
         },
@@ -88,6 +91,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.
                 .open => "Structures and sessions (*.pdb *.ent *.cif *.mmcif *.sdf *.sd *.mol *.mol2 *.zms *.gz);;All files (*)",
                 .save_image => "Images (*.png *.ppm);;All files (*)",
                 .save_session => "zigmol sessions (*.zms);;All files (*)",
+                .save_html => "Web pages (*.html *.htm);;All files (*)",
             };
             argv.appendSlice(arena, &.{ "kdialog", if (mode == .open) "--getopenfilename" else "--getsavefilename", start, filter, "--title", title }) catch return .{ .problem = "out of memory" };
         },
@@ -148,6 +152,7 @@ fn runWindows(gpa: std.mem.Allocator, mode: Mode, start_dir: ?[]const u8) Result
         .open => "Structures and sessions\x00*.pdb;*.ent;*.cif;*.mmcif;*.sdf;*.sd;*.mol;*.mol2;*.zms;*.gz\x00All files\x00*.*\x00",
         .save_image => "PNG image\x00*.png\x00PPM image\x00*.ppm\x00",
         .save_session => "zigmol session\x00*.zms\x00",
+        .save_html => "Web page\x00*.html\x00",
     };
     const filter = std.unicode.utf8ToUtf16LeAllocZ(arena, filter_utf8) catch return .{ .problem = "out of memory" };
     const file_buf = arena.allocSentinel(u16, 4096, 0) catch return .{ .problem = "out of memory" };
@@ -156,6 +161,7 @@ fn runWindows(gpa: std.mem.Allocator, mode: Mode, start_dir: ?[]const u8) Result
         .open => "",
         .save_image => "zigmol.png",
         .save_session => "zigmol.zms",
+        .save_html => "zigmol.html",
     };
     const name16 = std.unicode.utf8ToUtf16LeAlloc(arena, default_name) catch return .{ .problem = "out of memory" };
     @memcpy(file_buf[0..name16.len], name16);
@@ -164,6 +170,7 @@ fn runWindows(gpa: std.mem.Allocator, mode: Mode, start_dir: ?[]const u8) Result
         .open => "Open structure or session",
         .save_image => "Save image",
         .save_session => "Save session",
+        .save_html => "Export web page",
     }) catch return .{ .problem = "out of memory" };
     const def_ext = std.unicode.utf8ToUtf16LeAllocZ(arena, switch (mode) {
         .open => "",

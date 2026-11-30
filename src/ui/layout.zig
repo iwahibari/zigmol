@@ -330,6 +330,7 @@ const menus = [_]struct { label: []const u8, items: []const MenuEntry }{
     } },
     .{ .label = "save", .items = &.{
         .{ .label = "image…", .cmd = "@save-image" },
+        .{ .label = "web page…", .cmd = "@save-html" },
         .{ .label = "session…", .cmd = "@save-session" },
     } },
     .{ .label = "tools", .items = &.{
@@ -527,6 +528,10 @@ fn menuAction(ctx: *Context, cmd: []const u8) void {
     }
     if (std.mem.eql(u8, cmd, "@save-image")) {
         st.file_dialog.show(ctx.gpa, ctx.engine.io, .save_image, ctx.engine.last_opened_dir orelse ctx.engine.home_dir);
+        return;
+    }
+    if (std.mem.eql(u8, cmd, "@save-html")) {
+        st.file_dialog.show(ctx.gpa, ctx.engine.io, .save_html, ctx.engine.last_opened_dir orelse ctx.engine.home_dir);
         return;
     }
     if (std.mem.eql(u8, cmd, "@save-session")) {

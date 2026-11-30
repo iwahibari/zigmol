@@ -310,6 +310,7 @@ pub const Icon = enum {
     molecule, // three atoms: structure tab
     sliders, // three slider rows: settings tab
     search, // magnifier
+    copy, // two sheets
     play,
     pause,
     step_back, // ◀
@@ -421,6 +422,13 @@ pub fn icon(dl: [*c]c.ImDrawList, which: Icon, pos: Vec2, size: f32, col: c.ImU3
             c.ImDrawList_AddCircleFilled(dl, p.at(4.5, 11), 2.2 * k, col, 0);
             c.ImDrawList_AddCircleFilled(dl, p.at(8, 4.5), 2.2 * k, col, 0);
             c.ImDrawList_AddCircleFilled(dl, p.at(12, 11), 2.2 * k, col, 0);
+        },
+        .copy => {
+            c.ImDrawList_AddRect(dl, p.at(5.5, 5.5), p.at(13.5, 13.5), col, 1.5 * k, th, 0);
+            c.ImDrawList_AddLine(dl, p.at(3.5, 10.5), p.at(2.5, 10.5), col, th, 0);
+            c.ImDrawList_AddLine(dl, p.at(2.5, 10.5), p.at(2.5, 2.5), col, th, 0);
+            c.ImDrawList_AddLine(dl, p.at(2.5, 2.5), p.at(10.5, 2.5), col, th, 0);
+            c.ImDrawList_AddLine(dl, p.at(10.5, 2.5), p.at(10.5, 3.5), col, th, 0);
         },
         .search => {
             c.ImDrawList_AddCircle(dl, p.at(7, 7), 4.3 * k, col, 0, th, 0);
