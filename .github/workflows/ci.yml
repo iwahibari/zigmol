@@ -63,6 +63,7 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/5f2b.cif --platform x11 --frames 6 --ui command --cmd "select ligand; color sel red; show ligand spheres; label ligand residues; set bg white; setting mouse.zoom_invert on; undo; undo; preset 2; view" --screenshot cmd.ppm
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 6 --ui settings --screenshot settings.ppm
+          xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 6 --ui analysis --cmd "hbonds" --screenshot analysis.ppm 2>&1 | grep -q "hydrogen bond"
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 6 --ui picker --screenshot picker.ppm
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 6 --ui open --screenshot open-dialog.ppm
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 6 --ui chat --screenshot chat-login.ppm

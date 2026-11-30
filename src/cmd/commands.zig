@@ -416,7 +416,7 @@ fn openSession(ctx: *Context, tok: @import("engine.zig").Token) RunError!Result 
     const text = std.Io.Dir.cwd().readFileAlloc(eng.io, tok.text, ctx.arena, .limited(64 << 20)) catch |e| return ctx.fail(tok.pos, "cannot read '{s}': {s}", .{ tok.text, @errorName(e) });
     const sess = session.parse(ctx.arena, text) catch |e| return ctx.fail(tok.pos, "'{s}' is not a zigmol session: {s}", .{ tok.text, @errorName(e) });
     eng.scene.closeAll();
-    eng.s.results.clear(eng.gpa);
+    eng.s.clearResults(eng.gpa);
     var restyled: usize = 0;
     for (sess.models) |ms| {
         var timing: loader.Timing = .{};
@@ -1148,11 +1148,10 @@ fn cmdMeasure(ctx: *Context, args: *Args) RunError!Result {
             m.kind = .distance;
             m.value = analysis.distance(refPos(ctx, atoms[0]), refPos(ctx, atoms[1]));
             try sc.addMeasure(m);
-            try ctx.engine.s.results.begin(ctx.engine.gpa, "distance", &.{ "atom", "atom", "distance" });
+            const res = try ctx.engine.s.newResults(ctx.engine.gpa, "distance", &.{ "atom", "atom", "distance" }, ctx.engine.cur_line);
             var vb: [24]u8 = undefined;
             const v = std.fmt.bufPrint(&vb, "{d:.2} Å", .{m.value}) catch "";
-            try ctx.engine.s.results.add(ctx.engine.gpa, &.{ names[0], names[1], v }, try std.fmt.allocPrint(ctx.arena, "{s} | {s}", .{ names[0], names[1] }));
-            ctx.engine.s.results_version +%= 1;
+            try res.add(ctx.engine.gpa, &.{ names[0], names[1], v }, try std.fmt.allocPrint(ctx.arena, "{s} | {s}", .{ names[0], names[1] }));
             ctx.redraw();
             return ctx.ok(2, "{s} – {s}: {d:.2} Å", .{ names[0], names[1], m.value });
         },
@@ -1177,7 +1176,7 @@ fn measureSasa(ctx: *Context, args: *Args) RunError!Result {
     const set = try specOrSelection(ctx, args);
     try ctx.rejectExtra(args);
     const eng = ctx.engine;
-    try eng.s.results.begin(eng.gpa, "SASA (probe 1.4 Å)", &.{ "residue", "area Å²", "atoms" });
+    const res = try eng.s.newResults(eng.gpa, "SASA (probe 1.4 Å)", &.{ "residue", "area Å²", "atoms" }, eng.cur_line);
     var total: f32 = 0;
     var natoms: usize = 0;
     for (ctx.models(), 0..) |m, mi| {
@@ -1201,15 +1200,14 @@ fn measureSasa(ctx: *Context, args: *Args) RunError!Result {
             var ab: [24]u8 = undefined;
             var cb: [16]u8 = undefined;
             const rs = spec.residueSpec(&rb, mi, m, ri);
-            try eng.s.results.add(eng.gpa, &.{
+            try res.add(eng.gpa, &.{
                 std.fmt.bufPrint(&nb, "{s} {s}", .{ r.compId(), rs }) catch "",
                 std.fmt.bufPrint(&ab, "{d:.1}", .{area}) catch "",
                 std.fmt.bufPrint(&cb, "{d}", .{count}) catch "",
             }, rs);
         }
     }
-    eng.s.results_version +%= 1;
-    return ctx.ok(natoms, "SASA of {d} atoms: {d:.0} Å² ({d} residues listed in the analysis tab)", .{ natoms, total, eng.s.results.rows.items.len });
+    return ctx.ok(natoms, "SASA of {d} atoms: {d:.0} Å² ({d} residues in the results tab)", .{ natoms, total, res.rows.items.len });
 }
 
 fn cmdHbonds(ctx: *Context, args: *Args) RunError!Result {
@@ -1249,7 +1247,7 @@ fn hbondsRun(ctx: *Context, set: spec.Set, cutoff: f32) RunError!Result {
     const sc = ctx.scene();
     const eng = ctx.engine;
     _ = sc.clearMeasures(.hbond);
-    try eng.s.results.begin(eng.gpa, "hydrogen bonds", &.{ "donor", "acceptor", "distance" });
+    const res = try eng.s.newResults(eng.gpa, "hydrogen bonds", &.{ "donor", "acceptor", "distance" }, eng.cur_line);
     var total: usize = 0;
     for (ctx.models(), 0..) |m, mi| {
         if (set.masks[mi].count() == 0) continue;
@@ -1263,11 +1261,10 @@ fn hbondsRun(ctx: *Context, set: spec.Set, cutoff: f32) RunError!Result {
             var vb: [24]u8 = undefined;
             const d = spec.atomSpec(&db, mi, m, hb.donor);
             const a = spec.atomSpec(&ab, mi, m, hb.acceptor);
-            try eng.s.results.add(eng.gpa, &.{ d, a, std.fmt.bufPrint(&vb, "{d:.2} Å", .{hb.dist}) catch "" }, try std.fmt.allocPrint(ctx.arena, "{s} | {s}", .{ d, a }));
+            try res.add(eng.gpa, &.{ d, a, std.fmt.bufPrint(&vb, "{d:.2} Å", .{hb.dist}) catch "" }, try std.fmt.allocPrint(ctx.arena, "{s} | {s}", .{ d, a }));
             total += 1;
         }
     }
-    eng.s.results_version +%= 1;
     ctx.redraw();
     return ctx.ok(total, "{d} hydrogen bond(s) within {d:.1} Å (listed in the analysis tab)", .{ total, cutoff });
 }
@@ -1298,7 +1295,7 @@ fn cmdContacts(ctx: *Context, args: *Args) RunError!Result {
 
 fn contactsRun(ctx: *Context, set: spec.Set, cutoff: f32) RunError!Result {
     const eng = ctx.engine;
-    try eng.s.results.begin(eng.gpa, "contacts", &.{ "residue", "contact residue", "closest atoms", "distance" });
+    const res = try eng.s.newResults(eng.gpa, "contacts", &.{ "residue", "contact residue", "closest atoms", "distance" }, eng.cur_line);
     var total: usize = 0;
     for (ctx.models(), 0..) |m, mi| {
         if (set.masks[mi].count() == 0) continue;
@@ -1320,7 +1317,7 @@ fn contactsRun(ctx: *Context, set: spec.Set, cutoff: f32) RunError!Result {
             var r2: [32]u8 = undefined;
             const s1 = spec.residueSpec(&r1, mi, m, ra);
             const s2 = spec.residueSpec(&r2, mi, m, rb);
-            try eng.s.results.add(eng.gpa, &.{
+            try res.add(eng.gpa, &.{
                 std.fmt.bufPrint(&b1, "{s} {s}", .{ m.residues[ra].compId(), s1 }) catch "",
                 std.fmt.bufPrint(&b2, "{s} {s}", .{ m.residues[rb].compId(), s2 }) catch "",
                 std.fmt.bufPrint(&b3, "{s}–{s}", .{ m.atomName(aa), m.atomName(ab) }) catch "",
@@ -1329,8 +1326,7 @@ fn contactsRun(ctx: *Context, set: spec.Set, cutoff: f32) RunError!Result {
             total += 1;
         }
     }
-    eng.s.results_version +%= 1;
-    return ctx.ok(total, "{d} residue contact(s) within {d:.1} Å (listed in the analysis tab)", .{ total, cutoff });
+    return ctx.ok(total, "{d} residue contact(s) within {d:.1} Å (in the results tab)", .{ total, cutoff });
 }
 
 fn cmdAlign(ctx: *Context, args: *Args) RunError!Result {
@@ -1370,18 +1366,17 @@ fn cmdAlign(ctx: *Context, args: *Args) RunError!Result {
         coords[i + 2] = q[2];
     }
     eng.markDirtyPublic(.coords);
-    try eng.s.results.begin(eng.gpa, "align", &.{ "model", "reference", "CA pairs", "RMSD" });
+    const res = try eng.s.newResults(eng.gpa, "align", &.{ "model", "reference", "CA pairs", "RMSD" }, eng.cur_line);
     var b1: [16]u8 = undefined;
     var b2: [16]u8 = undefined;
     var b3: [16]u8 = undefined;
     var b4: [24]u8 = undefined;
-    try eng.s.results.add(eng.gpa, &.{
+    try res.add(eng.gpa, &.{
         std.fmt.bufPrint(&b1, "#{d}", .{mob + 1}) catch "",
         std.fmt.bufPrint(&b2, "#{d}", .{ref + 1}) catch "",
         std.fmt.bufPrint(&b3, "{d}", .{sp.pairs}) catch "",
         std.fmt.bufPrint(&b4, "{d:.2} Å", .{sp.rmsd}) catch "",
     }, try std.fmt.allocPrint(ctx.arena, "#{d} | #{d}", .{ mob + 1, ref + 1 }));
-    eng.s.results_version +%= 1;
     return ctx.ok(ms.atomCount(), "aligned #{d} onto #{d}: {d} CA pairs, RMSD {d:.2} Å", .{ mob + 1, ref + 1, sp.pairs, sp.rmsd });
 }
 

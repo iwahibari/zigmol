@@ -19,7 +19,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - ヘッドレス描画: zigmol <file> --cmd "…" --render out.png --size WxH（ウィンドウ不要。CI の lavapipe でも動く）。
   ヘッドレスではコマンドの結果も log に出る（surface の生成完了を待ってから描画する）。
 - 解析（M6）: measure / hbonds / contacts / align は src/core/analysis.zig の純関数を src/cmd/commands.zig から呼ぶ。
-  結果表は engine.results（analysis タブ）、描画される計測は scene.measures（app.syncMeasures が破線とラベルに変換）。
+  結果表は engine.s.result_tabs（SessionState.newResults が 1 コマンド 1 表で作り、中央のタブに出る。layout.drawResultView、
+  最大 8 表、analysis パネルは実行ボタンと表の一覧）、描画される計測は scene.measures（app.syncMeasures が破線とラベルに変換）。
 - トラジェクトリ（M7）: src/io/trajectory.zig（dcd.zig / xtc.zig / netcdf.zig、Reader からフレームごとに読む、Å）。
   `open x.xtc|.dcd|.nc` は最後のモデルに付く（原子数一致、structure.traj = trajectory.Lazy: ファイルを開いたまま索引を持ち、
   frameCoords(k) が位置指定読み＋LRU キャッシュで返す。coords() はその現在フレーム。frames.len ではなく frameCount() を使う）。

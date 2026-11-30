@@ -159,6 +159,8 @@ pub const DynCommand = struct {
 /// (docs/SPEC.md M6). Rows carry a specifier so a click can `view` them.
 pub const Results = struct {
     title: []u8 = &.{},
+    /// The command line that produced the table (shown in the tab; "rerun" replays it).
+    command: []u8 = &.{},
     columns: [4][]const u8 = .{ "", "", "", "" },
     ncols: u8 = 0,
     rows: std.ArrayList(Row) = .empty,
@@ -174,6 +176,8 @@ pub const Results = struct {
     pub fn clear(r: *Results, gpa: std.mem.Allocator) void {
         gpa.free(r.title);
         r.title = &.{};
+        gpa.free(r.command);
+        r.command = &.{};
         for (r.rows.items) |row| {
             for (row.cells[0..r.ncols]) |cell| gpa.free(cell);
             gpa.free(row.spec);
@@ -361,14 +365,51 @@ pub const SessionState = struct {
     last_timing: loader.Timing = .{},
     /// Last preset applied (quick bar highlight).
     preset: u8 = 1,
-    /// Latest analysis table (analysis panel).
-    results: Results = .{},
-    /// Bumped whenever `results` changes (the UI scrolls to the top).
+    /// Analysis tables, one center tab each (oldest first; at most `max_result_tabs`).
+    result_tabs: std.ArrayList(*Results) = .empty,
+    /// Index of a table just created, for the UI to show (consumed by the layout).
+    results_focus: ?usize = null,
+    /// Bumped whenever a table is created or removed.
     results_version: u32 = 0,
+
     /// Current undo group for commands issued by an LLM turn (0 = none); see beginTurn/endTurn.
     turn_group: u32 = 0,
     next_group: u32 = 1,
 
+    pub const max_result_tabs = 8;
+
+    /// Start a new analysis table (its own center tab); rows are added to the returned table.
+    pub fn newResults(self: *SessionState, gpa: std.mem.Allocator, title: []const u8, columns: []const []const u8, command: []const u8) !*Results {
+        const r = try gpa.create(Results);
+        r.* = .{};
+        errdefer {
+            r.deinit(gpa);
+            gpa.destroy(r);
+        }
+        try r.begin(gpa, title, columns);
+        r.command = try gpa.dupe(u8, command);
+        if (self.result_tabs.items.len >= max_result_tabs) {
+            const old = self.result_tabs.orderedRemove(0);
+            old.deinit(gpa);
+            gpa.destroy(old);
+        }
+        try self.result_tabs.append(gpa, r);
+        self.results_focus = self.result_tabs.items.len - 1;
+        self.results_version +%= 1;
+        return r;
+    }
+
+    pub fn removeResults(self: *SessionState, gpa: std.mem.Allocator, index: usize) void {
+        if (index >= self.result_tabs.items.len) return;
+        const r = self.result_tabs.orderedRemove(index);
+        r.deinit(gpa);
+        gpa.destroy(r);
+        self.results_version +%= 1;
+    }
+
+    pub fn clearResults(self: *SessionState, gpa: std.mem.Allocator) void {
+        while (self.result_tabs.items.len > 0) self.removeResults(gpa, self.result_tabs.items.len - 1);
+    }
     pub fn deinit(self: *SessionState, gpa: std.mem.Allocator) void {
         for (self.undo_stack.items) |*e| e.deinit(gpa);
         self.undo_stack.deinit(gpa);
@@ -378,7 +419,8 @@ pub const SessionState = struct {
         for (self.transcript.items) |x| gpa.free(x.text);
         self.transcript.deinit(gpa);
         self.pending.deinit(gpa);
-        self.results.deinit(gpa);
+        self.clearResults(gpa);
+        self.result_tabs.deinit(gpa);
         self.* = undefined;
     }
 };
@@ -425,6 +467,8 @@ pub const Engine = struct {
     home_dir: ?[]const u8 = null,
     /// Log every command result (headless runs, where there is no command tab).
     echo_results: bool = false,
+    /// The command line being executed (for analysis tables, which remember what made them).
+    cur_line: []const u8 = "",
     /// Set by `save <image>`; the app renders and writes the files, then clears the list.
     pending_saves: std.ArrayList(SaveRequest) = .empty,
     /// Set by `movie x.mp4` after its frames were queued; the app encodes them.
@@ -669,6 +713,7 @@ pub const Engine = struct {
         const arena = self.arena_state.allocator();
         self.err_text = "";
         self.err_pos = null;
+        self.cur_line = text;
         var ctx: Context = .{ .engine = self, .arena = arena, .source = source };
         var args: Args = .{ .line = text, .i = 0 };
         const name_tok = args.next() orelse return .{};

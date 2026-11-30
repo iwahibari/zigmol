@@ -52,6 +52,8 @@ pub const State = struct {
     /// The setting page as a center tab (exists / is the active tab).
     settings_tab: bool = false,
     settings_active: bool = false,
+    /// Analysis result table shown in the center (index into engine.s.result_tabs).
+    result_active: ?usize = null,
     file_dialog: FileDialog = .{},
     /// Chat login box: typed key / code and the "remember" choice.
     chat_key_buf: [256]u8 = @splat(0),
@@ -872,6 +874,7 @@ fn drawListRows(ctx: *Context, rows: []const [3][]const u8, action: []const u8) 
 
 fn drawAnalysisPanel(ctx: *Context) void {
     const s = ctx.scale;
+    const st = ctx.state;
     drawListRows(ctx, &.{
         .{ "distance", "distance between two selected atoms", "measure distance sel" },
         .{ "hbonds", "hydrogen bonds in the selection, drawn as dashes", "hbonds" },
@@ -879,61 +882,38 @@ fn drawAnalysisPanel(ctx: *Context) void {
         .{ "align", "superpose #2 onto #1 by CA atoms and report RMSD", "align #2 #1" },
         .{ "sasa", "solvent accessible surface area per residue", "measure sasa" },
     }, "run");
-    const res = &ctx.engine.s.results;
-    const x0 = c.igGetCursorScreenPos().x + 6 * s;
-    const x1 = x0 + c.igGetContentRegionAvail().x - 12 * s;
-    var y = c.igGetCursorScreenPos().y;
-    w.hline(x0 - 6 * s, x1 + 6 * s, y, theme.border_soft);
-    y += 8 * s;
-    if (res.ncols == 0) {
+    // the result tables, one center tab each: click to show
+    const tabs = ctx.engine.s.result_tabs.items;
+    if (tabs.len == 0) {
         c.igDummy(w.v2(0, 0));
         return;
     }
-    c.igSetCursorScreenPos(w.v2(x0, y));
-    var hb: [64]u8 = undefined;
-    w.textSlice(w.fmtZ(&hb, "{s} — {d} row(s)", .{ res.title, res.rows.items.len }));
-    c.igSameLine(0, 12 * s);
-    if (w.outlineButton("##results-clear", "clear", s)) {
-        res.clear(ctx.gpa);
-        _ = ctx.engine.run(.gui, "measure clear; hbonds clear");
-        return;
-    }
-    y = c.igGetItemRectMax().y + 6 * s;
-    // column widths: share the row, last column narrower
-    const ncols: usize = res.ncols;
-    const avail = x1 - x0;
-    var col_x: [5]f32 = undefined;
-    col_x[0] = x0;
-    for (1..ncols + 1) |k| col_x[k] = x0 + avail * @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(ncols));
-    w.pushFont(ctx.font_ui, theme.font_small);
-    for (0..ncols) |k| {
-        c.igSetCursorScreenPos(w.v2(col_x[k], y));
-        w.textColored(theme.text_muted, res.columns[k]);
-    }
-    w.popFont();
-    y += c.igGetTextLineHeight() + 4 * s;
+    const x0 = c.igGetCursorScreenPos().x;
+    const x1 = x0 + c.igGetContentRegionAvail().x;
+    var y = c.igGetCursorScreenPos().y;
     w.hline(x0, x1, y, theme.border_soft);
-    y += 3 * s;
-    w.pushFont(ctx.font_mono, theme.font_small);
-    const row_h = c.igGetTextLineHeight() + 6 * s;
+    y += 8 * s;
+    w.pushFont(ctx.font_ui, theme.font_small);
+    c.igSetCursorScreenPos(w.v2(x0 + 6 * s, y));
+    w.textColored(theme.text_muted, "Results");
+    w.popFont();
+    y = c.igGetItemRectMax().y + 4 * s;
+    const row_h = 24 * s;
     var id_buf: [32]u8 = undefined;
-    for (res.rows.items, 0..) |row, i| {
+    var lb: [80]u8 = undefined;
+    for (tabs, 0..) |res, k| {
+        const on = st.result_active == k;
         c.igSetCursorScreenPos(w.v2(x0, y));
-        const clicked = c.igInvisibleButton(w.fmtZ(&id_buf, "##res-{d}", .{i}), w.v2(avail, row_h), 0);
-        if (c.igIsItemHovered(0)) w.rect(w.v2(x0, y), w.v2(x1, y + row_h), theme.row_hover_bg, 255, 0);
-        for (0..ncols) |k| {
-            c.igSetCursorScreenPos(w.v2(col_x[k] + 2 * s, y + 3 * s));
-            c.igPushClipRect(w.v2(col_x[k], y), w.v2(col_x[k + 1] - 4 * s, y + row_h), true);
-            w.textSlice(row.cells[k]);
-            c.igPopClipRect();
-        }
-        if (clicked and row.spec.len > 0) {
-            var cb: [160]u8 = undefined;
-            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "view {s}", .{row.spec}));
+        const clicked = c.igInvisibleButton(w.fmtZ(&id_buf, "##res-tab-{d}", .{k}), w.v2(x1 - x0, row_h), 0);
+        if (on) w.rect(w.v2(x0, y), w.v2(x1, y + row_h), theme.chip_on_bg, 255, 0) else if (c.igIsItemHovered(0)) w.rect(w.v2(x0, y), w.v2(x1, y + row_h), theme.row_hover_bg, 255, 0);
+        c.igSetCursorScreenPos(w.v2(x0 + 6 * s, y + (row_h - c.igGetTextLineHeight()) / 2));
+        w.textColored(if (on) theme.text_strong else theme.text, w.fmtZ(&lb, "{s} ({d})", .{ res.title[0..@min(res.title.len, 40)], res.rows.items.len }));
+        if (clicked) {
+            st.result_active = k;
+            st.settings_active = false;
         }
         y += row_h;
     }
-    w.popFont();
     c.igSetCursorScreenPos(w.v2(x0, y));
     c.igDummy(w.v2(0, 4 * s));
 }
@@ -1439,15 +1419,26 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     var lb: [96]u8 = undefined;
     c.igPushClipRect(p0, w.v2(p1.x - 30 * s, strip_y1), true);
     const st = ctx.state;
+    const eng = ctx.engine;
+    // a table a command just made takes the center; a stale index is dropped
+    if (eng.s.results_focus) |k| {
+        st.result_active = k;
+        st.settings_active = false;
+        eng.s.results_focus = null;
+    }
+    if (st.result_active) |k| if (k >= eng.s.result_tabs.items.len) {
+        st.result_active = null;
+    };
     for (ctx.tabs, 0..) |tab, i| {
         if (x >= p1.x - 30 * s) break;
         c.igSetCursorScreenPos(w.v2(x, p0.y));
         const name = if (tab.name.len > 28) tab.name[0..28] else tab.name;
         const label = if (tab.models > 1) w.fmtZ(&lb, "{s} +{d}", .{ name, tab.models - 1 }) else w.fmtZ(&lb, "{s}", .{name});
-        const tr = w.tab(w.fmtZ(&id_buf, "##tab-{d}", .{i}), label, i == ctx.active_tab and !st.settings_active, s);
+        const tr = w.tab(w.fmtZ(&id_buf, "##tab-{d}", .{i}), label, i == ctx.active_tab and !st.settings_active and st.result_active == null, s);
         const tab_x1 = c.igGetItemRectMax().x;
         if (tr.clicked) {
             st.settings_active = false;
+            st.result_active = null;
             if (i != ctx.active_tab) {
                 var cb: [32]u8 = undefined;
                 _ = ctx.engine.run(.gui, w.fmtZ(&cb, "tab {d}", .{i + 1}));
@@ -1460,11 +1451,31 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         }
         x = tab_x1;
     }
+    // analysis result tabs of the active session
+    for (eng.s.result_tabs.items, 0..) |res, k| {
+        if (x >= p1.x - 30 * s) break;
+        c.igSetCursorScreenPos(w.v2(x, p0.y));
+        const rl = w.fmtZ(&lb, "{s} ({d})", .{ res.title[0..@min(res.title.len, 24)], res.rows.items.len });
+        const tr = w.tab(w.fmtZ(&id_buf, "##tab-res-{d}", .{k}), rl, st.result_active == k, s);
+        x = c.igGetItemRectMax().x;
+        if (tr.clicked) {
+            st.result_active = k;
+            st.settings_active = false;
+        }
+        if (tr.close or (c.igIsItemHovered(0) and c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Middle, false))) {
+            eng.s.removeResults(ctx.gpa, k);
+            if (st.result_active) |a| st.result_active = if (a == k) null else if (a > k) a - 1 else a;
+            break;
+        }
+    }
     if (st.settings_tab and x < p1.x - 30 * s) {
         c.igSetCursorScreenPos(w.v2(x, p0.y));
         const tr = w.tab("##tab-settings", "Settings", st.settings_active, s);
         x = c.igGetItemRectMax().x;
-        if (tr.clicked) st.settings_active = true;
+        if (tr.clicked) {
+            st.settings_active = true;
+            st.result_active = null;
+        }
         if (tr.close or (c.igIsItemHovered(0) and c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Middle, false))) {
             st.settings_tab = false;
             st.settings_active = false;
@@ -1484,9 +1495,132 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         st.settings_win.drawInline(ctx.engine, ctx.settings, &st.picker, ctx.font_ui, ctx.font_mono, s, w.v2(p0.x, strip_y1), p1);
         return;
     }
+    if (st.result_active) |k| {
+        ctx.view_rect = .{};
+        drawResultView(ctx, k, w.v2(p0.x, strip_y1), p1);
+        return;
+    }
     const info_y0 = p1.y - theme.info_h * s;
     drawView(ctx, w.v2(p0.x, strip_y1), w.v2(p1.x, info_y0));
     drawModelInfo(ctx, w.v2(p0.x, info_y0), p1);
+}
+
+/// An analysis table as a center tab: title, the command that made it, row count, and the
+/// rows (click = `view` the row's atoms). Rerun replays the command; copy puts TSV on the clipboard.
+fn drawResultView(ctx: *Context, index: usize, p0: w.Vec2, p1: w.Vec2) void {
+    const s = ctx.scale;
+    const st = ctx.state;
+    const eng = ctx.engine;
+    const res = eng.s.result_tabs.items[index];
+    w.rect(p0, p1, theme.app_bg, 255, 0);
+    const pad = 16 * s;
+    var y = p0.y + 14 * s;
+    // header: title, command, count
+    c.igSetCursorScreenPos(w.v2(p0.x + pad, y));
+    w.pushFont(ctx.font_ui, theme.font_ui + 3);
+    w.textColored(theme.text_strong, res.title);
+    w.popFont();
+    y = c.igGetItemRectMax().y + 4 * s;
+    c.igSetCursorScreenPos(w.v2(p0.x + pad, y));
+    w.pushFont(ctx.font_mono, theme.font_small);
+    var cb: [96]u8 = undefined;
+    w.textColored(theme.text_muted, w.fmtZ(&cb, "> {s}", .{res.command[0..@min(res.command.len, 90)]}));
+    c.igSameLine(0, 14 * s);
+    var nb: [32]u8 = undefined;
+    w.textColored(theme.text_dim, w.fmtZ(&nb, "{d} row(s)", .{res.rows.items.len}));
+    w.popFont();
+    // actions, right-aligned on the title line
+    var bx = p1.x - pad;
+    const actions = [_]struct { id: [:0]const u8, label: []const u8 }{ .{ .id = "##res-close", .label = "close" }, .{ .id = "##res-copy", .label = "copy" }, .{ .id = "##res-rerun", .label = "rerun" } };
+    for (actions, 0..) |a, i| {
+        bx -= w.buttonWidth(a.label, .{ .pad_x = 10 }, s);
+        c.igSetCursorScreenPos(w.v2(bx, p0.y + 14 * s));
+        if (w.outlineButton(a.id, a.label, s)) switch (i) {
+            0 => {
+                eng.s.removeResults(ctx.gpa, index);
+                st.result_active = null;
+                return;
+            },
+            1 => copyResults(ctx, res),
+            else => {
+                if (res.command.len > 0) {
+                    var line: [512]u8 = undefined;
+                    _ = eng.run(.gui, w.fmtZ(&line, "{s}", .{res.command[0..@min(res.command.len, line.len - 1)]}));
+                    return; // the table list changed
+                }
+            },
+        };
+        bx -= 6 * s;
+    }
+    y = c.igGetItemRectMax().y + 12 * s;
+    w.hline(p0.x + pad, p1.x - pad, y, theme.border_soft);
+    y += 1;
+
+    // the table, scrolling
+    c.igSetCursorScreenPos(w.v2(p0.x + pad, y));
+    c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(0, 6 * s));
+    defer c.igPopStyleVar(1);
+    if (!c.igBeginChild_Str("##result-body", w.v2(p1.x - p0.x - 2 * pad, @max(1, p1.y - y - 8 * s)), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags)) {
+        c.igEndChild();
+        return;
+    }
+    defer c.igEndChild();
+    const x0 = c.igGetCursorScreenPos().x;
+    const avail = c.igGetContentRegionAvail().x;
+    const x1 = x0 + avail;
+    var ry = c.igGetCursorScreenPos().y;
+    const ncols: usize = res.ncols;
+    if (ncols == 0) return;
+    var col_x: [5]f32 = undefined;
+    for (0..ncols + 1) |k| col_x[k] = x0 + avail * @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(ncols));
+    w.pushFont(ctx.font_ui, theme.font_small);
+    for (0..ncols) |k| {
+        c.igSetCursorScreenPos(w.v2(col_x[k] + 2 * s, ry));
+        w.textColored(theme.text_muted, res.columns[k]);
+    }
+    w.popFont();
+    ry += c.igGetTextLineHeight() + 6 * s;
+    w.hline(x0, x1, ry, theme.border_soft);
+    ry += 3 * s;
+    w.pushFont(ctx.font_mono, theme.font_mono);
+    const row_h = c.igGetTextLineHeight() + 8 * s;
+    var id_buf: [32]u8 = undefined;
+    for (res.rows.items, 0..) |row, i| {
+        c.igSetCursorScreenPos(w.v2(x0, ry));
+        const clicked = c.igInvisibleButton(w.fmtZ(&id_buf, "##rrow-{d}", .{i}), w.v2(avail, row_h), 0);
+        if (c.igIsItemHovered(0)) w.rect(w.v2(x0, ry), w.v2(x1, ry + row_h), theme.row_hover_bg, 255, 0);
+        if (i % 2 == 1) w.rect(w.v2(x0, ry), w.v2(x1, ry + row_h), theme.panel_bg, 120, 0);
+        for (0..ncols) |k| {
+            c.igSetCursorScreenPos(w.v2(col_x[k] + 4 * s, ry + 4 * s));
+            c.igPushClipRect(w.v2(col_x[k], ry), w.v2(col_x[k + 1] - 4 * s, ry + row_h), true);
+            w.textSlice(row.cells[k]);
+            c.igPopClipRect();
+        }
+        if (clicked and row.spec.len > 0) {
+            var vb: [160]u8 = undefined;
+            _ = eng.run(.gui, w.fmtZ(&vb, "view {s}", .{row.spec}));
+        }
+        ry += row_h;
+    }
+    w.popFont();
+    c.igSetCursorScreenPos(w.v2(x0, ry));
+    c.igDummy(w.v2(0, 4 * s));
+}
+
+/// The table as tab-separated text on the clipboard.
+fn copyResults(ctx: *Context, res: *const @import("../cmd/engine.zig").Results) void {
+    var aw: std.Io.Writer.Allocating = .init(ctx.gpa);
+    defer aw.deinit();
+    const wtr = &aw.writer;
+    for (res.columns[0..res.ncols], 0..) |col, k| wtr.print("{s}{s}", .{ if (k > 0) "\t" else "", col }) catch return;
+    wtr.writeAll("\n") catch return;
+    for (res.rows.items) |row| {
+        for (row.cells[0..res.ncols], 0..) |cell, k| wtr.print("{s}{s}", .{ if (k > 0) "\t" else "", cell }) catch return;
+        wtr.writeAll("\n") catch return;
+    }
+    wtr.writeByte(0) catch return;
+    c.igSetClipboardText(@ptrCast(aw.written().ptr));
+    log.info("copied {d} row(s) of {s}", .{ res.rows.items.len, res.title });
 }
 
 /// The line under the 3D view: model name and chain / residue / atom counts.
