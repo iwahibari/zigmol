@@ -309,6 +309,7 @@ pub const Icon = enum {
     prompt, // ">_" command line
     molecule, // three atoms: structure tab
     sliders, // three slider rows: settings tab
+    search, // magnifier
     play,
     pause,
     step_back, // ◀
@@ -420,6 +421,10 @@ pub fn icon(dl: [*c]c.ImDrawList, which: Icon, pos: Vec2, size: f32, col: c.ImU3
             c.ImDrawList_AddCircleFilled(dl, p.at(4.5, 11), 2.2 * k, col, 0);
             c.ImDrawList_AddCircleFilled(dl, p.at(8, 4.5), 2.2 * k, col, 0);
             c.ImDrawList_AddCircleFilled(dl, p.at(12, 11), 2.2 * k, col, 0);
+        },
+        .search => {
+            c.ImDrawList_AddCircle(dl, p.at(7, 7), 4.3 * k, col, 0, th, 0);
+            c.ImDrawList_AddLine(dl, p.at(10.3, 10.3), p.at(14, 14), col, th * 1.2, 0);
         },
         .sliders => {
             const rows = [_]struct { y: f32, knob: f32 }{ .{ .y = 4, .knob = 10.5 }, .{ .y = 8, .knob = 5.5 }, .{ .y = 12, .knob = 8.5 } };

@@ -40,6 +40,8 @@ const Remembered = struct { model: u16, chain: u16, repr: u8 };
 
 pub const State = struct {
     drag: ?DragState = null,
+    /// Residues matching the search last frame (for the panel's count).
+    match_count: usize = 0,
     /// Chains whose sequence is folded (header only); keyed by chainKey.
     collapsed: std.StaticBitSet(4096) = .empty,
     remembered: [32]Remembered = undefined,
@@ -73,7 +75,35 @@ pub const Context = struct {
     font_mono: [*c]c.ImFont,
     font_ui: [*c]c.ImFont,
     scale: f32,
+    /// Search pattern over the one-letter sequence (case-insensitive; X, . or ? match any residue).
+    search: []const u8 = "",
+    /// Select every match this frame (Enter in the search line).
+    select_matches: bool = false,
 };
+
+/// Does the pattern match the polymer residues starting at `start`? Spaces in the pattern are ignored.
+pub fn matchesAt(m: *const Structure, polymer: []const u32, start: usize, pattern: []const u8) bool {
+    var i = start;
+    for (pattern) |pc| {
+        if (pc == ' ') continue;
+        if (i >= polymer.len) return false;
+        const r = &m.residues[polymer[i]];
+        const code = std.ascii.toUpper(structure.oneLetter(r.compId()));
+        const want = std.ascii.toUpper(pc);
+        if (want != 'X' and want != '.' and want != '?' and want != code) return false;
+        i += 1;
+    }
+    return true;
+}
+
+/// Residues of the pattern (letters only).
+fn patternLen(pattern: []const u8) usize {
+    var n: usize = 0;
+    for (pattern) |pc| if (pc != ' ') {
+        n += 1;
+    };
+    return n;
+}
 
 fn residueSelected(m: *const Structure, r: *const structure.Residue) bool {
     for (r.atom_start..r.atom_start + r.atom_count) |i| if (m.selected.isSet(i)) return true;
@@ -225,11 +255,36 @@ pub fn draw(ctx: *Context) void {
     const ctrl = io_shim.zm_io_key_ctrl();
     var id_buf: [48]u8 = undefined;
     var cmd_buf: [160]u8 = undefined;
+    const plen = patternLen(ctx.search);
+    var match_count: usize = 0;
+    var sel_cmd: std.ArrayList(u8) = .empty;
+    defer sel_cmd.deinit(gpa);
+    var matched: std.ArrayList(bool) = .empty;
+    defer matched.deinit(gpa);
 
     for (scene.models.items, 0..) |m, mi| {
         for (m.chains, 0..) |*ch, ci| {
             splitResidues(m, ch, &polymer, &hetero, gpa) catch return;
             const n = polymer.items.len;
+            // search: mark every residue covered by a match; collect ranges for Enter
+            matched.clearRetainingCapacity();
+            matched.appendNTimes(gpa, false, n) catch return;
+            if (plen > 0) {
+                var i: usize = 0;
+                while (i + plen <= n) : (i += 1) {
+                    if (!matchesAt(m, polymer.items, i, ctx.search)) continue;
+                    match_count += 1;
+                    for (i..i + plen) |j| matched.items[j] = true;
+                    if (ctx.select_matches and sel_cmd.items.len < 900) {
+                        const ra = &m.residues[polymer.items[i]];
+                        const rb = &m.residues[polymer.items[i + plen - 1]];
+                        var sb: [64]u8 = undefined;
+                        const part = if (plen == 1) spec.residueSpec(&sb, mi, m, polymer.items[i]) else std.fmt.bufPrint(&sb, "#{d}/{s}:{d}-{d}", .{ mi + 1, ch.name(), @min(ra.seq, rb.seq), @max(ra.seq, rb.seq) }) catch "";
+                        sel_cmd.appendSlice(gpa, if (sel_cmd.items.len == 0) "select " else " | ") catch return;
+                        sel_cmd.appendSlice(gpa, part) catch return;
+                    }
+                }
+            }
             if (n == 0 and hetero.items.len == 0) continue;
             const key = State.chainKey(mi, ci);
             const collapsed = st.collapsed.isSet(key);
@@ -371,8 +426,12 @@ pub fn draw(ctx: *Context) void {
                         const in_drag = if (st.drag) |d| d.model == mi and d.chain == ci and idx >= @min(d.start, d.current) and idx <= @max(d.start, d.current) else false;
                         var bg: ?theme.Rgb = null;
                         var fg = theme.text;
+                        const hit = idx < matched.items.len and matched.items[idx];
                         if (selected or in_drag) {
                             bg = theme.selection;
+                            fg = theme.selection_text;
+                        } else if (hit) {
+                            bg = theme.warn_yellow;
                             fg = theme.selection_text;
                         } else if (r.ss == .helix) {
                             bg = theme.helix;
@@ -382,6 +441,7 @@ pub fn draw(ctx: *Context) void {
                             fg = theme.white;
                         }
                         if (bg) |b| c.ImDrawList_AddRectFilled(dl, w.v2(cx, ry), w.v2(cx + cell_w, ry + cell_h), theme.col32(b, 255), 0, 0);
+                        if (hit and (selected or in_drag)) c.ImDrawList_AddRect(dl, w.v2(cx + 0.5, ry + 0.5), w.v2(cx + cell_w - 0.5, ry + cell_h - 0.5), theme.col32(theme.warn_yellow, 255), 0, 1.5, 0);
                         const letter = [1]u8{structure.oneLetter(r.compId())};
                         const lw = w.textSize(&letter).x;
                         c.ImDrawList_AddText_Vec2(dl, w.v2(cx + (cell_w - lw) / 2, ry + (cell_h - c.igGetTextLineHeight()) / 2), theme.col32(fg, 255), &letter, @as([*]const u8, &letter) + 1);
@@ -424,4 +484,38 @@ pub fn draw(ctx: *Context) void {
         }
     }
     c.igDummy(w.v2(0, 2 * s));
+    st.match_count = match_count;
+    if (ctx.select_matches) {
+        if (sel_cmd.items.len > 0) {
+            sel_cmd.append(gpa, 0) catch return;
+            _ = ctx.engine.run(.gui, sel_cmd.items[0 .. sel_cmd.items.len - 1 :0]);
+        } else if (plen > 0) {
+            _ = ctx.engine.run(.gui, "select clear");
+        }
+    }
+}
+
+test "sequence search matches one-letter codes with wildcards" {
+    const fixtures = @import("fixtures");
+    const loader = @import("../io/loader.zig");
+    const gpa = std.testing.allocator;
+    var timing: loader.Timing = .{};
+    const s = try loader.parseText(gpa, std.testing.io, "1crn", .pdb, fixtures.crn_pdb, &timing);
+    defer {
+        s.deinit();
+        gpa.destroy(s);
+    }
+    var polymer: std.ArrayList(u32) = .empty;
+    defer polymer.deinit(gpa);
+    var hetero: std.ArrayList(u32) = .empty;
+    defer hetero.deinit(gpa);
+    try splitResidues(s, &s.chains[0], &polymer, &hetero, gpa);
+    // crambin starts TTCCPSIVARSNFNVCRLPGT…
+    try std.testing.expect(matchesAt(s, polymer.items, 0, "TTCC"));
+    try std.testing.expect(matchesAt(s, polymer.items, 0, "ttcc"));
+    try std.testing.expect(matchesAt(s, polymer.items, 0, "TXCC"));
+    try std.testing.expect(matchesAt(s, polymer.items, 0, "T T C C"));
+    try std.testing.expect(!matchesAt(s, polymer.items, 0, "TTCA"));
+    try std.testing.expect(matchesAt(s, polymer.items, 4, "PSIV"));
+    try std.testing.expect(!matchesAt(s, polymer.items, polymer.items.len - 1, "AA"));
 }

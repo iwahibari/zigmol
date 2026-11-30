@@ -47,6 +47,8 @@ pub const State = struct {
     input: [1024]u8 = @splat(0),
     chat_input: [1024]u8 = @splat(0),
     log_filter: [128]u8 = @splat(0),
+    /// Sequence panel search pattern (one-letter codes, X = any).
+    seq_search: [64]u8 = @splat(0),
     show_demo: bool = false,
     picker: Picker = .{},
     settings_win: SettingsWindow = .{},
@@ -601,27 +603,24 @@ fn drawLeftDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
 
     // body (stops short of the splitter band so the splitter keeps the hover)
     const pad: f32 = switch (st.panel) {
-        .view, .sequence => theme.dock_pad,
-        .command, .terminal => 0,
+        .view => theme.dock_pad,
+        .sequence, .command, .terminal => 0,
         .analysis, .plugin => 4,
     };
     const inner = w.v2(p1.x - @floor(theme.splitter_w * s / 2), p1.y);
     c.igSetCursorScreenPos(w.v2(p0.x, body_y));
     switch (st.panel) {
         .command => drawLogPanel(ctx, w.v2(p0.x, body_y), inner),
+        .sequence => drawSequencePanel(ctx, w.v2(p0.x, body_y), inner),
         .terminal => drawShellPanel(ctx, w.v2(p0.x, body_y), inner),
         else => {
             c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(pad * s, pad * s));
             if (c.igBeginChild_Str("##left-body", w.v2(inner.x - p0.x, p1.y - body_y), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags)) {
                 switch (st.panel) {
                     .view => drawViewPanel(ctx),
-                    .sequence => {
-                        var sctx: sequence.Context = .{ .engine = ctx.engine, .scene = ctx.scene, .picker = &st.picker, .state = &st.seq, .font_mono = ctx.font_mono, .font_ui = ctx.font_ui, .scale = s };
-                        sequence.draw(&sctx);
-                    },
                     .analysis => drawAnalysisPanel(ctx),
                     .plugin => drawPluginPanel(ctx),
-                    .command, .terminal => {},
+                    .sequence, .command, .terminal => {},
                 }
             }
             c.igEndChild();
@@ -1031,24 +1030,51 @@ fn drawPluginPanel(ctx: *Context) void {
 
 // ---------------------------------------------------------------- terminal / log panels
 
-/// The command panel's filter line (top of the panel; editor bg, bottom border, "/ ").
-fn drawFilterBar(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
+/// A search line at the top of a panel (editor bg, bottom border, magnifier). `trailing`
+/// is drawn muted at the right end (e.g. a match count). Returns true when Enter was pressed.
+fn drawSearchBar(ctx: *Context, p0: w.Vec2, p1: w.Vec2, id: [:0]const u8, hint: [:0]const u8, buf: []u8, trailing: []const u8) bool {
     const s = ctx.scale;
-    const st = ctx.state;
     w.rect(p0, p1, theme.field_bg, 255, 0);
     w.hline(p0.x, p1.x, p1.y - 1, theme.border);
+    const dl = c.igGetWindowDrawList();
+    w.icon(dl, .search, w.v2(p0.x + 10 * s, p0.y + ((p1.y - p0.y) - 14 * s) / 2), 14 * s, theme.col32(theme.text_muted, 255), s);
     w.pushFont(ctx.font_mono, theme.font_mono);
     defer w.popFont();
-    c.igSetCursorScreenPos(w.v2(p0.x + 12 * s, p0.y + ((p1.y - p0.y) - c.igGetTextLineHeight()) / 2));
-    w.textColored(theme.text_muted, "/");
-    const field_x0 = c.igGetItemRectMax().x + 6 * s;
+    var right = p1.x - 8 * s;
+    if (trailing.len > 0) {
+        const tw = w.textSize(trailing).x;
+        right -= tw + 6 * s;
+        c.igSetCursorScreenPos(w.v2(right + 6 * s, p0.y + ((p1.y - p0.y) - c.igGetTextLineHeight()) / 2));
+        w.textColored(theme.text_dim, trailing);
+    }
+    const field_x0 = p0.x + 30 * s;
     c.igSetCursorScreenPos(w.v2(field_x0, p0.y + ((p1.y - p0.y) - c.igGetFrameHeight()) / 2));
-    c.igSetNextItemWidth(p1.x - 8 * s - field_x0);
+    c.igSetNextItemWidth(@max(40 * s, right - field_x0));
     c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBg, theme.vec4(theme.field_bg, 0));
     c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBgHovered, theme.vec4(theme.field_bg, 0));
     c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBgActive, theme.vec4(theme.field_bg, 0));
     defer c.igPopStyleColor(3);
-    _ = c.igInputTextWithHint("##logfilter", "filter log", &st.log_filter, st.log_filter.len, 0, null, null);
+    return c.igInputTextWithHint(id, hint, buf.ptr, buf.len, c.ImGuiInputTextFlags_EnterReturnsTrue, null, null);
+}
+
+/// The sequence panel: a search line (one-letter pattern, X = any; Enter selects the matches)
+/// over the chains.
+fn drawSequencePanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
+    const s = ctx.scale;
+    const st = ctx.state;
+    const input_h = theme.input_h * s;
+    const query = std.mem.sliceTo(&st.seq_search, 0);
+    var tb: [32]u8 = undefined;
+    const trailing = if (query.len > 0) w.fmtZ(&tb, "{d} match(es)", .{st.seq.match_count}) else "";
+    const enter = drawSearchBar(ctx, p0, w.v2(p1.x, p0.y + input_h), "##seqsearch", "search sequence (e.g. GXGXXG)", &st.seq_search, trailing);
+    c.igSetCursorScreenPos(w.v2(p0.x, p0.y + input_h));
+    c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(theme.dock_pad * s, theme.dock_pad * s));
+    if (c.igBeginChild_Str("##seq-body", w.v2(p1.x - p0.x, @max(1, p1.y - input_h - p0.y)), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags)) {
+        var sctx: sequence.Context = .{ .engine = ctx.engine, .scene = ctx.scene, .picker = &st.picker, .state = &st.seq, .font_mono = ctx.font_mono, .font_ui = ctx.font_ui, .scale = s, .search = query, .select_matches = enter };
+        sequence.draw(&sctx);
+    }
+    c.igEndChild();
+    c.igPopStyleVar(1);
 }
 
 /// The command line (status bar): `>` prompt and the input with history / completion.
@@ -1099,7 +1125,7 @@ fn drawShellPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
 fn drawLogPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
     const input_h = theme.input_h * s;
-    drawFilterBar(ctx, p0, w.v2(p1.x, p0.y + input_h));
+    _ = drawSearchBar(ctx, p0, w.v2(p1.x, p0.y + input_h), "##logfilter", "filter log", &ctx.state.log_filter, "");
     c.igSetCursorScreenPos(w.v2(p0.x, p0.y + input_h));
     c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(12 * s, 10 * s));
     if (c.igBeginChild_Str("##log-body", w.v2(p1.x - p0.x, @max(1, p1.y - input_h - p0.y)), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags)) {
