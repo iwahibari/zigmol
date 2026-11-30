@@ -925,7 +925,7 @@ pub const App = struct {
         self.collectSurfaces();
     }
 
-    /// Dashed connectors across chain breaks (missing residues), in the chain's color, for
+    /// Dashed connectors across chain breaks (missing residues): thin grey tubes, for
     /// residues drawn as cartoon.
     fn syncGaps(self: *App) !void {
         var mesh: overlay_mod.Mesh = .{};
@@ -935,11 +935,11 @@ pub const App = struct {
             defer self.gpa.free(gaps);
             for (gaps) |g| {
                 if (!m.atom_repr[g.a].cartoon and !m.atom_repr[g.b].cartoon) continue;
-                const col = m.atom_color[g.a];
-                const color: u32 = @as(u32, col[0]) | (@as(u32, col[1]) << 8) | (@as(u32, col[2]) << 16) | 0xff000000;
+                // neutral grey, thinner than the coil tube (cartoon coil_radius 0.3)
+                const color: u32 = 0xff909090;
                 const pa = m.atomPos(g.a);
                 const pb = m.atomPos(g.b);
-                try overlay_mod.addDashes(self.gpa, &mesh, .{ pa[0], pa[1], pa[2] }, .{ pb[0], pb[1], pb[2] }, 0.3, 0.8, 0.5, color);
+                try overlay_mod.addDashes(self.gpa, &mesh, .{ pa[0], pa[1], pa[2] }, .{ pb[0], pb[1], pb[2] }, 0.15, 0.8, 0.5, color);
             }
         }
         self.renderer.setExtra(2, mesh.vertices.items, mesh.indices.items);

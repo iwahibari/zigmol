@@ -53,7 +53,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   リボン表示（cartoon のみ）の原子をクリックすると残基全体を選択する（app.cartoonOnly）。選択色は scene.accent /
   theme.selection（ビビッドな緑）。効果（AO・輪郭・深度キュー）は既定でオフで、セッション限定（`set`）。setting.json には
   持たない（render.ambient_occlusion / render.outline は廃止）。欠損残基（structure.chainGaps：残基番号の飛び、または
-  CA 間 4.5 Å 超）はオーバーレイ slot 2 の破線でつなぐ（app.syncGaps）。破線・計測線・プラグインの線は両端にフタのある閉じた
+  CA 間 4.5 Å 超）はオーバーレイ slot 2 のグレーの細い破線（半径 0.15、コイルの半分）でつなぐ（app.syncGaps）。破線・計測線・プラグインの線は両端にフタのある閉じた
   筒（overlay.addTube。オーバーレイは背面カリングなしなので、開いた筒だと中が見える）。
 - sequence パネル（src/ui/sequence.zig）: 鎖ごとに見出し（折りたたみの山形＝配列だけ畳む、三値チェックボックス＝
   `select add|subtract #n/X`、色の見本、名前、残基数、右端の目＝`hide #n/X` / `show #n/X <repr>`。隠す前の表示法は
