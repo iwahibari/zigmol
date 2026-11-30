@@ -188,9 +188,24 @@ pub const AnalysisKind = enum(u8) {
     }
 };
 
+/// One analysis page (center tab): its kind, parameters and latest table.
 pub const AnalysisPage = struct {
-    open: bool = false,
+    kind: AnalysisKind,
     results: ?*Results = null,
+    /// Parameters edited on the page.
+    spec: [128]u8 = @splat(0),
+    measure: u8 = 0, // 0 distance, 1 angle, 2 dihedral
+    cutoff: f32 = 0,
+    mobile: u8 = 1,
+    ref: u8 = 0,
+
+    pub fn init(kind: AnalysisKind) AnalysisPage {
+        return .{ .kind = kind, .cutoff = switch (kind) {
+            .hbonds => 3.5,
+            .contacts => 4.0,
+            else => 0,
+        } };
+    }
 };
 
 pub const Results = struct {
@@ -401,10 +416,12 @@ pub const SessionState = struct {
     last_timing: loader.Timing = .{},
     /// Last preset applied (quick bar highlight).
     preset: u8 = 1,
-    /// One page per analysis (center tab): open or not, and its latest table.
-    pages: [AnalysisKind.count]AnalysisPage = @splat(.{}),
-    /// A page a command just filled, for the UI to show (consumed by the layout).
-    analysis_focus: ?AnalysisKind = null,
+    /// Analysis pages (center tabs), in opening order; several of one kind may be open.
+    pages: std.ArrayList(*AnalysisPage) = .empty,
+    /// A page just opened or filled, for the UI to show (consumed by the layout).
+    analysis_focus: ?usize = null,
+    /// The page whose Run issued the command being executed (its table receives the result).
+    run_page: ?usize = null,
     /// Bumped whenever a table is created or removed.
     results_version: u32 = 0,
 
@@ -412,8 +429,51 @@ pub const SessionState = struct {
     turn_group: u32 = 0,
     next_group: u32 = 1,
 
-    /// Replace the table of `kind`'s page (opening the page); rows are added to the returned table.
+    /// Open a new page of `kind` (another tab, even when one of that kind exists).
+    pub fn openPage(self: *SessionState, gpa: std.mem.Allocator, kind: AnalysisKind) !usize {
+        const p = try gpa.create(AnalysisPage);
+        p.* = AnalysisPage.init(kind);
+        errdefer gpa.destroy(p);
+        try self.pages.append(gpa, p);
+        const index = self.pages.items.len - 1;
+        self.analysis_focus = index;
+        self.results_version +%= 1;
+        return index;
+    }
+
+    /// 1-based position of page `index` among the pages of its kind (for "Contacts (2)").
+    pub fn pageOrdinal(self: *const SessionState, index: usize) usize {
+        var n: usize = 0;
+        for (self.pages.items[0 .. index + 1]) |p| if (p.kind == self.pages.items[index].kind) {
+            n += 1;
+        };
+        return n;
+    }
+
+    /// Pages of `kind` currently open.
+    pub fn pagesOfKind(self: *const SessionState, kind: AnalysisKind) usize {
+        var n: usize = 0;
+        for (self.pages.items) |p| if (p.kind == kind) {
+            n += 1;
+        };
+        return n;
+    }
+
+    /// Start a table for `kind`: on the page whose Run issued the command, else the newest
+    /// page of that kind, else a new page. Rows are added to the returned table.
     pub fn newResults(self: *SessionState, gpa: std.mem.Allocator, kind: AnalysisKind, title: []const u8, columns: []const []const u8, command: []const u8) !*Results {
+        var target: ?usize = null;
+        if (self.run_page) |rp| if (rp < self.pages.items.len and self.pages.items[rp].kind == kind) {
+            target = rp;
+        };
+        if (target == null) {
+            var i = self.pages.items.len;
+            while (i > 0) : (i -= 1) if (self.pages.items[i - 1].kind == kind) {
+                target = i - 1;
+                break;
+            };
+        }
+        const index = target orelse try self.openPage(gpa, kind);
         const r = try gpa.create(Results);
         r.* = .{};
         errdefer {
@@ -422,31 +482,31 @@ pub const SessionState = struct {
         }
         try r.begin(gpa, title, columns);
         r.command = try gpa.dupe(u8, command);
-        const page = &self.pages[@backingInt(kind)];
+        const page = self.pages.items[index];
         if (page.results) |old| {
             old.deinit(gpa);
             gpa.destroy(old);
         }
         page.results = r;
-        page.open = true;
-        self.analysis_focus = kind;
+        self.analysis_focus = index;
         self.results_version +%= 1;
         return r;
     }
 
-    /// Close an analysis page (its table is freed).
-    pub fn closePage(self: *SessionState, gpa: std.mem.Allocator, kind: AnalysisKind) void {
-        const page = &self.pages[@backingInt(kind)];
-        if (page.results) |r| {
+    /// Close page `index` (its table is freed).
+    pub fn closePage(self: *SessionState, gpa: std.mem.Allocator, index: usize) void {
+        if (index >= self.pages.items.len) return;
+        const p = self.pages.orderedRemove(index);
+        if (p.results) |r| {
             r.deinit(gpa);
             gpa.destroy(r);
         }
-        page.* = .{};
+        gpa.destroy(p);
         self.results_version +%= 1;
     }
 
     pub fn clearResults(self: *SessionState, gpa: std.mem.Allocator) void {
-        for (std.enums.values(AnalysisKind)) |k| self.closePage(gpa, k);
+        while (self.pages.items.len > 0) self.closePage(gpa, self.pages.items.len - 1);
     }
 
     pub fn deinit(self: *SessionState, gpa: std.mem.Allocator) void {
@@ -459,6 +519,7 @@ pub const SessionState = struct {
         self.transcript.deinit(gpa);
         self.pending.deinit(gpa);
         self.clearResults(gpa);
+        self.pages.deinit(gpa);
         self.* = undefined;
     }
 };

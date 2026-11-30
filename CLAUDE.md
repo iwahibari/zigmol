@@ -19,8 +19,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - ヘッドレス描画: zigmol <file> --cmd "…" --render out.png --size WxH（ウィンドウ不要。CI の lavapipe でも動く）。
   ヘッドレスではコマンドの結果も log に出る（surface の生成完了を待ってから描画する）。
 - 解析（M6）: measure / hbonds / contacts / align は src/core/analysis.zig の純関数を src/cmd/commands.zig から呼ぶ。
-  結果表は解析ごとのページ engine.s.pages[AnalysisKind]（SessionState.newResults(kind, …) が表を置き換えてページを開く。
-  layout.drawAnalysisPage がパラメータ・Run・表を描き、analysis パネルはページを開く一覧だけ）、描画される計測は scene.measures（app.syncMeasures が破線とラベルに変換）。
+  結果表は解析ページ engine.s.pages（AnalysisPage の一覧。analysis パネルのクリックは毎回 openPage で新しいタブを開き、
+  同種が複数あればタブ名に (2) を付ける。Run は run_page を立てて実行し、その表はそのページへ。コマンドから実行した表は
+  同種の最新ページ、無ければ新しいページへ。layout.drawAnalysisPage がパラメータ・Run・表を描く）。中央のタブは
+  w.tab の kind_icon で種類を示す（molecule＝構造、chart_doc＝解析、gear＝設定）、描画される計測は scene.measures（app.syncMeasures が破線とラベルに変換）。
 - トラジェクトリ（M7）: src/io/trajectory.zig（dcd.zig / xtc.zig / netcdf.zig、Reader からフレームごとに読む、Å）。
   `open x.xtc|.dcd|.nc` は最後のモデルに付く（原子数一致、structure.traj = trajectory.Lazy: ファイルを開いたまま索引を持ち、
   frameCoords(k) が位置指定読み＋LRU キャッシュで返す。coords() はその現在フレーム。frames.len ではなく frameCount() を使う）。

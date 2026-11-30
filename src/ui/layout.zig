@@ -53,15 +53,8 @@ pub const State = struct {
     /// The setting page as a center tab (exists / is the active tab).
     settings_tab: bool = false,
     settings_active: bool = false,
-    /// Analysis page shown in the center (one tab per analysis, see engine.AnalysisKind).
-    analysis_active: ?AnalysisKind = null,
-    /// Analysis page parameters (shared by the pages / tabs).
-    an_spec: [128]u8 = @splat(0),
-    an_measure: u8 = 0, // 0 distance, 1 angle, 2 dihedral
-    an_cutoff_h: f32 = 3.5,
-    an_cutoff_c: f32 = 4.0,
-    an_mobile: u8 = 1,
-    an_ref: u8 = 0,
+    /// Analysis page shown in the center (index into engine.s.pages).
+    analysis_active: ?usize = null,
     file_dialog: FileDialog = .{},
     /// Chat login box: typed key / code and the "remember" choice.
     chat_key_buf: [256]u8 = @splat(0),
@@ -892,22 +885,17 @@ fn drawAnalysisPanel(ctx: *Context) void {
     var id_buf: [32]u8 = undefined;
     var nb: [16]u8 = undefined;
     for (std.enums.values(AnalysisKind)) |k| {
-        const page = &eng.s.pages[@backingInt(k)];
-        const on = st.analysis_active == k;
+        const open_count = eng.s.pagesOfKind(k);
+        const on = if (st.analysis_active) |a| eng.s.pages.items[a].kind == k else false;
         c.igSetCursorScreenPos(w.v2(x0, y));
         const clicked = c.igInvisibleButton(w.fmtZ(&id_buf, "##an-row-{d}", .{@backingInt(k)}), w.v2(x1 - x0, row_h), 0);
         if (on) w.rect(w.v2(x0, y), w.v2(x1, y + row_h), theme.chip_on_bg, 255, 0) else if (c.igIsItemHovered(0)) w.rect(w.v2(x0, y), w.v2(x1, y + row_h), theme.row_hover_bg, 255, 0);
         c.igSetCursorScreenPos(w.v2(x0 + 6 * s, y + 3 * s));
         w.textColored(if (on) theme.text_strong else theme.text, k.title());
-        if (page.results) |res| {
-            c.igSameLine(0, 8 * s);
-            w.pushFont(ctx.font_mono, theme.font_tiny);
-            w.textColored(theme.text_dim, w.fmtZ(&nb, "{d}", .{res.rows.items.len}));
-            w.popFont();
-        } else if (page.open) {
+        if (open_count > 0) {
             c.igSameLine(0, 8 * s);
             w.pushFont(ctx.font_ui, theme.font_tiny);
-            w.textColored(theme.text_dim, "open");
+            w.textColored(theme.text_dim, w.fmtZ(&nb, "{d} open", .{open_count}));
             w.popFont();
         }
         c.igSetCursorScreenPos(w.v2(x0 + 6 * s, y + 3 * s + line_h + 1 * s));
@@ -917,9 +905,11 @@ fn drawAnalysisPanel(ctx: *Context) void {
         c.igPopClipRect();
         w.popFont();
         if (clicked) {
-            page.open = true;
-            st.analysis_active = k;
-            st.settings_active = false;
+            // every click opens another page of this analysis
+            if (eng.s.openPage(ctx.gpa, k)) |idx| {
+                st.analysis_active = idx;
+                st.settings_active = false;
+            } else |e| log.err("analysis page: {s}", .{@errorName(e)});
         }
         y += row_h;
     }
@@ -1435,7 +1425,7 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         st.settings_active = false;
         eng.s.analysis_focus = null;
     }
-    if (st.analysis_active) |k| if (!eng.s.pages[@backingInt(k)].open) {
+    if (st.analysis_active) |k| if (k >= eng.s.pages.items.len) {
         st.analysis_active = null;
     };
     for (ctx.tabs, 0..) |tab, i| {
@@ -1443,7 +1433,7 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         c.igSetCursorScreenPos(w.v2(x, p0.y));
         const name = if (tab.name.len > 28) tab.name[0..28] else tab.name;
         const label = if (tab.models > 1) w.fmtZ(&lb, "{s} +{d}", .{ name, tab.models - 1 }) else w.fmtZ(&lb, "{s}", .{name});
-        const tr = w.tab(w.fmtZ(&id_buf, "##tab-{d}", .{i}), label, i == ctx.active_tab and !st.settings_active and st.analysis_active == null, s);
+        const tr = w.tab(w.fmtZ(&id_buf, "##tab-{d}", .{i}), label, .molecule, i == ctx.active_tab and !st.settings_active and st.analysis_active == null, s);
         const tab_x1 = c.igGetItemRectMax().x;
         if (tr.clicked) {
             st.settings_active = false;
@@ -1460,14 +1450,13 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         }
         x = tab_x1;
     }
-    // analysis pages of the active session
-    for (std.enums.values(AnalysisKind)) |k| {
-        const page = &eng.s.pages[@backingInt(k)];
-        if (!page.open) continue;
+    // analysis pages of the active session ("Contacts", "Contacts (2)", …)
+    for (eng.s.pages.items, 0..) |page, k| {
         if (x >= p1.x - 30 * s) break;
         c.igSetCursorScreenPos(w.v2(x, p0.y));
-        const rl = if (page.results) |res| w.fmtZ(&lb, "{s} ({d})", .{ k.title(), res.rows.items.len }) else w.fmtZ(&lb, "{s}", .{k.title()});
-        const tr = w.tab(w.fmtZ(&id_buf, "##tab-an-{d}", .{@backingInt(k)}), rl, st.analysis_active == k, s);
+        const ord = eng.s.pageOrdinal(k);
+        const rl = if (ord > 1) w.fmtZ(&lb, "{s} ({d})", .{ page.kind.title(), ord }) else w.fmtZ(&lb, "{s}", .{page.kind.title()});
+        const tr = w.tab(w.fmtZ(&id_buf, "##tab-an-{d}", .{k}), rl, .chart_doc, st.analysis_active == k, s);
         x = c.igGetItemRectMax().x;
         if (tr.clicked) {
             st.analysis_active = k;
@@ -1475,13 +1464,13 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         }
         if (tr.close or (c.igIsItemHovered(0) and c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Middle, false))) {
             eng.s.closePage(ctx.gpa, k);
-            if (st.analysis_active == k) st.analysis_active = null;
+            if (st.analysis_active) |a| st.analysis_active = if (a == k) null else if (a > k) a - 1 else a;
             break;
         }
     }
     if (st.settings_tab and x < p1.x - 30 * s) {
         c.igSetCursorScreenPos(w.v2(x, p0.y));
-        const tr = w.tab("##tab-settings", "Settings", st.settings_active, s);
+        const tr = w.tab("##tab-settings", "Settings", .gear, st.settings_active, s);
         x = c.igGetItemRectMax().x;
         if (tr.clicked) {
             st.settings_active = true;
@@ -1517,11 +1506,11 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
 }
 
 /// An analysis page (center tab): title and blurb, the parameters, Run, and the latest table.
-fn drawAnalysisPage(ctx: *Context, kind: AnalysisKind, p0: w.Vec2, p1: w.Vec2) void {
+fn drawAnalysisPage(ctx: *Context, index: usize, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
-    const st = ctx.state;
     const eng = ctx.engine;
-    const page = &eng.s.pages[@backingInt(kind)];
+    const page = eng.s.pages.items[index];
+    const kind = page.kind;
     w.rect(p0, p1, theme.app_bg, 255, 0);
     const pad = 16 * s;
     const x0 = p0.x + pad;
@@ -1542,34 +1531,34 @@ fn drawAnalysisPage(ctx: *Context, kind: AnalysisKind, p0: w.Vec2, p1: w.Vec2) v
     var id_buf: [32]u8 = undefined;
     var cmd: [256]u8 = undefined;
     var cmd_len: usize = 0;
-    const spec_text = std.mem.sliceTo(&st.an_spec, 0);
+    const spec_text = std.mem.sliceTo(&page.spec, 0);
     const nmodels = ctx.scene.models.items.len;
     switch (kind) {
         .measure => {
             var f = Flow.init(x0, x1, y, s);
             const kinds = [_][]const u8{ "distance", "angle", "dihedral" };
             for (kinds, 0..) |label, i| {
-                if (chipFlow(&f, w.fmtZ(&id_buf, "##an-mk-{d}", .{i}), label, st.an_measure == i, s)) st.an_measure = @intCast(i);
+                if (chipFlow(&f, w.fmtZ(&id_buf, "##an-mk-{d}", .{i}), label, page.measure == i, s)) page.measure = @intCast(i);
             }
             y = f.end() + 8 * s;
-            y = specField(ctx, x0, x1, y, "atoms (the selection when empty; name them with @, e.g. :10@CA | :20@CA)");
-            cmd_len = (std.fmt.bufPrint(&cmd, "measure {s} {s}", .{ kinds[st.an_measure], if (spec_text.len > 0) spec_text else @as([]const u8, "sel") }) catch @as([]const u8, "")).len;
+            y = specField(ctx, page, x0, x1, y, "atoms (the selection when empty; name them with @, e.g. :10@CA | :20@CA)");
+            cmd_len = (std.fmt.bufPrint(&cmd, "measure {s} {s}", .{ kinds[page.measure], if (spec_text.len > 0) spec_text else @as([]const u8, "sel") }) catch @as([]const u8, "")).len;
         },
         .hbonds => {
-            y = cutoffSlider(ctx, x0, y, "##an-hc", &st.an_cutoff_h, 2.5, 4.5, "donor–acceptor cutoff");
-            y = specField(ctx, x0, x1, y, "atoms involved (the selection, or everything when empty)");
-            cmd_len = (std.fmt.bufPrint(&cmd, "hbonds {s}{s}cutoff {d:.1}", .{ spec_text, if (spec_text.len > 0) " " else "", st.an_cutoff_h }) catch @as([]const u8, "")).len;
+            y = cutoffSlider(ctx, x0, y, "##an-hc", &page.cutoff, 2.5, 4.5, "donor–acceptor cutoff");
+            y = specField(ctx, page, x0, x1, y, "atoms involved (the selection, or everything when empty)");
+            cmd_len = (std.fmt.bufPrint(&cmd, "hbonds {s}{s}cutoff {d:.1}", .{ spec_text, if (spec_text.len > 0) " " else "", page.cutoff }) catch @as([]const u8, "")).len;
         },
         .contacts => {
-            y = cutoffSlider(ctx, x0, y, "##an-cc", &st.an_cutoff_c, 3.0, 8.0, "atom–atom cutoff");
-            y = specField(ctx, x0, x1, y, "atoms to look around (the selection, or everything when empty)");
-            cmd_len = (std.fmt.bufPrint(&cmd, "contacts {s}{s}cutoff {d:.1}", .{ spec_text, if (spec_text.len > 0) " " else "", st.an_cutoff_c }) catch @as([]const u8, "")).len;
+            y = cutoffSlider(ctx, x0, y, "##an-cc", &page.cutoff, 3.0, 8.0, "atom–atom cutoff");
+            y = specField(ctx, page, x0, x1, y, "atoms to look around (the selection, or everything when empty)");
+            cmd_len = (std.fmt.bufPrint(&cmd, "contacts {s}{s}cutoff {d:.1}", .{ spec_text, if (spec_text.len > 0) " " else "", page.cutoff }) catch @as([]const u8, "")).len;
         },
         .superpose => {
-            if (st.an_mobile >= nmodels) st.an_mobile = @intCast(nmodels -| 1);
-            if (st.an_ref >= nmodels) st.an_ref = 0;
+            if (page.mobile >= nmodels) page.mobile = @intCast(nmodels -| 1);
+            if (page.ref >= nmodels) page.ref = 0;
             var lb2: [16]u8 = undefined;
-            for ([_]struct { label: []const u8, which: *u8 }{ .{ .label = "Model to move", .which = &st.an_mobile }, .{ .label = "Reference", .which = &st.an_ref } }, 0..) |row, r| {
+            for ([_]struct { label: []const u8, which: *u8 }{ .{ .label = "Model to move", .which = &page.mobile }, .{ .label = "Reference", .which = &page.ref } }, 0..) |row, r| {
                 y = sectionLabel(x0, y, row.label, s);
                 var f = Flow.init(x0, x1, y, s);
                 for (0..nmodels) |mi| {
@@ -1582,10 +1571,10 @@ fn drawAnalysisPage(ctx: *Context, kind: AnalysisKind, p0: w.Vec2, p1: w.Vec2) v
                 w.textColored(theme.text_muted, "Open a second model to align (File > Open or `open`).");
                 y = c.igGetItemRectMax().y + 8 * s;
             }
-            cmd_len = (std.fmt.bufPrint(&cmd, "align #{d} #{d}", .{ st.an_mobile + 1, st.an_ref + 1 }) catch @as([]const u8, "")).len;
+            cmd_len = (std.fmt.bufPrint(&cmd, "align #{d} #{d}", .{ page.mobile + 1, page.ref + 1 }) catch @as([]const u8, "")).len;
         },
         .sasa => {
-            y = specField(ctx, x0, x1, y, "atoms (the selection, or everything when empty)");
+            y = specField(ctx, page, x0, x1, y, "atoms (the selection, or everything when empty)");
             cmd_len = (std.mem.trimEnd(u8, std.fmt.bufPrint(&cmd, "measure sasa {s}", .{spec_text}) catch @as([]const u8, ""), " ")).len;
         },
     }
@@ -1600,7 +1589,9 @@ fn drawAnalysisPage(ctx: *Context, kind: AnalysisKind, p0: w.Vec2, p1: w.Vec2) v
     const can_run = kind != .superpose or nmodels >= 2;
     if (w.button("##an-run", "run", .{ .pad_x = 18, .border = theme.chip_on_border, .text = theme.text_strong }, s) and can_run) {
         var line: [256]u8 = undefined;
+        eng.s.run_page = index; // the result lands on this page
         _ = eng.run(.gui, w.fmtZ(&line, "{s}", .{cmd[0..cmd_len]}));
+        eng.s.run_page = null;
         return; // the page's table changed
     }
     c.igSameLine(0, 8 * s);
@@ -1625,14 +1616,13 @@ fn drawAnalysisPage(ctx: *Context, kind: AnalysisKind, p0: w.Vec2, p1: w.Vec2) v
 }
 
 /// A one-line specifier field for the analysis pages; returns the y below it.
-fn specField(ctx: *Context, x0: f32, x1: f32, y: f32, hint: [:0]const u8) f32 {
+fn specField(ctx: *Context, page: *@import("../cmd/engine.zig").AnalysisPage, x0: f32, x1: f32, y: f32, hint: [:0]const u8) f32 {
     const s = ctx.scale;
-    const st = ctx.state;
     c.igSetCursorScreenPos(w.v2(x0, y));
     c.igSetNextItemWidth(@min(x1 - x0, 520 * s));
     w.pushFont(ctx.font_mono, theme.font_mono);
     c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBg, theme.vec4(theme.field_bg, 1));
-    _ = c.igInputTextWithHint("##an-spec", hint, &st.an_spec, st.an_spec.len, 0, null, null);
+    _ = c.igInputTextWithHint("##an-spec", hint, &page.spec, page.spec.len, 0, null, null);
     c.igPopStyleColor(1);
     w.popFont();
     return c.igGetItemRectMax().y + 8 * s;

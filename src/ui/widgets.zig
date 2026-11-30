@@ -148,16 +148,16 @@ pub fn primaryButton(id: [:0]const u8, label: []const u8, scale: f32) bool {
 pub const TabResult = struct { clicked: bool = false, close: bool = false };
 
 /// Width of a tab for `label` (text plus the close-button slot).
-pub fn tabWidth(label: []const u8, scale: f32) f32 {
-    return @max(textSize(label).x + (2 * 12 + 18) * scale, theme.tab_min_w * scale);
+pub fn tabWidth(label: []const u8, has_icon: bool, scale: f32) f32 {
+    return @max(textSize(label).x + (2 * 12 + 18) * scale + (if (has_icon) 18 * scale else 0), theme.tab_min_w * scale);
 }
 
 /// ".tab": buffer tab in the center strip. Filled bar background, 1 px right and bottom
 /// borders; the active tab is black and opens into the view (no bottom border). While the
 /// pointer is over the tab, a close button appears at its right end.
-pub fn tab(id: [:0]const u8, label: []const u8, on: bool, scale: f32) TabResult {
+pub fn tab(id: [:0]const u8, label: []const u8, kind_icon: ?Icon, on: bool, scale: f32) TabResult {
     const pos = c.igGetCursorScreenPos();
-    const wd = tabWidth(label, scale);
+    const wd = tabWidth(label, kind_icon != null, scale);
     const h = theme.tab_h * scale;
     const p_max = add(pos, v2(wd, h));
     const hovered_rect = c.igIsMouseHoveringRect(pos, p_max, true);
@@ -178,7 +178,12 @@ pub fn tab(id: [:0]const u8, label: []const u8, on: bool, scale: f32) TabResult 
     const hovered = c.igIsItemHovered(0) or hovered_rect;
     const ts = textSize(label);
     const tcol = theme.col32(if (on or hovered) theme.text_strong else theme.text_soft, 255);
-    c.ImDrawList_AddText_Vec2(dl, v2(pos.x + 12 * scale, pos.y + (h - 1 - ts.y) / 2), tcol, label.ptr, label.ptr + label.len);
+    var tx = pos.x + 12 * scale;
+    if (kind_icon) |ic| {
+        icon(dl, ic, v2(pos.x + 10 * scale, pos.y + (h - 1 - 12 * scale) / 2), 12 * scale, theme.col32(if (on) theme.text_soft else theme.text_dim, 255), scale);
+        tx += 18 * scale;
+    }
+    c.ImDrawList_AddText_Vec2(dl, v2(tx, pos.y + (h - 1 - ts.y) / 2), tcol, label.ptr, label.ptr + label.len);
     const bcol = theme.col32(theme.border, 255);
     c.ImDrawList_AddRectFilled(dl, v2(p_max.x - 1, pos.y), v2(p_max.x, p_max.y), bcol, 0, 0);
     if (!on) c.ImDrawList_AddRectFilled(dl, v2(pos.x, p_max.y - 1), v2(p_max.x, p_max.y), bcol, 0, 0);
@@ -302,6 +307,8 @@ pub const Icon = enum {
     minimize,
     maximize,
     prompt, // ">_" command line
+    molecule, // three atoms: structure tab
+    gear, // settings tab
     play,
     pause,
     step_back, // ◀
@@ -406,6 +413,21 @@ pub fn icon(dl: [*c]c.ImDrawList, which: Icon, pos: Vec2, size: f32, col: c.ImU3
             c.ImDrawList_AddLine(dl, p.at(2.5, 4.5), p.at(6.5, 8), col, th, 0);
             c.ImDrawList_AddLine(dl, p.at(6.5, 8), p.at(2.5, 11.5), col, th, 0);
             c.ImDrawList_AddLine(dl, p.at(8.5, 12), p.at(13.5, 12), col, th, 0);
+        },
+        .molecule => {
+            c.ImDrawList_AddLine(dl, p.at(5, 10), p.at(8, 5), col, th, 0);
+            c.ImDrawList_AddLine(dl, p.at(8, 5), p.at(11.5, 10.5), col, th, 0);
+            c.ImDrawList_AddCircleFilled(dl, p.at(4.5, 11), 2.2 * k, col, 0);
+            c.ImDrawList_AddCircleFilled(dl, p.at(8, 4.5), 2.2 * k, col, 0);
+            c.ImDrawList_AddCircleFilled(dl, p.at(12, 11), 2.2 * k, col, 0);
+        },
+        .gear => {
+            c.ImDrawList_AddCircle(dl, p.at(8, 8), 3.2 * k, col, 0, th, 0);
+            var t: usize = 0;
+            while (t < 8) : (t += 1) {
+                const a = @as(f32, @floatFromInt(t)) * std.math.pi / 4.0;
+                c.ImDrawList_AddLine(dl, p.at(8 + 4.2 * @cos(a), 8 + 4.2 * @sin(a)), p.at(8 + 6.5 * @cos(a), 8 + 6.5 * @sin(a)), col, th, 0);
+            }
         },
         .play => c.ImDrawList_AddTriangleFilled(dl, p.at(4.5, 3), p.at(13, 8), p.at(4.5, 13), col),
         .pause => {
