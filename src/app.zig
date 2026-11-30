@@ -391,7 +391,8 @@ pub const App = struct {
             const light = std.mem.eql(u8, st.getKey("appearance.theme").?.choice, "light");
             if (light != theme.is_light) {
                 theme.setTheme(light);
-                if (!self.headless) self.ui.applyTheme();
+                // at startup the ImGui context does not exist yet; Ui.init applies the palette itself
+                if (!self.headless and !startup) self.ui.applyTheme();
             }
             // render.background seeds the session background; `set bg` can still override it
             for (self.sessions.items) |s| self.applyViewSettings(&s.scene, startup);

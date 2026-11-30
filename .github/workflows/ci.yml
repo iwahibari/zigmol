@@ -70,6 +70,9 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --size 1280x800 --frames 30 --ui chat-model --drag 966,125,966,125 --screenshot chat-model.ppm 2>&1 | grep -q 'setting agent.model "claude-opus-5-5"'
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 30 --drag 360,400,460,400 2>&1 | grep -q "left dock 460 px"
           cat "$XDG_CONFIG_HOME/zigmol/setting.json"
+          # a saved light theme must survive the next start (the palette is applied before ImGui exists)
+          xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 3 --cmd "setting appearance.theme light" --screenshot light-save.ppm
+          xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 3 --screenshot light-restart.ppm
       - name: chat route through a fake OpenAI-compatible server
         env:
           XDG_CONFIG_HOME: ${{ runner.temp }}/cfg-chat
