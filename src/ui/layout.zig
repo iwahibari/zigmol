@@ -1470,7 +1470,7 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     }
     if (st.settings_tab and x < p1.x - 30 * s) {
         c.igSetCursorScreenPos(w.v2(x, p0.y));
-        const tr = w.tab("##tab-settings", "Settings", .gear, st.settings_active, s);
+        const tr = w.tab("##tab-settings", "Settings", .sliders, st.settings_active, s);
         x = c.igGetItemRectMax().x;
         if (tr.clicked) {
             st.settings_active = true;

@@ -308,7 +308,7 @@ pub const Icon = enum {
     maximize,
     prompt, // ">_" command line
     molecule, // three atoms: structure tab
-    gear, // settings tab
+    sliders, // three slider rows: settings tab
     play,
     pause,
     step_back, // ◀
@@ -421,12 +421,11 @@ pub fn icon(dl: [*c]c.ImDrawList, which: Icon, pos: Vec2, size: f32, col: c.ImU3
             c.ImDrawList_AddCircleFilled(dl, p.at(8, 4.5), 2.2 * k, col, 0);
             c.ImDrawList_AddCircleFilled(dl, p.at(12, 11), 2.2 * k, col, 0);
         },
-        .gear => {
-            c.ImDrawList_AddCircle(dl, p.at(8, 8), 3.2 * k, col, 0, th, 0);
-            var t: usize = 0;
-            while (t < 8) : (t += 1) {
-                const a = @as(f32, @floatFromInt(t)) * std.math.pi / 4.0;
-                c.ImDrawList_AddLine(dl, p.at(8 + 4.2 * @cos(a), 8 + 4.2 * @sin(a)), p.at(8 + 6.5 * @cos(a), 8 + 6.5 * @sin(a)), col, th, 0);
+        .sliders => {
+            const rows = [_]struct { y: f32, knob: f32 }{ .{ .y = 4, .knob = 10.5 }, .{ .y = 8, .knob = 5.5 }, .{ .y = 12, .knob = 8.5 } };
+            for (rows) |r| {
+                c.ImDrawList_AddLine(dl, p.at(2.5, r.y), p.at(13.5, r.y), col, th, 0);
+                c.ImDrawList_AddCircleFilled(dl, p.at(r.knob, r.y), 1.9 * k, col, 0);
             }
         },
         .play => c.ImDrawList_AddTriangleFilled(dl, p.at(4.5, 3), p.at(13, 8), p.at(4.5, 13), col),
