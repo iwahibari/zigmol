@@ -53,8 +53,13 @@ extern "kernel32" fn AttachConsole(dwProcessId: u32) callconv(.winapi) c_int;
 
 pub fn main(init: std.process.Init) !void {
     // Windows builds are GUI-subsystem (no console window from Explorer); when started from
-    // a console, attach to it so --help, --version, --bench and `zigmol mcp` still talk to it.
-    if (@import("builtin").os.tag == .windows) _ = AttachConsole(0xFFFFFFFF);
+    // a console, attach to it so --help, --version and --bench still talk to it. Only when no
+    // standard handles were inherited: a parent that pipes stdio (`claude` running `zigmol mcp`,
+    // or `> out.txt`) must keep its pipes.
+    if (@import("builtin").os.tag == .windows) {
+        const pp = std.os.windows.peb().ProcessParameters;
+        if (@intFromPtr(pp.hStdOutput) == 0 and @intFromPtr(pp.hStdError) == 0 and @intFromPtr(pp.hStdInput) == 0) _ = AttachConsole(0xFFFFFFFF);
+    }
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     const cli = parseArgs(args[1..]) catch |e| switch (e) {
