@@ -45,5 +45,6 @@
         "assets",
         "LICENSE.md",
         "README.md",
+        "README_jp.md",
     },
 }

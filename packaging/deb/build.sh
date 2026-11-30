@@ -19,6 +19,7 @@ done
 install -D -m 644 "$root/LICENSE.md" "$pkg/usr/share/doc/zigmol/copyright"
 install -D -m 644 "$root/THIRD_PARTY_NOTICES.md" "$pkg/usr/share/doc/zigmol/THIRD_PARTY_NOTICES.md"
 install -D -m 644 "$root/README.md" "$pkg/usr/share/doc/zigmol/README.md"
+install -D -m 644 "$root/README_jp.md" "$pkg/usr/share/doc/zigmol/README_jp.md"
 
 mkdir -p "$pkg/DEBIAN"
 size_kb=$(du -sk "$pkg/usr" | cut -f1)

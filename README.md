@@ -1,75 +1,86 @@
 # zigmol
 
-Zig 製の軽量・高速な分子立体構造ビューア。起動 1 秒未満・低メモリで、カートゥーンや分子表面を美しく描き、
-GUI・コマンド・チャット（LLM）のどこから操作しても同じコマンド層を通ります。
+A light, fast molecular structure viewer written in Zig. It starts in under a second, stays small in
+memory, draws cartoons and molecular surfaces well, and is driven the same way from the GUI, from
+commands and from an LLM chat, all of which go through one command layer.
 
-## できること
+日本語版: [README_jp.md](README_jp.md)
 
-- PDB / mmCIF / SDF / MOL2 の読み込み、PDB ID から RCSB 取得（`zigmol 4hhb`）
-- cartoon・sticks・spheres・ballstick・lines・surface、配色スキーム、ラベル、効果（AO・輪郭線・深度キュー）
-- 選択中心の操作: `select` → `color` / `show` / `label`、sequence パネルと 3D の双方向選択
-- 解析: 距離・角度・二面角、水素結合、接触、重ね合わせ（RMSD）、SASA（[zsasa](https://github.com/N283T/zsasa)）
-- トラジェクトリ（DCD・XTC・NetCDF）の再生と動画書き出し
-- 画像（任意解像度・透過）、対話的な HTML、セッションの保存
-- チャット（Claude / OpenAI 互換 / GitHub Copilot / Claude Code）と MCP サーバー（`zigmol mcp`）
-- WASM プラグイン（サンドボックス、権限承認）
+## Features
 
-## インストール
+- Opens PDB / mmCIF / SDF / MOL2, or fetches a PDB ID from RCSB (`zigmol 4hhb`)
+- cartoon, sticks, spheres, ballstick, lines and surface representations, color schemes, labels,
+  effects (ambient occlusion, outlines, depth cueing)
+- Selection-centred workflow: `select` then `color` / `show` / `label`, with the sequence panel and
+  the 3D view selecting each other
+- Analysis: distances, angles, dihedrals, hydrogen bonds, contacts, superposition (RMSD), and SASA
+  via [zsasa](https://github.com/N283T/zsasa)
+- Trajectories (DCD, XTC, NetCDF) with playback and movie export
+- Saves images (any size, transparent), interactive HTML pages and sessions
+- Chat (Claude, OpenAI-compatible endpoints, GitHub Copilot, Claude Code) and an MCP server (`zigmol mcp`)
+- WASM plugins (sandboxed, permission-gated)
 
-[Releases](https://github.com/iwahibari/zigmol/releases) からダウンロードします。
+## Install
 
-- **Ubuntu / Debian**: `sudo apt install ./zigmol_0.5.0_amd64.deb`（Dock・ファイルマネージャにも登録されます。アンインストールは `sudo apt remove zigmol`）
-- **Windows**: `zigmol-0.5.0-setup.exe` を実行します。署名していないため初回に SmartScreen の警告が出ます。「詳細情報」→「実行」で進めてください。
+Download from [Releases](https://github.com/iwahibari/zigmol/releases).
 
-パッケージは `sh packaging/release.sh` で作れます（Linux 上で両方。Windows 用は NSIS の `makensis` が必要）。
+- **Ubuntu / Debian**: `sudo apt install ./zigmol_0.5.0_amd64.deb`. This also registers zigmol with
+  the dock and the file manager. Remove with `sudo apt remove zigmol`.
+- **Windows**: run `zigmol-0.5.0-setup.exe`. The installer is not code-signed, so SmartScreen warns
+  on first launch; choose "More info" then "Run anyway".
 
-## ビルドと実行
+Both packages are built with `sh packaging/release.sh` (on Linux; the Windows installer needs NSIS's
+`makensis`).
 
-Zig 0.17.1 が必要です。依存ライブラリは初回の `zig build` が取得します。
+## Build and run
+
+Zig 0.17.1 is required. The first `zig build` fetches the dependencies.
 
 ```sh
 zig build                                   # zig-out/bin/zigmol
-zig build run -- tests/fixtures/1crn.pdb    # 実行
-zig build test                              # 単体テスト
-zig build desktop                           # Linux: Dock やファイルマネージャに登録
+zig build run -- tests/fixtures/1crn.pdb    # run
+zig build test                              # unit tests
+zig build desktop                           # Linux: register with the dock and file manager
 ```
 
-実行時は Vulkan ドライバ（Linux）と X11 または Wayland が必要です。Windows は D3D12 / Vulkan で動きます。
+At runtime Linux needs a Vulkan driver and X11 or Wayland. Windows uses D3D12 / Vulkan.
 
 ```sh
-zigmol 1crn.pdb                 # ファイルを開く
-zigmol 4hhb                     # PDB ID で取得して開く
+zigmol 1crn.pdb                 # open a file
+zigmol 4hhb                     # fetch a PDB ID and open it
 zigmol 4hhb --cmd "select ligand; show sel sticks; color sel byelement"
 ```
 
-## 使い方
+## Usage
 
-- **マウス**: 左ドラッグ＝回転、中ドラッグ（Shift+左）＝平行移動、ホイール＝ズーム、クリック＝選択、
-  Ctrl+クリック＝選択に追加／除外、ダブルクリック＝その原子を回転中心に
-- **コマンド**: 画面最下部の入力欄に打ちます（Tab 補完、↑↓ 履歴、`;` 区切り、`help`）。
-  一覧は [docs/commands.md](docs/commands.md)。GUI の操作もすべてコマンドとして記録され、`undo` で戻せます。
-- **左のパネル**: view（表示設定）、sequence（配列）、command（ログ）、terminal、analysis、plugin
-- **右のパネル**: チャット。接続先はヘッダーのチップから選びます。
-- **設定**: `~/.config/zigmol/setting.json`（Windows は `%APPDATA%\zigmol\setting.json`）。設定画面と双方向に同期します。
+- **Mouse**: left drag rotates, middle drag (or Shift + left) pans, wheel zooms, click selects,
+  Ctrl + click adds to / removes from the selection, double click centres on that atom
+- **Commands**: type into the field at the bottom of the window (Tab completion, up/down history,
+  `;` separators, `help`). The full list is in [docs/commands.md](docs/commands.md). Every GUI action
+  is recorded as a command too, so `undo` reverts it.
+- **Left dock**: view (display settings), sequence, command (log), terminal, analysis, plugin
+- **Right dock**: chat. Pick the backend from the chip in its header.
+- **Settings**: `~/.config/zigmol/setting.json` (`%APPDATA%\zigmol\setting.json` on Windows), kept in
+  sync with the settings tab in both directions.
 
 ```
-select /A:10-50          # 鎖 A の 10–50 残基を選択
-color sel red            # 選択を赤に
-show ligand sticks       # リガンドをスティック表示
-hbonds                   # 水素結合を破線で表示し、結果タブに一覧
-open run.xtc; play       # トラジェクトリを付けて再生
-save view.html           # 回転できる HTML として書き出し
+select /A:10-50          # residues 10–50 of chain A
+color sel red            # paint the selection red
+show ligand sticks       # ligands as sticks
+hbonds                   # hydrogen bonds as dashes, listed in a results tab
+open run.xtc; play       # attach a trajectory and play it
+save view.html           # write a rotatable HTML page
 ```
 
-## ドキュメント
+## Documentation
 
-- [docs/SPEC.md](docs/SPEC.md): 仕様とマイルストーン
-- [docs/commands.md](docs/commands.md): コマンド一覧（`zig build docs` で生成）
-- [docs/plugins.md](docs/plugins.md): プラグインの作り方
-- [docs/bench.md](docs/bench.md): ベンチマーク
-- [CLAUDE.md](CLAUDE.md): 開発の約束事
-- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): 依存ライブラリのライセンス
+- [docs/SPEC.md](docs/SPEC.md): specification and milestones (Japanese)
+- [docs/commands.md](docs/commands.md): command reference (generated by `zig build docs`)
+- [docs/plugins.md](docs/plugins.md): writing plugins
+- [docs/bench.md](docs/bench.md): benchmarks
+- [CLAUDE.md](CLAUDE.md): development conventions
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): licenses of the dependencies
 
-## ライセンス
+## License
 
-MIT（[LICENSE.md](LICENSE.md)、Copyright (c) 2026 iwahibari）。依存ライブラリは THIRD_PARTY_NOTICES.md を参照してください。
+MIT ([LICENSE.md](LICENSE.md), Copyright (c) 2026 iwahibari). See THIRD_PARTY_NOTICES.md for the dependencies.
