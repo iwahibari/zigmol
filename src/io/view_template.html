@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>zigmol view</title>
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+#gl, #ov { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+#ov { pointer-events: none; }
+#hint { position: absolute; left: 8px; bottom: 6px; font: 11px system-ui, sans-serif; color: #9a9a9a; pointer-events: none; opacity: 0.85; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<canvas id="ov"></canvas>
+<div id="hint">drag: rotate · shift / middle drag: pan · wheel: zoom · double-click: reset</div>
+<script id="zm" type="application/json">__ZIGMOL_JSON__</script>
+<script>
+(function () {
+'use strict';
+var D = JSON.parse(document.getElementById('zm').textContent);
+var canvas = document.getElementById('gl');
+var ov = document.getElementById('ov');
+var hint = document.getElementById('hint');
+var gl = canvas.getContext('webgl2', { antialias: true, alpha: false });
+if (!gl) { hint.textContent = 'WebGL2 is not available in this browser'; return; }
+
+function b64(s) { var b = atob(s), u = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+
+// ---------------------------------------------------------------- math
+function q_mul(a, b) {
+  return [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+          a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+          a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+          a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
+}
+function q_conj(q) { return [-q[0], -q[1], -q[2], q[3]]; }
+function q_norm(q) { var l = Math.hypot(q[0], q[1], q[2], q[3]) || 1; return [q[0] / l, q[1] / l, q[2] / l, q[3] / l]; }
+function q_rotate(q, v) {
+  var p = q_mul(q_mul(q, [v[0], v[1], v[2], 0]), q_conj(q));
+  return [p[0], p[1], p[2]];
+}
+function q_axis(axis, angle) {
+  var l = Math.hypot(axis[0], axis[1], axis[2]) || 1, s = Math.sin(angle / 2);
+  return [axis[0] / l * s, axis[1] / l * s, axis[2] / l * s, Math.cos(angle / 2)];
+}
+function q_mat(q) { // column-major 4x4
+  var x = q[0], y = q[1], z = q[2], w = q[3];
+  return [1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w), 0,
+          2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w), 0,
+          2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y), 0,
+          0, 0, 0, 1];
+}
+function m_mul(a, b) {
+  var o = new Array(16);
+  for (var c = 0; c < 4; c++) for (var r = 0; r < 4; r++) {
+    o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+  }
+  return o;
+}
+function m_translate(v) { return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, v[0], v[1], v[2], 1]; }
+function m_perspective(fovy, aspect, n, f) {
+  var t = 1 / Math.tan(fovy / 2);
+  return [t / aspect, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0];
+}
+function m_ortho(halfH, aspect, n, f) {
+  var halfW = halfH * aspect;
+  return [1 / halfW, 0, 0, 0, 0, 1 / halfH, 0, 0, 0, 0, -2 / (f - n), 0, 0, 0, -(f + n) / (f - n), 1];
+}
+function m_apply(m, v) {
+  return [m[0] * v[0] + m[4] * v[1] + m[8] * v[2] + m[12], m[1] * v[0] + m[5] * v[1] + m[9] * v[2] + m[13],
+          m[2] * v[0] + m[6] * v[1] + m[10] * v[2] + m[14], m[3] * v[0] + m[7] * v[1] + m[11] * v[2] + m[15]];
+}
+
+// ---------------------------------------------------------------- camera (same rules as the app)
+var cam0 = D.camera;
+var cam = { target: cam0.target.slice(), distance: cam0.distance, rot: cam0.rot.slice(), fov: cam0.fov, ortho: cam0.ortho, radius: cam0.radius };
+function cam_reset() { cam.target = cam0.target.slice(); cam.distance = cam0.distance; cam.rot = cam0.rot.slice(); }
+function cam_near() { return Math.max(cam.distance - cam.radius * 1.5, 0.1); }
+function cam_far() { return cam.distance + cam.radius * 1.5 + 1; }
+function cam_view() { return m_mul(m_translate([0, 0, -cam.distance]), m_mul(q_mat(q_conj(cam.rot)), m_translate([-cam.target[0], -cam.target[1], -cam.target[2]]))); }
+function cam_proj(aspect) {
+  if (cam.ortho) return m_ortho(cam.distance * Math.tan(cam.fov / 2), aspect, cam_near(), cam_far());
+  return m_perspective(cam.fov, aspect, cam_near(), cam_far());
+}
+function cam_orbit(dx, dy) {
+  var k = 0.008, up = q_rotate(cam.rot, [0, 1, 0]), right = q_rotate(cam.rot, [1, 0, 0]);
+  cam.rot = q_norm(q_mul(q_mul(q_axis(up, -dx * k), q_axis(right, -dy * k)), cam.rot));
+}
+function cam_pan(dx, dy, h) {
+  var wpp = 2 * cam.distance * Math.tan(cam.fov / 2) / Math.max(h, 1);
+  var right = q_rotate(cam.rot, [1, 0, 0]), up = q_rotate(cam.rot, [0, 1, 0]);
+  for (var i = 0; i < 3; i++) cam.target[i] += -right[i] * dx * wpp + up[i] * dy * wpp;
+}
+function cam_zoom(f) { cam.distance = Math.min(Math.max(cam.distance * f, 0.5), 1e5); }
+
+// ---------------------------------------------------------------- shaders
+var HEAD = '#version 300 es\nprecision highp float;\nuniform mat4 uView, uProj;\nuniform vec3 uLight;\nuniform float uAmbient, uSpec, uOrtho, uStick;\n';
+var FRAG_LIB = HEAD +
+  'vec3 shade(vec3 a, vec3 n){vec3 l=normalize(uLight);float d=max(dot(n,l),0.0);vec3 h=normalize(l+vec3(0.0,0.0,1.0));float s=pow(max(dot(n,h),0.0),40.0)*uSpec;return a*(uAmbient+(1.0-uAmbient)*d)+vec3(s);}\n' +
+  'void ray(vec3 p, out vec3 ro, out vec3 rd){if(uOrtho>0.5){ro=vec3(p.xy,0.0);rd=vec3(0.0,0.0,-1.0);}else{ro=vec3(0.0);rd=normalize(p);}}\n' +
+  'float depthOf(vec3 h){vec4 c=uProj*vec4(h,1.0);return (c.z/c.w)*0.5+0.5;}\n';
+
+var MESH_VS = HEAD + 'in vec3 aPos;in vec4 aNrm;in vec4 aCol;out vec3 vN;out vec3 vP;out vec4 vC;\n' +
+  'void main(){vec4 p=uView*vec4(aPos,1.0);vP=p.xyz;vN=mat3(uView)*aNrm.xyz;vC=aCol;gl_Position=uProj*p;}';
+var MESH_FS = FRAG_LIB + 'in vec3 vN;in vec3 vP;in vec4 vC;out vec4 o;\n' +
+  'void main(){vec3 n=normalize(vN);vec3 te=uOrtho>0.5?vec3(0.0,0.0,1.0):normalize(-vP);if(dot(n,te)<0.0)n=-n;o=vec4(shade(vC.rgb,n),1.0);}';
+
+var SPH_VS = HEAD + 'in vec4 aSph;in vec4 aCol;flat out vec3 vCenter;flat out float vR;out vec3 vPoint;flat out vec4 vC;\n' +
+  'void main(){vec3 c=(uView*vec4(aSph.xyz,1.0)).xyz;float r=aSph.w;int vi=gl_VertexID;vec2 corner=vec2(float(vi&1)*2.0-1.0,float((vi>>1)&1)*2.0-1.0);' +
+  'float rr=r;if(uOrtho<0.5){float d=length(c);rr=r/sqrt(max(1.0-r*r/(d*d),0.01));}vec3 q=c+vec3(corner*rr,0.0);' +
+  'gl_Position=uProj*vec4(q,1.0);vCenter=c;vR=r;vPoint=q;vC=aCol;}';
+var SPH_FS = FRAG_LIB + 'flat in vec3 vCenter;flat in float vR;in vec3 vPoint;flat in vec4 vC;out vec4 o;\n' +
+  'void main(){vec3 ro,rd;ray(vPoint,ro,rd);vec3 oc=ro-vCenter;float b=dot(oc,rd);float cc=dot(oc,oc)-vR*vR;float disc=b*b-cc;if(disc<0.0)discard;' +
+  'float t=-b-sqrt(disc);vec3 h=ro+t*rd;vec3 n=(h-vCenter)/vR;o=vec4(shade(vC.rgb,n),1.0);gl_FragDepth=depthOf(h);}';
+
+var CYL_VS = HEAD + 'in vec3 aA;in vec3 aB;in vec4 aCA;in vec4 aCB;flat out vec3 vA;flat out vec3 vB;out vec3 vPoint;flat out vec4 vCA;flat out vec4 vCB;\n' +
+  'const int BOX[36]=int[36](0,2,1,1,2,3,4,5,6,5,7,6,0,1,4,1,5,4,2,6,3,3,6,7,0,4,2,2,4,6,1,3,5,3,7,5);\n' +
+  'void main(){vec3 pa=(uView*vec4(aA,1.0)).xyz;vec3 pb=(uView*vec4(aB,1.0)).xyz;float r=uStick*1.02;vec3 axis=pb-pa;vec3 d=normalize(axis);' +
+  'vec3 a=vec3(1.0,0.0,0.0);if(abs(d.x)>0.9)a=vec3(0.0,1.0,0.0);vec3 u1=normalize(cross(d,a));vec3 u2=cross(d,u1);' +
+  'int corner=BOX[gl_VertexID];float s=float(corner&1);float su=float((corner>>1)&1)*2.0-1.0;float sv=float((corner>>2)&1)*2.0-1.0;' +
+  'vec3 q=pa+axis*s+u1*(su*r)+u2*(sv*r);gl_Position=uProj*vec4(q,1.0);vA=pa;vB=pb;vPoint=q;vCA=aCA;vCB=aCB;}';
+var CYL_FS = FRAG_LIB + 'flat in vec3 vA;flat in vec3 vB;in vec3 vPoint;flat in vec4 vCA;flat in vec4 vCB;out vec4 o;\n' +
+  'void main(){vec3 ro,rd;ray(vPoint,ro,rd);vec3 axis=vB-vA;float len=length(axis);vec3 d=axis/len;vec3 oc=ro-vA;' +
+  'vec3 rdp=rd-dot(rd,d)*d;vec3 ocp=oc-dot(oc,d)*d;float a=dot(rdp,rdp);if(a<1e-8)discard;float b=dot(rdp,ocp);float c=dot(ocp,ocp)-uStick*uStick;' +
+  'float disc=b*b-a*c;if(disc<0.0)discard;float t=(-b-sqrt(disc))/a;vec3 h=ro+t*rd;float ax=dot(h-vA,d)/len;if(ax<0.0||ax>1.0)discard;' +
+  'vec3 rel=h-vA;vec3 n=normalize(rel-dot(rel,d)*d);vec4 col=ax<0.5?vCA:vCB;o=vec4(shade(col.rgb,n),1.0);gl_FragDepth=depthOf(h);}';
+
+var LINE_VS = HEAD + 'in vec3 aPos;in vec4 aCol;flat out vec4 vC;void main(){vC=aCol;gl_Position=uProj*uView*vec4(aPos,1.0);}';
+var LINE_FS = HEAD + 'flat in vec4 vC;out vec4 o;void main(){o=vec4(vC.rgb,1.0);}';
+
+function compile(type, src) {
+  var sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) { throw new Error(gl.getShaderInfoLog(sh)); }
+  return sh;
+}
+function program(vs, fs) {
+  var p = gl.createProgram(); gl.attachShader(p, compile(gl.VERTEX_SHADER, vs)); gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { throw new Error(gl.getProgramInfoLog(p)); }
+  var u = {};
+  ['uView', 'uProj', 'uLight', 'uAmbient', 'uSpec', 'uOrtho', 'uStick'].forEach(function (n) { u[n] = gl.getUniformLocation(p, n); });
+  return { p: p, u: u };
+}
+var progMesh, progSph, progCyl, progLine;
+try {
+  progMesh = program(MESH_VS, MESH_FS); progSph = program(SPH_VS, SPH_FS); progCyl = program(CYL_VS, CYL_FS); progLine = program(LINE_VS, LINE_FS);
+} catch (e) { hint.textContent = 'shader error: ' + e.message; return; }
+
+// ---------------------------------------------------------------- buffers
+function buffer(bytes) { var b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.STATIC_DRAW); return b; }
+function attr(p, name, size, type, normalized, stride, offset, divisor) {
+  var loc = gl.getAttribLocation(p, name); if (loc < 0) return;
+  gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, type, normalized, stride, offset);
+  gl.vertexAttribDivisor(loc, divisor || 0);
+}
+var C = D.counts;
+var vaoMesh = null, vaoSph = null, vaoCyl = null, vaoLine = null;
+if (C.meshIdx > 0) {
+  vaoMesh = gl.createVertexArray(); gl.bindVertexArray(vaoMesh);
+  buffer(b64(D.data.mesh));
+  attr(progMesh.p, 'aPos', 3, gl.FLOAT, false, 20, 0);
+  attr(progMesh.p, 'aNrm', 4, gl.BYTE, true, 20, 12);
+  attr(progMesh.p, 'aCol', 4, gl.UNSIGNED_BYTE, true, 20, 16);
+  var ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, b64(D.data.idx), gl.STATIC_DRAW);
+}
+if (C.spheres > 0) {
+  vaoSph = gl.createVertexArray(); gl.bindVertexArray(vaoSph);
+  buffer(b64(D.data.spheres));
+  attr(progSph.p, 'aSph', 4, gl.FLOAT, false, 20, 0, 1);
+  attr(progSph.p, 'aCol', 4, gl.UNSIGNED_BYTE, true, 20, 16, 1);
+}
+if (C.sticks > 0) {
+  vaoCyl = gl.createVertexArray(); gl.bindVertexArray(vaoCyl);
+  buffer(b64(D.data.sticks));
+  attr(progCyl.p, 'aA', 3, gl.FLOAT, false, 32, 0, 1);
+  attr(progCyl.p, 'aB', 3, gl.FLOAT, false, 32, 12, 1);
+  attr(progCyl.p, 'aCA', 4, gl.UNSIGNED_BYTE, true, 32, 24, 1);
+  attr(progCyl.p, 'aCB', 4, gl.UNSIGNED_BYTE, true, 32, 28, 1);
+}
+if (C.lineVerts > 0) {
+  vaoLine = gl.createVertexArray(); gl.bindVertexArray(vaoLine);
+  buffer(b64(D.data.lines));
+  attr(progLine.p, 'aPos', 3, gl.FLOAT, false, 16, 0);
+  attr(progLine.p, 'aCol', 4, gl.UNSIGNED_BYTE, true, 16, 12);
+}
+gl.bindVertexArray(null);
+
+// ---------------------------------------------------------------- drawing
+var ctx2d = ov.getContext('2d');
+var bg = [D.bg[0] / 255, D.bg[1] / 255, D.bg[2] / 255];
+var lightBg = 0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2] > 0.5;
+var dpr = 1, W = 1, H = 1, dirty = true;
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  W = Math.max(1, Math.round(canvas.clientWidth * dpr)); H = Math.max(1, Math.round(canvas.clientHeight * dpr));
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; ov.width = W; ov.height = H; }
+  dirty = true;
+}
+function setUniforms(pr, view, proj) {
+  gl.useProgram(pr.p);
+  gl.uniformMatrix4fv(pr.u.uView, false, view); gl.uniformMatrix4fv(pr.u.uProj, false, proj);
+  gl.uniform3fv(pr.u.uLight, D.light); gl.uniform1f(pr.u.uAmbient, D.ambient); gl.uniform1f(pr.u.uSpec, D.specular);
+  gl.uniform1f(pr.u.uOrtho, cam.ortho ? 1 : 0); gl.uniform1f(pr.u.uStick, D.stick);
+}
+function draw() {
+  dirty = false;
+  var view = new Float32Array(cam_view()), proj = new Float32Array(cam_proj(W / H));
+  gl.viewport(0, 0, W, H);
+  gl.clearColor(bg[0], bg[1], bg[2], 1); gl.clearDepth(1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS); gl.disable(gl.CULL_FACE);
+  if (vaoMesh) { setUniforms(progMesh, view, proj); gl.bindVertexArray(vaoMesh); gl.drawElements(gl.TRIANGLES, C.meshIdx, gl.UNSIGNED_INT, 0); }
+  if (vaoSph) { setUniforms(progSph, view, proj); gl.bindVertexArray(vaoSph); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, C.spheres); }
+  if (vaoCyl) { setUniforms(progCyl, view, proj); gl.bindVertexArray(vaoCyl); gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, C.sticks); }
+  if (vaoLine) { setUniforms(progLine, view, proj); gl.bindVertexArray(vaoLine); gl.drawArrays(gl.LINES, 0, C.lineVerts); }
+  gl.bindVertexArray(null);
+  drawLabels(view, proj);
+}
+function drawLabels(view, proj) {
+  ctx2d.clearRect(0, 0, W, H);
+  if (!D.labels.length) return;
+  var vp = m_mul(proj, view);
+  ctx2d.font = Math.round(13 * dpr) + 'px system-ui, -apple-system, "Segoe UI", sans-serif';
+  ctx2d.textBaseline = 'middle';
+  ctx2d.lineWidth = 3 * dpr; ctx2d.lineJoin = 'round';
+  ctx2d.strokeStyle = lightBg ? 'rgba(255,255,255,0.75)' : 'rgba(0,0,0,0.65)';
+  ctx2d.fillStyle = lightBg ? '#1a1d22' : '#ececec';
+  for (var i = 0; i < D.labels.length; i++) {
+    var L = D.labels[i], c = m_apply(vp, L.p);
+    if (c[3] <= 0) continue;
+    var x = (c[0] / c[3] * 0.5 + 0.5) * W, y = (0.5 - c[1] / c[3] * 0.5) * H;
+    if (c[2] / c[3] > 1 || c[2] / c[3] < -1) continue;
+    ctx2d.textAlign = L.c ? 'center' : 'left';
+    if (!L.c) { x += 6 * dpr; y -= 6 * dpr; }
+    ctx2d.strokeText(L.t, x, y); ctx2d.fillText(L.t, x, y);
+  }
+}
+function frame() { if (dirty) draw(); requestAnimationFrame(frame); }
+
+// ---------------------------------------------------------------- input
+var drag = null;
+canvas.addEventListener('pointerdown', function (e) {
+  canvas.setPointerCapture(e.pointerId);
+  drag = { x: e.clientX, y: e.clientY, pan: e.button === 1 || e.shiftKey, id: e.pointerId };
+  e.preventDefault();
+});
+canvas.addEventListener('pointermove', function (e) {
+  if (!drag || e.pointerId !== drag.id) return;
+  var dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.pan) cam_pan(dx * dpr, dy * dpr, H); else cam_orbit(dx * dpr, dy * dpr);
+  dirty = true;
+});
+function endDrag(e) { if (drag && e.pointerId === drag.id) drag = null; }
+canvas.addEventListener('pointerup', endDrag); canvas.addEventListener('pointercancel', endDrag);
+canvas.addEventListener('wheel', function (e) { cam_zoom(Math.pow(1.1, e.deltaY > 0 ? 1 : -1)); dirty = true; e.preventDefault(); }, { passive: false });
+canvas.addEventListener('dblclick', function () { cam_reset(); dirty = true; });
+canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+window.addEventListener('resize', resize);
+resize();
+frame();
+})();
+</script>
+</body>
+</html>

@@ -14,18 +14,13 @@ const elements = @import("../core/elements.zig");
 const log = @import("../log.zig");
 const cartoon = @import("cartoon.zig");
 const overlay = @import("overlay.zig");
+const geometry = @import("geometry.zig");
 
 const shader_src = @embedFile("shaders/mol.wgsl");
 
 pub const Rect = struct { x: u32, y: u32, w: u32, h: u32 };
 
-pub const Style = struct {
-    stick_radius: f32 = 0.2,
-    ball_scale: f32 = 0.3, // ball radius = ball_scale * vdW
-    line_width_px: f32 = 1.5,
-    ambient: f32 = 0.35,
-    specular: f32 = 0.25,
-};
+pub const Style = geometry.Style;
 
 /// std140 layout of the WGSL `Uniforms` struct.
 const Uniforms = extern struct {
@@ -286,53 +281,12 @@ pub const MolRenderer = struct {
         m.atom_count = @intCast(n);
 
         // instance lists and radii from the per-atom representation mask
-        var sphere_atoms: std.ArrayList(u32) = .empty;
-        defer sphere_atoms.deinit(self.gpa);
-        var bond_atoms: std.ArrayList(u32) = .empty;
-        defer bond_atoms.deinit(self.gpa);
-        var line_atoms: std.ArrayList(u32) = .empty;
-        defer line_atoms.deinit(self.gpa);
-        const radii = try self.gpa.alloc(f32, n);
-        defer self.gpa.free(radii);
-        const bonded = try self.gpa.alloc(bool, n);
-        defer self.gpa.free(bonded);
-        @memset(bonded, false);
-        const line_bonded = try self.gpa.alloc(bool, n);
-        defer self.gpa.free(line_bonded);
-        @memset(line_bonded, false);
-
-        for (s.bonds) |b| {
-            const ra = s.atom_repr[b.a];
-            const rb = s.atom_repr[b.b];
-            if ((ra.sticks or ra.ballstick) and (rb.sticks or rb.ballstick)) {
-                try bond_atoms.appendSlice(self.gpa, &.{ b.a, b.b });
-                bonded[b.a] = true;
-                bonded[b.b] = true;
-            }
-            if (ra.lines and rb.lines) {
-                try line_atoms.appendSlice(self.gpa, &.{ b.a, b.b });
-                line_bonded[b.a] = true;
-                line_bonded[b.b] = true;
-            }
-        }
-        for (0..n) |i| {
-            const r = s.atom_repr[i];
-            const vdw = elements.vdwRadius(s.atom_element[i]);
-            var radius: f32 = 0;
-            if (r.spheres) {
-                radius = vdw;
-            } else if (r.ballstick) {
-                radius = vdw * self.style.ball_scale;
-            } else if (r.sticks) {
-                radius = if (bonded[i]) self.style.stick_radius else self.style.stick_radius * 1.5;
-            } else if (r.lines and !bonded[i] and !line_bonded[i] and s.atom_element[i] != 1) {
-                // lines draw no atom balls; only an atom with no bond at all (ion, water oxygen)
-                // gets a tiny one so it stays visible
-                radius = 0.15;
-            }
-            radii[i] = radius;
-            if (radius > 0) try sphere_atoms.append(self.gpa, @intCast(i));
-        }
+        var geo = try geometry.build(self.gpa, s, self.style);
+        defer geo.deinit(self.gpa);
+        const radii = geo.radii;
+        const sphere_atoms = geo.sphere_atoms;
+        const bond_atoms = geo.bond_atoms;
+        const line_atoms = geo.line_atoms;
 
         m.positions = try self.makeStorage("positions", std.mem.sliceAsBytes(s.coords()));
         m.colors = try self.makeStorage("colors", std.mem.sliceAsBytes(s.atom_color));
@@ -354,6 +308,7 @@ pub const MolRenderer = struct {
             copts.arrow_width = self.cartoon_opts.arrow_width;
             copts.thickness = self.cartoon_opts.thickness;
             copts.pipe_radius = self.cartoon_opts.pipe_radius;
+            copts.trace = self.cartoon_opts.trace;
             var mesh = try cartoon.build(self.gpa, s, copts);
             defer mesh.deinit(self.gpa);
             if (mesh.indices.items.len > 0) {
@@ -392,17 +347,8 @@ pub const MolRenderer = struct {
         if (index >= self.models.items.len) return;
         const m = &self.models.items[index];
         if (m.bind_group == null) return;
-        var list: std.ArrayList(u32) = .empty;
+        var list = try geometry.selectionLines(self.gpa, s);
         defer list.deinit(self.gpa);
-        if (s.selected.count() > 0) {
-            for (s.bonds) |b| {
-                if (!s.selected.isSet(b.a) and !s.selected.isSet(b.b)) continue;
-                const ra = s.atom_repr[b.a];
-                const rb = s.atom_repr[b.b];
-                const drawn = ((ra.sticks or ra.ballstick) and (rb.sticks or rb.ballstick)) or (ra.lines and rb.lines) or (ra.spheres and rb.spheres);
-                if (!drawn) try list.appendSlice(self.gpa, &.{ b.a, b.b });
-            }
-        }
         if (m.sel_line_atoms != null) c.wgpuBufferRelease(m.sel_line_atoms);
         if (m.sel_bind_group != null) c.wgpuBindGroupRelease(m.sel_bind_group);
         m.sel_line_atoms = null;
@@ -473,7 +419,7 @@ pub const MolRenderer = struct {
             .view = camera.viewMatrix(),
             .proj = proj orelse camera.projMatrix(aspect),
             .viewport = .{ @floatFromInt(rect.x), @floatFromInt(rect.y), @floatFromInt(rect.w), @floatFromInt(rect.h) },
-            .light_dir = .{ 0.35, 0.45, 0.82, self.style.ambient },
+            .light_dir = .{ Style.light_dir[0], Style.light_dir[1], Style.light_dir[2], self.style.ambient },
             .params = .{ self.style.stick_radius, self.style.line_width_px, self.style.specular, 0 },
             .camera = .{ camera.near(), camera.far(), if (camera.ortho) 1 else 0, 0 },
         };

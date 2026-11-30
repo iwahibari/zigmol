@@ -925,27 +925,15 @@ pub const App = struct {
         self.collectSurfaces();
     }
 
-    /// Dashed connectors across chain breaks (missing residues): thin grey tubes, for
-    /// residues drawn as cartoon.
+    /// Dashed connectors across chain breaks (overlay slot 2).
     fn syncGaps(self: *App) !void {
         var mesh: overlay_mod.Mesh = .{};
         defer mesh.deinit(self.gpa);
-        for (self.scene.models.items) |m| {
-            const gaps = try structure.chainGaps(m, self.gpa);
-            defer self.gpa.free(gaps);
-            for (gaps) |g| {
-                if (!m.atom_repr[g.a].cartoon and !m.atom_repr[g.b].cartoon) continue;
-                // neutral grey, thinner than the coil tube (cartoon coil_radius 0.3)
-                const color: u32 = 0xff909090;
-                const pa = m.atomPos(g.a);
-                const pb = m.atomPos(g.b);
-                try overlay_mod.addDashes(self.gpa, &mesh, .{ pa[0], pa[1], pa[2] }, .{ pb[0], pb[1], pb[2] }, 0.15, 0.8, 0.5, color);
-            }
-        }
+        try overlay_mod.addGaps(self.gpa, &mesh, self.scene);
         self.renderer.setExtra(2, mesh.vertices.items, mesh.indices.items);
     }
 
-    /// Dashes and value labels for the scene's measurements.
+    /// Dashes and value labels for the scene's measurements (overlay slot 1).
     fn syncMeasures(self: *App) !void {
         var mesh: overlay_mod.Mesh = .{};
         defer mesh.deinit(self.gpa);
@@ -953,44 +941,7 @@ pub const App = struct {
         defer texts.deinit(self.gpa);
         var text_arena = std.heap.ArenaAllocator.init(self.gpa);
         defer text_arena.deinit();
-        const models = self.scene.models.items;
-        const yellow: u32 = 0xff4cc8f5; // accent (ABGR)
-        const blue: u32 = 0xffe0b060;
-        for (self.scene.measures.items) |m| {
-            var p: [4]math.Vec3 = undefined;
-            var valid = true;
-            for (m.atoms[0..m.n], 0..) |a, i| {
-                if (a.model >= models.len or a.atom >= models[a.model].atomCount()) {
-                    valid = false;
-                    break;
-                }
-                const q = models[a.model].atomPos(a.atom);
-                p[i] = .{ q[0], q[1], q[2] };
-            }
-            if (!valid) continue;
-            switch (m.kind) {
-                .distance => {
-                    try overlay_mod.addDashes(self.gpa, &mesh, p[0], p[1], 0.07, 0.3, 0.2, yellow);
-                    const mid = math.scale(p[0] + p[1], 0.5);
-                    const text = try std.fmt.allocPrint(text_arena.allocator(), "{d:.2} \xc3\x85", .{m.value});
-                    try texts.append(self.gpa, .{ .pos = .{ mid[0], mid[1], mid[2] }, .text = text });
-                },
-                .angle => {
-                    try overlay_mod.addDashes(self.gpa, &mesh, p[0], p[1], 0.07, 0.3, 0.2, yellow);
-                    try overlay_mod.addDashes(self.gpa, &mesh, p[1], p[2], 0.07, 0.3, 0.2, yellow);
-                    const text = try std.fmt.allocPrint(text_arena.allocator(), "{d:.1}\xc2\xb0", .{m.value});
-                    const q = p[1];
-                    try texts.append(self.gpa, .{ .pos = .{ q[0], q[1], q[2] }, .text = text });
-                },
-                .dihedral => {
-                    for (0..3) |i| try overlay_mod.addDashes(self.gpa, &mesh, p[i], p[i + 1], 0.07, 0.3, 0.2, yellow);
-                    const text = try std.fmt.allocPrint(text_arena.allocator(), "{d:.1}\xc2\xb0", .{m.value});
-                    const mid = math.scale(p[1] + p[2], 0.5);
-                    try texts.append(self.gpa, .{ .pos = .{ mid[0], mid[1], mid[2] }, .text = text });
-                },
-                .hbond => try overlay_mod.addDashes(self.gpa, &mesh, p[0], p[1], 0.05, 0.25, 0.2, blue),
-            }
-        }
+        try overlay_mod.addMeasures(self.gpa, &mesh, &texts, text_arena.allocator(), self.scene);
         self.renderer.setExtra(1, mesh.vertices.items, mesh.indices.items);
         try self.labels.setFree(texts.items, self.currentScale());
     }

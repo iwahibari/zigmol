@@ -20,6 +20,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   ヘッドレスではコマンドの結果も log に出る（surface の生成完了を待ってから描画する）。
 - 解析（M6）: measure / hbonds / contacts / align は src/core/analysis.zig の純関数を src/cmd/commands.zig から呼ぶ。
   結果表は engine.results（analysis タブ）、描画される計測は scene.measures（app.syncMeasures が破線とラベルに変換）。
+- Web 書き出し: save view.html（src/io/html_export.zig + src/io/view_template.html）。球・棒・線のインスタンス列挙は
+  src/render/geometry.zig（mol_renderer と共用、wgpu 非依存）、計測・欠損の破線は overlay.addMeasures / addGaps（app と共用）、
+  cartoon は cartoon.Options.fromView、surface は同期的に surface.build。色は scene.displayColors（選択のティント込み）。
+  ページの JS は WebGL2 で同じインポスター（球・円柱）と照明式を持つ。効果・プラグイン描画は含まない。確認は CI の m6.log。
 - セッション: save x.zms / open x.zms（src/io/session.zig、JSON + RLE）。terminal タブ: src/terminal/（pty / vt / terminal）。
   端末内から `zigmol open <file>` で起動中のウィンドウに開かせる（IPC）。
 - チャット経路の確認: python3 tests/agent/fake_llm.py 8765 を起動し、zigmol 4hhb --cmd "setting agent.provider openai; setting agent.endpoint http://127.0.0.1:8765/v1" --ask "リガンド周辺をスティック表示して" --frames 2000（ターン終了後に transcript を出力して終了）。

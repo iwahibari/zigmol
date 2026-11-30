@@ -61,6 +61,20 @@ pub const Options = struct {
     /// the Cα zigzag looks crumpled). False also smooths the coils.
     trace: bool = true,
 
+    /// Options for a structure from the view settings (`set cartoon …`) and its size.
+    pub fn fromView(v: @import("../core/scene.zig").ViewSettings, residues: usize) Options {
+        const base: Options = .{};
+        var o = Options.forResidueCount(residues);
+        o.xsection = v.cartoon_xsection;
+        o.helix_width = base.helix_width * v.cartoon_width;
+        o.strand_width = base.strand_width * v.cartoon_width;
+        o.arrow_width = base.arrow_width * v.cartoon_width;
+        o.thickness = base.thickness * v.cartoon_thickness;
+        o.pipe_radius = base.pipe_radius * v.cartoon_pipe;
+        o.trace = v.cartoon_trace;
+        return o;
+    }
+
     /// Degrade detail for very large structures (keeps the mesh under a few million vertices).
     pub fn forResidueCount(n: usize) Options {
         if (n > 100_000) return .{ .samples = 2, .ring = 8 };

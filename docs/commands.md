@@ -23,7 +23,7 @@
 | `set` | `set <key> <value>` | Change a view setting for this session (not saved; use `setting` to persist) | ○ |
 | `setting` | `setting [key [value]]` | Show or change persistent settings (setting.json); the setting screen issues this command | ○ |
 | `preset` | `preset <1-4>` | Apply a display preset: 1 cartoon + chain colors, 2 ligand site, 3 surface + electrostatic, 4 publication figure | ○ |
-| `save` | `save <file.png> [width W] [height H] [transparent] [supersample N]` | Save the 3D view as an image (.png or .ppm) at any size, or the session (.zms) | — |
+| `save` | `save <file.png|.html|.zms> [width W] [height H] [transparent] [supersample N]` | Save the 3D view as an image (.png or .ppm) at any size, as an interactive web page (.html), or the session (.zms) | — |
 | `undo` | `undo` | Undo the last command | — |
 | `redo` | `redo` | Redo the last undone command | — |
 | `help` | `help [command]` | List commands, or show the syntax of one command | — |
@@ -279,13 +279,13 @@ preset 2
 
 ### save
 
-`save <file.png> [width W] [height H] [transparent] [supersample N]`
+`save <file.png|.html|.zms> [width W] [height H] [transparent] [supersample N]`
 
-Save the 3D view as an image (.png or .ppm) at any size, or the session (.zms)
+Save the 3D view as an image (.png or .ppm) at any size, as an interactive web page (.html), or the session (.zms)
 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
-| `file` | path | output path (.png or .ppm) |
+| `file` | path | output path (.png, .ppm, .html or .zms) |
 | `width`（省略可） | number | image width in pixels (default: the view's size) |
 | `height`（省略可） | number | image height (default: keeps the view's aspect) |
 | `transparent`（省略可） | choice: `transparent` | transparent background (PNG) |
@@ -296,6 +296,7 @@ Save the 3D view as an image (.png or .ppm) at any size, or the session (.zms)
 ```
 save figure.png width 3000 transparent
 save view.png supersample 2
+save view.html
 ```
 
 ### undo

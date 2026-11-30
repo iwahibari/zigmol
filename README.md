@@ -120,6 +120,7 @@ Windows は共通ダイアログ。別スレッドで待つので描画は止ま
   `contacts [spec] [cutoff Å]`、`align #2 #1`（CA の Kabsch 重ね合わせ、RMSD、undo 可）。結果は analysis タブの表に出て、
   行をクリックすると 3D ビューが移動する。距離・角度は破線と値ラベル、水素結合は破線で描かれる（`measure clear`、`hbonds clear`）。
 - **surface**: `show [spec] surface` でガウス分子表面（ワーカースレッドで生成、原子の色・ピッキングに追従）。preset 3 は surface + electrostatic。
+- **Web ページ**: `save view.html` で今の表示を 1 ファイルの HTML（WebGL2）に書き出す。ブラウザで開くだけで回転・移動・ズームできる（効果は含まない）。
 - **セッション**: `save session.zms` / `open session.zms`。元ファイルを読み直し、表示・色・ラベル・選択・カメラ・設定・計測を復元する。
 - **SDF / MOL2**: `open ligand.sdf`、`open ligand.mol2`（結合はファイルの結合ブロック、MOL2 の部分電荷は b-factor 列）。
 - **terminal タブ**: OS 既定のシェル（`setting terminal.shell` で上書き）を最後に開いたファイルのフォルダで起動する端末。

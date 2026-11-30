@@ -205,7 +205,7 @@ pub const Labels = struct {
     }
 
     /// Text of one label.
-    fn labelText(buf: []u8, s: *const Structure, atom: usize, mode: structure.Label) []const u8 {
+    pub fn labelText(buf: []u8, s: *const Structure, atom: usize, mode: structure.Label) []const u8 {
         return switch (mode) {
             .atom => std.fmt.bufPrint(buf, "{s}", .{s.atomName(atom)}) catch "",
             .residue => blk: {
@@ -298,7 +298,7 @@ pub const Labels = struct {
     }
 
     /// Free-floating texts (measurement values), centered on their anchors.
-    pub const FreeLabel = struct { pos: [3]f32, text: []const u8 };
+    pub const FreeLabel = @import("overlay.zig").Text;
 
     pub fn setFree(self: *Labels, items: []const FreeLabel, scale: f32) !void {
         self.free.release();

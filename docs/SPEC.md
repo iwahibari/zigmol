@@ -202,7 +202,7 @@ terminalタブはOS既定のシェルを読み込んだ端末とする。zigmol�
 | `preset` | `preset 2` 、 `preset save 5` | 表示プリセットの適用・保存 |
 | `set` | `set bg white` 、 `set outline on` | 背景や描画設定 |
 | `measure` | `measure distance @CA@CB` | 距離・角度（M6） |
-| `save` | `save image.png width 3000 transparent` 、 `save session.zms` | 画像・セッション保存 |
+| `save` | `save image.png width 3000 transparent` 、 `save view.html` 、 `save session.zms` | 画像・対話的な Web ページ・セッション保存。`.html` は今の表示（球・棒・線・cartoon・surface・計測と欠損の破線・ラベル・カメラ・背景・照明）を 1 ファイルの WebGL2 ページに書き出す（回転・移動・ズームができる。効果とプラグインの描画は含まない） |
 | `undo` / `redo` | `undo` | 直前のコマンドを取り消す |
 | `run` | `run setup.zmol` | コマンドを並べたスクリプトを実行 |
 

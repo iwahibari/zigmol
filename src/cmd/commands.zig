@@ -156,16 +156,16 @@ pub const all = [_]Command{
     },
     .{
         .name = "save",
-        .summary = "Save the 3D view as an image (.png or .ppm) at any size, or the session (.zms)",
-        .usage = "save <file.png> [width W] [height H] [transparent] [supersample N]",
+        .summary = "Save the 3D view as an image (.png or .ppm) at any size, as an interactive web page (.html), or the session (.zms)",
+        .usage = "save <file.png|.html|.zms> [width W] [height H] [transparent] [supersample N]",
         .args = &.{
-            .{ .name = "file", .kind = .path, .desc = "output path (.png or .ppm)" },
+            .{ .name = "file", .kind = .path, .desc = "output path (.png, .ppm, .html or .zms)" },
             .{ .name = "width", .kind = .number, .optional = true, .desc = "image width in pixels (default: the view's size)" },
             .{ .name = "height", .kind = .number, .optional = true, .desc = "image height (default: keeps the view's aspect)" },
             .{ .name = "transparent", .kind = .choice, .optional = true, .choices = &.{"transparent"}, .desc = "transparent background (PNG)" },
             .{ .name = "supersample", .kind = .number, .optional = true, .desc = "render at N× and downsample (1-4, default 1)" },
         },
-        .examples = &.{ "save figure.png width 3000 transparent", "save view.png supersample 2" },
+        .examples = &.{ "save figure.png width 3000 transparent", "save view.png supersample 2", "save view.html" },
         .undoable = false,
         .run = cmdSave,
     },
@@ -372,6 +372,7 @@ fn cmdOpen(ctx: *Context, args: *Args) RunError!Result {
 }
 
 const session = @import("../io/session.zig");
+const html_export = @import("../io/html_export.zig");
 
 /// `open file.zms`: replace the scene with the saved one (sources are re-read).
 fn openSession(ctx: *Context, tok: @import("engine.zig").Token) RunError!Result {
@@ -797,8 +798,16 @@ fn applyPreset(ctx: *Context, n: usize) RunError!void {
 }
 
 fn cmdSave(ctx: *Context, args: *Args) RunError!Result {
-    const file = args.next() orelse return ctx.fail(null, "usage: save <file.png> [width W] [height H] [transparent] [supersample N]", .{});
+    const file = args.next() orelse return ctx.fail(null, "usage: save <file.png|.html|.zms> [width W] [height H] [transparent] [supersample N]", .{});
     const ext = std.fs.path.extension(file.text);
+    if (std.ascii.eqlIgnoreCase(ext, ".html") or std.ascii.eqlIgnoreCase(ext, ".htm")) {
+        try ctx.rejectExtra(args);
+        try ctx.requireModels();
+        var aw: std.Io.Writer.Allocating = .init(ctx.arena);
+        const stats = html_export.write(ctx.arena, &aw.writer, ctx.scene()) catch |e| return ctx.fail(file.pos, "cannot build the page: {s}", .{@errorName(e)});
+        std.Io.Dir.cwd().writeFile(ctx.engine.io, .{ .sub_path = file.text, .data = aw.written() }) catch |e| return ctx.fail(file.pos, "cannot write '{s}': {s}", .{ file.text, @errorName(e) });
+        return ctx.ok(0, "saved page {s} ({d} KB: {d} spheres, {d} sticks, {d} triangles, {d} labels)", .{ file.text, aw.written().len / 1024, stats.spheres, stats.sticks, stats.mesh_tris, stats.labels });
+    }
     if (std.ascii.eqlIgnoreCase(ext, ".zms")) {
         try ctx.rejectExtra(args);
         try ctx.requireModels();

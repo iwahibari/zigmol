@@ -136,8 +136,9 @@ jobs:
         env:
           ZIGMOL_NO_SETTINGS: 1
         run: |
-          ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --cmd "open tests/fixtures/ethanol.sdf; open tests/fixtures/benzene.mol2; hbonds; contacts :1 cutoff 4; measure distance :10@CA | :20@CA; measure sasa; show #1 surface; save m6.zms" --size 320x240 --render m6a.png 2>&1 | tee m6.log
-          grep -q "hydrogen bond(s)" m6.log && grep -q "15.60 Å" m6.log && grep -q "surface: #1" m6.log && grep -q "saved session" m6.log
+          ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --cmd "open tests/fixtures/ethanol.sdf; open tests/fixtures/benzene.mol2; hbonds; contacts :1 cutoff 4; measure distance :10@CA | :20@CA; measure sasa; show #1 surface; save m6.zms; save m6.html" --size 320x240 --render m6a.png 2>&1 | tee m6.log
+          grep -q "hydrogen bond(s)" m6.log && grep -q "15.60 Å" m6.log && grep -q "surface: #1" m6.log && grep -q "saved session" m6.log && grep -q "saved page" m6.log
+          grep -q '<canvas id="gl">' m6.html
           ./zig-out/bin/zigmol --cmd "open m6.zms; open tests/fixtures/1crn.cif; align #4 #1; measure list" --size 320x240 --render m6b.png 2>&1 | tee m6b.log
           grep -q "restored session" m6b.log && grep -q "RMSD" m6b.log
           ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --cmd "tab new; open tests/fixtures/5f2b.cif; select all; tab 1; select all; tab close 2" --size 320x240 --render tabs.png 2>&1 | tee tabs.log
