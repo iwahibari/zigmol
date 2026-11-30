@@ -1,6 +1,6 @@
 # Third-party notices
 
-zigmol itself is distributed under the MIT License (see LICENSE). The binary and the
+zigmol itself is distributed under the MIT License (see LICENSE.md). The binary and the
 repository contain the following third-party components. Their licenses are all
 permissive and compatible with MIT distribution; the notices below satisfy their
 attribution requirements. Keep this file with any redistribution.

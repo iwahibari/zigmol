@@ -63,4 +63,4 @@ save view.html           # 回転できる HTML として書き出し
 
 ## ライセンス
 
-MIT（予定）。依存ライブラリは THIRD_PARTY_NOTICES.md を参照してください。
+MIT（[LICENSE.md](LICENSE.md)、Copyright (c) 2026 iwahibari）。依存ライブラリは THIRD_PARTY_NOTICES.md を参照してください。
