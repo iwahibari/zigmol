@@ -52,7 +52,11 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - プラグイン（M5）: zig build plugins でサンプル（plugins/hello, plugins/contact-map）を zig-out/plugins/ にビルド。
   zigmol <file> --plugin-dir zig-out/plugins --cmd "contactmap 8; hello crash" で権限承認なしに試せる。仕様は docs/plugins.md。
   WAMR 自身のログは ZIGMOL_PLUGIN_LOG=warning|verbose。
-- Windows向けクロスビルド確認: zig build check -Dtarget=x86_64-windows-gnu
+- Windows向けクロスビルド確認: zig build check -Dtarget=x86_64-windows-gnu（Windows の exe は GUI サブシステム＋アイコン
+  リソース assets/icons/zigmol.rc。main が AttachConsole で親のコンソールに付く）
+- 配布物: sh packaging/release.sh が dist/ に .deb（packaging/deb、dpkg-deb）と Windows の setup.exe（packaging/windows/zigmol.nsi、
+  NSIS。手元は conda 環境 zigmol-pack の makensis、MAKENSIS=path で指定）を作る。バージョンは build.zig.zon と build.zig の 2 か所。
+  タグ v* の push で .github/workflows/release.yml が同じものを Release に添付する。
 - Zigのバージョンは build.zig.zon の minimum_zig_version に固定。勝手に上げない。
   （開発機では ~/.local/opt/zig-x86_64-linux-0.17.1 を ~/.local/bin/zig にリンクしている）
 

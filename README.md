@@ -14,6 +14,15 @@ GUI・コマンド・チャット（LLM）のどこから操作しても同じ�
 - チャット（Claude / OpenAI 互換 / GitHub Copilot / Claude Code）と MCP サーバー（`zigmol mcp`）
 - WASM プラグイン（サンドボックス、権限承認）
 
+## インストール
+
+[Releases](https://github.com/iwahibari/zigmol/releases) からダウンロードします。
+
+- **Ubuntu / Debian**: `sudo apt install ./zigmol_0.5.0_amd64.deb`（Dock・ファイルマネージャにも登録されます。アンインストールは `sudo apt remove zigmol`）
+- **Windows**: `zigmol-0.5.0-setup.exe` を実行します。署名していないため初回に SmartScreen の警告が出ます。「詳細情報」→「実行」で進めてください。
+
+パッケージは `sh packaging/release.sh` で作れます（Linux 上で両方。Windows 用は NSIS の `makensis` が必要）。
+
 ## ビルドと実行
 
 Zig 0.17.1 が必要です。依存ライブラリは初回の `zig build` が取得します。

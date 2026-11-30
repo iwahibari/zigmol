@@ -4,3 +4,4 @@ zig-out/
 data/
 *.swp
 zig-pkg/
+dist/

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=zigmol
+GenericName=Molecular viewer
+Comment=Fast, light viewer for molecular structures
+Exec=zigmol %F
+Icon=zigmol
+Terminal=false
+Categories=Science;Chemistry;Biology;Education;
+MimeType=chemical/x-pdb;chemical/x-mmcif;chemical/x-cif;chemical/x-mdl-sdfile;chemical/x-mdl-molfile;chemical/x-mol2;
+StartupWMClass=zigmol
+Keywords=protein;structure;pdb;molecule;

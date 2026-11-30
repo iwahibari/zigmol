@@ -49,7 +49,12 @@ const usage =
     \\
 ;
 
+extern "kernel32" fn AttachConsole(dwProcessId: u32) callconv(.winapi) c_int;
+
 pub fn main(init: std.process.Init) !void {
+    // Windows builds are GUI-subsystem (no console window from Explorer); when started from
+    // a console, attach to it so --help, --version, --bench and `zigmol mcp` still talk to it.
+    if (@import("builtin").os.tag == .windows) _ = AttachConsole(0xFFFFFFFF);
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     const cli = parseArgs(args[1..]) catch |e| switch (e) {
