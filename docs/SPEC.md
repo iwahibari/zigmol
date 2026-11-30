@@ -1,6 +1,6 @@
 # zigmol 開発指示書・プラン
 
-Nov 20, 2026 · @Toshiaki Ueda
+Nov 20, 2026 · @iwahibari
 
 ## 1. 概要とゴール
 
