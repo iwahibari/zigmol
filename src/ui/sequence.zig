@@ -1,8 +1,8 @@
 //! Sequence panel (docs/SPEC.md §5): one block per chain. The header has a fold
 //! chevron (sequence only), a tri-state checkbox (whole-chain selection), the chain
 //! color swatch, name and residue count, and an eye that hides / shows the chain in
-//! 3D (the sequence stays). Polymer residues are one-letter cells, 50 / 25 / 10 per
-//! row depending on the dock width, with the secondary structure as background and
+//! 3D (the sequence stays). Polymer residues are one-letter cells of a fixed size (as
+//! many per row as the dock width holds), with the secondary structure as background and
 //! the first residue number of each row in the left gutter; other residues (ligands,
 //! ions) are named chips after the rows. Clicks and drags issue `select` commands;
 //! the highlight comes straight from the shared selection, so 3D and sequence never
@@ -19,13 +19,13 @@ const Engine = @import("../cmd/engine.zig").Engine;
 const Picker = @import("color_picker.zig").Picker;
 const spec = @import("../cmd/spec.zig");
 
-pub const max_per_row = 50;
+/// Cell size (logical px): the density never changes, the dock width only changes the residues per row.
+pub const cell_w_px: f32 = 12;
+pub const cell_h_px: f32 = 16;
 
-/// Residues per row for the available width: 50 in a wide dock, else 25, else 10.
+/// Residues per row for the available width.
 pub fn pickPerRow(avail_w: f32, scale: f32) usize {
-    if (avail_w / 50 >= 11 * scale) return 50;
-    if (avail_w / 25 >= 10 * scale) return 25;
-    return 10;
+    return @max(1, @as(usize, @intFromFloat(@floor(avail_w / (cell_w_px * scale)))));
 }
 
 pub const DragState = struct {
@@ -146,9 +146,9 @@ fn splitResidues(m: *const Structure, ch: *const structure.Chain, polymer: *std.
     }
 }
 
-/// Selection verb for a click: plain replaces, ctrl adds or (when already selected) subtracts.
+/// Selection verb for a click: an already selected residue is deselected, ctrl adds, plain replaces.
 fn selectVerb(ctrl: bool, already: bool) []const u8 {
-    return if (ctrl and already) "select subtract" else if (ctrl) "select add" else "select";
+    return if (already) "select subtract" else if (ctrl) "select add" else "select";
 }
 
 /// Tri-state checkbox (14 px): empty / dash / check. Returns true when clicked.
@@ -177,7 +177,7 @@ fn checkbox(id: [:0]const u8, pos: w.Vec2, state: Tri, scale: f32) bool {
 
 /// Named residue chip ("HEM 201") with a color dot; `on` = selected. Returns the click.
 fn residueChip(id: [:0]const u8, pos: w.Vec2, label: []const u8, dot: theme.Rgb, on: bool, scale: f32) struct { clicked: bool, x1: f32 } {
-    const h = 20 * scale;
+    const h = 18 * scale;
     const tw = w.textSize(label).x;
     const width = 7 * scale + 7 * scale + 5 * scale + tw + 7 * scale;
     c.igSetCursorScreenPos(pos);
@@ -215,11 +215,11 @@ pub fn draw(ctx: *Context) void {
     const grid_x0 = x0 + gutter_w;
     const grid_w = @max(avail_w - gutter_w, 10 * s);
     const per_row = pickPerRow(grid_w, s);
-    const cell_w = grid_w / @as(f32, @floatFromInt(per_row));
-    const cell_h = 20 * s;
-    const row_pitch = cell_h + 3 * s;
+    const cell_w = cell_w_px * s;
+    const cell_h = cell_h_px * s;
+    const row_pitch = cell_h + 2 * s;
     const header_h = 24 * s;
-    const chip_h = 20 * s;
+    const chip_h = 18 * s;
     const dl = c.igGetWindowDrawList();
     const mouse = io_shim.mousePos();
     const ctrl = io_shim.zm_io_key_ctrl();
@@ -312,7 +312,7 @@ pub fn draw(ctx: *Context) void {
             var hover_idx: ?usize = null;
             if (rows > 0) {
                 c.igSetCursorScreenPos(w.v2(grid_x0, grid_y0));
-                _ = c.igInvisibleButton(w.fmtZ(&id_buf, "##seq-{d}-{d}", .{ mi, ci }), w.v2(grid_w, grid_h), 0);
+                _ = c.igInvisibleButton(w.fmtZ(&id_buf, "##seq-{d}-{d}", .{ mi, ci }), w.v2(cell_w * @as(f32, @floatFromInt(per_row)), grid_h), 0);
                 const hovered = c.igIsItemHovered(0);
                 const active = c.igIsItemActive();
                 if (hovered or active) {
