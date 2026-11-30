@@ -114,10 +114,14 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 <div style="display: flex; flex-direction: column; gap: 14px; padding: 10px">
 <sc-for list="{{chains}}" as="c" hint-placeholder-count="2">
 <div>
-<div style="display: flex; gap: 8px; align-items: center; margin-bottom: 2px">
+<div style="display: flex; gap: 8px; align-items: center; height: 24px; margin-bottom: 2px">
+<button type="button" class="ib" aria-label="配列を折りたたむ" style="width: 18px; height: 20px"><svg aria-hidden="true" width="12" height="12" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"></path></svg></button>
+<button type="button" aria-label="鎖 {{c.name}} 全体を選択" style="width: 14px; height: 14px; padding: 0; box-sizing: border-box; border: 1px solid #8a8a8a; border-radius: 2px; background: #1e1e1e"></button>
 <button type="button" class="sw" aria-label="{{c.pickLabel}}" sc-camel-on-click="{{c.pickColor}}" style="width: 12px; height: 12px; background: {{c.color}}"></button>
-<span>Chain {{c.name}}</span>
-<span style="color: #b0b0b0; font-size: 11px">100 residues</span>
+<span style="font-weight: 500">{{c.name}}</span>
+<span style="color: #8f8f8f; font-size: 11px; font-family: 'JetBrains Mono', monospace">100</span>
+<span style="flex: 1"></span>
+<button type="button" class="ib" aria-label="3D で鎖 {{c.name}} を表示/非表示" style="width: 24px; height: 20px"><svg aria-hidden="true" width="15" height="15" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z"></path><circle cx="8" cy="8" r="2"></circle></svg></button>
 </div>
 <sc-for list="{{c.lines}}" as="ln" hint-placeholder-count="4">
 <div style="margin-top: 2px; font-family: 'JetBrains Mono', monospace">
@@ -131,11 +135,9 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 </sc-for>
 </div>
 </sc-for>
-<div style="display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; color: #b0b0b0; font-size: 11px">
-<span style="display: inline-flex; align-items: center; gap: 5px"><span style="width: 9px; height: 9px; background: #0b7a7a"></span>helix</span>
-<span style="display: inline-flex; align-items: center; gap: 5px"><span style="width: 9px; height: 9px; background: #a3229a"></span>strand</span>
-<span style="display: inline-flex; align-items: center; gap: 5px"><span style="width: 9px; height: 9px; background: {{accent}}"></span>selected</span>
-<button type="button" class="btn" sc-camel-on-click="{{clearSel}}" style="margin-left: auto">select clear</button>
+<div style="display: flex; gap: 4px; margin-left: 30px">
+<button type="button" class="chip" style="height: 20px; gap: 5px; font-family: 'JetBrains Mono', monospace; font-size: 11px"><span style="width: 7px; height: 7px; border-radius: 50%; background: #ff5b5b"></span>HEM 201</button>
+<button type="button" class="chip" style="height: 20px; gap: 5px; font-family: 'JetBrains Mono', monospace; font-size: 11px"><span style="width: 7px; height: 7px; border-radius: 50%; background: #e5c07b"></span>SO4 301</button>
 </div>
 </div>
 </sc-if>

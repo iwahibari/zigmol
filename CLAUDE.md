@@ -55,6 +55,11 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   持たない（render.ambient_occlusion / render.outline は廃止）。欠損残基（structure.chainGaps：残基番号の飛び、または
   CA 間 4.5 Å 超）はオーバーレイ slot 2 の破線でつなぐ（app.syncGaps）。破線・計測線・プラグインの線は両端にフタのある閉じた
   筒（overlay.addTube。オーバーレイは背面カリングなしなので、開いた筒だと中が見える）。
+- sequence パネル（src/ui/sequence.zig）: 鎖ごとに見出し（折りたたみの山形＝配列だけ畳む、三値チェックボックス＝
+  `select add|subtract #n/X`、色の見本、名前、残基数、右端の目＝`hide #n/X` / `show #n/X <repr>`。隠す前の表示法は
+  State.remembered に覚え、無ければ cartoon か sticks）。ポリマー残基は 1 文字のマスで二次構造を背景色に、行頭の
+  溝に先頭の残基番号。非ポリマー（リガンド・イオン、水以外）は行の後に「HEM 201」のチップ（クリックで select）。
+  3D で隠しても配列は消えない。確認は --ui sequence と --drag（座標は論理 px、ImGui px = 論理 px × ui.scale）。
 - 二次構造は src/core/ss.zig: ファイルの記述がなければ DSSP（橋→はしご・バルジ→E/B、n ターン→H/G/I、T、S）。
   residue.ss_code に文字、residue.ss は描画用（H/G/I→helix、E→strand）。cartoon は既定で Cα を通る
   （`set cartoon trace off` で従来の平滑化）。cartoon の断面頂点（cartoon.resample）は弧長＋曲がり角（turn_weight）で配り、

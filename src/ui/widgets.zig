@@ -297,6 +297,8 @@ pub const Icon = enum {
     check,
     close,
     chevron_down,
+    chevron_right,
+    eye_off, // eye with a slash (hidden in 3D)
     minimize,
     maximize,
     prompt, // ">_" command line
@@ -384,6 +386,15 @@ pub fn icon(dl: [*c]c.ImDrawList, which: Icon, pos: Vec2, size: f32, col: c.ImU3
         .chevron_down => {
             c.ImDrawList_AddLine(dl, p.at(4, 6.5), p.at(8, 10.5), col, th, 0);
             c.ImDrawList_AddLine(dl, p.at(8, 10.5), p.at(12, 6.5), col, th, 0);
+        },
+        .chevron_right => {
+            c.ImDrawList_AddLine(dl, p.at(6.5, 4), p.at(10.5, 8), col, th, 0);
+            c.ImDrawList_AddLine(dl, p.at(10.5, 8), p.at(6.5, 12), col, th, 0);
+        },
+        .eye_off => {
+            const pts = [_]Vec2{ p.at(1.5, 8), p.at(3.5, 5.3), p.at(8, 3.5), p.at(12.5, 5.3), p.at(14.5, 8), p.at(12.5, 10.7), p.at(8, 12.5), p.at(3.5, 10.7), p.at(1.5, 8) };
+            c.ImDrawList_AddPolyline(dl, &pts, pts.len, col, th, 0);
+            c.ImDrawList_AddLine(dl, p.at(3, 13), p.at(13, 3), col, th, 0);
         },
         .prompt => {
             c.ImDrawList_AddLine(dl, p.at(2.5, 4.5), p.at(6.5, 8), col, th, 0);
