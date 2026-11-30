@@ -402,7 +402,7 @@ fn cmdOpen(ctx: *Context, args: *Args) RunError!Result {
     }
     log.info("open {s}: read {d:.0} ms, parse {d:.0} ms, bonds {d:.0} ms", .{ tok.text, timing.read_ms, timing.parse_ms, timing.bonds_ms });
     return ctx.ok(s.atomCount(), "#{d} {s}: {d} atoms, {d} residues, {d} chains, {d} bonds, {d} frame(s)", .{
-        index + 1, s.name, s.atomCount(), s.residues.len, s.chains.len, s.bonds.len, s.frames.len,
+        index + 1, s.name, s.atomCount(), s.residues.len, s.chains.len, s.bonds.len, s.frameCount(),
     });
 }
 
@@ -435,12 +435,10 @@ fn openSession(ctx: *Context, tok: @import("engine.zig").Token) RunError!Result 
         if (session.applyModel(ms, s)) restyled += 1 else log.warn("session: {s} has {d} atoms now, {d} when saved — default style applied", .{ ms.source, s.atomCount(), ms.atoms });
         if (ms.trajectory.len > 0) {
             if (trajectory.detect(ms.trajectory)) |fmt| {
-                if (trajectory.readFile(eng.gpa, eng.io, ms.trajectory, fmt, s.atomCount())) |*t| {
-                    var tt = t.*;
-                    defer tt.deinit(eng.gpa);
-                    trajectory.attach(s, &tt) catch {};
+                if (trajectory.Lazy.open(eng.gpa, eng.io, ms.trajectory, fmt, s.atomCount(), .{})) |lz| {
+                    trajectory.attachLazy(s, lz) catch lz.deinit();
                     s.trajectory_source = s.allocator().dupe(u8, ms.trajectory) catch "";
-                    if (s.frames.len > 0) s.current_frame = @min(ms.frame, @as(u32, @intCast(s.frames.len - 1)));
+                    s.current_frame = @min(ms.frame, @as(u32, @intCast(s.frameCount() - 1)));
                 } else |e| log.warn("session: cannot read trajectory '{s}': {s}", .{ ms.trajectory, @errorName(e) });
             }
         }
@@ -457,19 +455,21 @@ fn openTrajectory(ctx: *Context, tok: @import("engine.zig").Token, fmt: trajecto
     const eng = ctx.engine;
     try ctx.requireModels();
     const s = eng.scene.models.items[eng.scene.models.items.len - 1];
-    var t = trajectory.readFile(eng.gpa, eng.io, tok.text, fmt, s.atomCount()) catch |e| {
+    const lz = trajectory.Lazy.open(eng.gpa, eng.io, tok.text, fmt, s.atomCount(), .{}) catch |e| {
         if (e == error.AtomCountMismatch) return ctx.fail(tok.pos, "'{s}' has a different atom count than #{d} ({d} atoms)", .{ tok.text, eng.scene.models.items.len, s.atomCount() });
         return ctx.fail(tok.pos, "cannot read '{s}': {s}", .{ tok.text, @errorName(e) });
     };
-    defer t.deinit(eng.gpa);
-    trajectory.attach(s, &t) catch |e| return ctx.fail(null, "cannot attach: {s}", .{@errorName(e)});
+    trajectory.attachLazy(s, lz) catch |e| {
+        lz.deinit();
+        return ctx.fail(null, "cannot attach: {s}", .{@errorName(e)});
+    };
     s.trajectory_source = s.allocator().dupe(u8, tok.text) catch return error.OutOfMemory;
     eng.s.playback.pos = 0;
     eng.s.playback.playing = false;
     eng.setFrame(0);
     eng.clearHistory();
     eng.models_changed = true;
-    return ctx.ok(s.atomCount(), "trajectory {s}: {d} frames for #{d} ({d} atoms)", .{ tok.text, s.frames.len, eng.scene.models.items.len, s.atomCount() });
+    return ctx.ok(s.atomCount(), "trajectory {s}: {d} frames for #{d} ({d} atoms, {d} MB cached)", .{ tok.text, s.frameCount(), eng.scene.models.items.len, s.atomCount(), lz.memoryBytes() >> 20 });
 }
 
 fn cmdFrame(ctx: *Context, args: *Args) RunError!Result {

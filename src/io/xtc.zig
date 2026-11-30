@@ -17,27 +17,79 @@ const magicints = [_]u32{
 };
 const first_idx: usize = 9;
 
+/// Scratch lists reused across frames (no allocation per frame once sized).
+pub const Scratch = struct {
+    bytes: std.ArrayList(u8) = .empty,
+    ints: std.ArrayList(i32) = .empty,
+
+    pub fn deinit(sc: *Scratch, a: std.mem.Allocator) void {
+        sc.bytes.deinit(a);
+        sc.ints.deinit(a);
+    }
+};
+
+/// One frame's fixed header: magic, atoms, step, time, box.
+const FrameHead = struct { natoms: usize, time: f32 };
+
+fn readHead(r: *std.Io.Reader) Error!?FrameHead {
+    const magic = traj.readI32(r, .big) catch |e| if (e == error.Truncated) return null else return e;
+    if (magic != magic_number) return error.BadMagic;
+    const natoms_i = try traj.readI32(r, .big);
+    if (natoms_i <= 0) return error.BadHeader;
+    _ = try traj.readI32(r, .big); // step
+    const time = try traj.readF32(r, .big);
+    try traj.skip(r, 9 * 4); // box
+    return .{ .natoms = @intCast(natoms_i), .time = time };
+}
+
+pub const FrameInfo = struct { natoms: usize, time: f32, len: u64 };
+
+/// Read one frame's headers and skip its payload; returns its atom count, time and total
+/// byte length (null at the end of the stream). Used to index a file for lazy loading.
+pub fn scanFrame(r: *std.Io.Reader) Error!?FrameInfo {
+    const head = (try readHead(r)) orelse return null;
+    const n = head.natoms;
+    var len: u64 = 52; // magic, atoms, step, time, box
+    const lsize = try traj.readI32(r, .big);
+    len += 4;
+    if (lsize < 0 or @as(usize, @intCast(lsize)) != n) return error.BadHeader;
+    if (n <= 9) {
+        try traj.skip(r, 12 * n);
+        len += 12 * @as(u64, n);
+    } else {
+        try traj.skip(r, 4 + 24 + 4); // precision, minint, maxint, smallidx
+        const nbytes_i = try traj.readI32(r, .big);
+        if (nbytes_i < 0) return error.BadHeader;
+        const padded: u64 = (@as(u64, @intCast(nbytes_i)) + 3) & ~@as(u64, 3);
+        try traj.skip(r, padded);
+        len += 32 + 4 + padded;
+    }
+    return .{ .natoms = n, .time = head.time, .len = len };
+}
+
+/// Decode one frame (its complete bytes) into `out` (Å); returns the frame time.
+pub fn decodeFrame(a: std.mem.Allocator, bytes: []const u8, out: []f32, sc: *Scratch) Error!f32 {
+    var r = std.Io.Reader.fixed(bytes);
+    const head = (try readHead(&r)) orelse return error.Truncated;
+    if (out.len != 3 * head.natoms) return error.AtomCountMismatch;
+    try readCoords(a, &r, head.natoms, out, &sc.bytes, &sc.ints);
+    for (out) |*v| v.* *= 10.0; // nm -> Å
+    return head.time;
+}
+
 pub fn read(a: std.mem.Allocator, r: *std.Io.Reader, t: *Trajectory) Error!void {
-    var scratch: std.ArrayList(u8) = .empty;
-    defer scratch.deinit(a);
-    var ints: std.ArrayList(i32) = .empty;
-    defer ints.deinit(a);
+    var sc: Scratch = .{};
+    defer sc.deinit(a);
     while (true) {
-        const magic = traj.readI32(r, .big) catch |e| if (e == error.Truncated) break else return e;
-        if (magic != magic_number) return error.BadMagic;
-        const natoms_i = try traj.readI32(r, .big);
-        if (natoms_i <= 0) return error.BadHeader;
-        const n: usize = @intCast(natoms_i);
+        const head = (try readHead(r)) orelse break;
+        const n = head.natoms;
         if (t.atoms == 0) t.atoms = n else if (t.atoms != n) return error.BadHeader;
-        _ = try traj.readI32(r, .big); // step
-        const time = try traj.readF32(r, .big);
-        try traj.skip(r, 9 * 4); // box
         const frame = try a.alloc(f32, 3 * n);
         errdefer a.free(frame);
-        try readCoords(a, r, n, frame, &scratch, &ints);
+        try readCoords(a, r, n, frame, &sc.bytes, &sc.ints);
         for (frame) |*v| v.* *= 10.0; // nm -> Å
         try t.frames.append(a, frame);
-        try t.times.append(a, time);
+        try t.times.append(a, head.time);
     }
     if (t.frames.items.len == 0) return error.Truncated;
 }
@@ -258,4 +310,25 @@ test "xtc frames and times" {
     try std.testing.expectEqual(@as(usize, 501), t.frames.items.len);
     try std.testing.expect(t.times.items[1] > t.times.items[0]);
     try std.testing.expect(@abs(t.frames.items[0][0] - 4.29) < 0.05);
+    // scanning finds the same frames; decoding one from its bytes matches the stream
+    var r2 = std.Io.Reader.fixed(fixtures.ala2_xtc);
+    var off: u64 = 0;
+    var count: usize = 0;
+    var off_300: u64 = 0;
+    var len_300: u64 = 0;
+    while (try scanFrame(&r2)) |fi| {
+        if (count == 300) {
+            off_300 = off;
+            len_300 = fi.len;
+        }
+        off += fi.len;
+        count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 501), count);
+    try std.testing.expectEqual(@as(u64, fixtures.ala2_xtc.len), off);
+    var sc: Scratch = .{};
+    defer sc.deinit(std.testing.allocator);
+    var out: [66]f32 = undefined;
+    _ = try decodeFrame(std.testing.allocator, fixtures.ala2_xtc[off_300 .. off_300 + len_300], &out, &sc);
+    try std.testing.expectEqualSlices(f32, t.frames.items[300], &out);
 }

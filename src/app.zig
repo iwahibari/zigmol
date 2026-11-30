@@ -523,6 +523,7 @@ pub const App = struct {
     /// coordinates) and start 60 fps playback, so `--bench` measures trajectory playback.
     fn synthesizeFrames(self: *App, n: u32) !void {
         for (self.scene.models.items) |m| {
+            m.detachTrajectory();
             const a = m.allocator();
             const base = m.frames[0];
             const frames = try a.alloc([]f32, n);
@@ -796,10 +797,10 @@ pub const App = struct {
             const playing = self.engine.s.playback.playing;
             for (self.scene.models.items, 0..) |m, i| {
                 var coords: []const f32 = m.coords();
-                if (frac > 0 and m.frames.len > 1) {
+                if (frac > 0 and m.frameCount() > 1) {
                     // interpolated playback: blend toward the next frame in a scratch buffer
-                    const a = m.frames[m.current_frame];
-                    const b = m.frames[(m.current_frame + 1) % m.frames.len];
+                    const a = m.frameCoords(m.current_frame);
+                    const b = m.frameCoords((m.current_frame + 1) % m.frameCount());
                     try self.lerp_buf.resize(self.gpa, a.len);
                     for (self.lerp_buf.items, a, b) |*o, x, y| o.* = x + (y - x) * frac;
                     coords = self.lerp_buf.items;

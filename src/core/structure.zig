@@ -66,8 +66,10 @@ pub const Structure = struct {
     name: []const u8 = "",
     /// Source file path or PDB id (for the terminal's working directory and the HUD).
     source: []const u8 = "",
-    /// Trajectory file attached with `open x.xtc` ("" = none); frames come from it.
+    /// Trajectory file attached with `open x.xtc` ("" = none).
     trajectory_source: []const u8 = "",
+    /// Frames read on demand from that file (null = `frames` holds everything).
+    traj: ?*@import("../io/trajectory.zig").Lazy = null,
 
     chains: []Chain = &.{},
     residues: []Residue = &.{},
@@ -100,8 +102,35 @@ pub const Structure = struct {
     }
 
     pub fn deinit(self: *Structure) void {
+        if (self.traj) |t| t.deinit();
         self.arena.deinit();
         self.* = undefined;
+    }
+
+    /// Frames available (1 for a static structure).
+    pub fn frameCount(self: *const Structure) usize {
+        return if (self.traj) |t| t.frame_count else self.frames.len;
+    }
+
+    /// Coordinates of frame `k` (lazily read for on-disk trajectories; main thread only).
+    pub fn frameCoords(self: *const Structure, k: usize) []f32 {
+        if (self.traj) |t| {
+            if (t.frame(k)) |f| return f else |e| {
+                if (!t.failed) {
+                    t.failed = true;
+                    @import("../log.zig").err("trajectory: cannot read frame {d}: {s}", .{ k + 1, @errorName(e) });
+                }
+                return self.frames[0];
+            }
+        }
+        return self.frames[@min(k, self.frames.len - 1)];
+    }
+
+    /// Drop an attached on-disk trajectory (the file's own frames remain).
+    pub fn detachTrajectory(self: *Structure) void {
+        if (self.traj) |t| t.deinit();
+        self.traj = null;
+        self.current_frame = 0;
     }
 
     pub fn allocator(self: *Structure) std.mem.Allocator {
@@ -113,7 +142,7 @@ pub const Structure = struct {
     }
 
     pub fn coords(self: *const Structure) []f32 {
-        return self.frames[self.current_frame];
+        return self.frameCoords(self.current_frame);
     }
 
     pub fn atomPos(self: *const Structure, i: usize) [3]f32 {

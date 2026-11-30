@@ -1,8 +1,9 @@
 //! NetCDF trajectories (AMBER convention): classic NetCDF-3 files (CDF-1, CDF-2 with
 //! 64-bit offsets, CDF-5) read without a NetCDF library. The header lists dimensions,
 //! attributes and variables; `coordinates(frame, atom, spatial)` is a record variable,
-//! so each frame is one record of all record variables interleaved. Values are
-//! big-endian f32 in Å; `time` (ps) is picked up when present.
+//! so each frame is one record of all record variables interleaved: frame k's
+//! coordinates start at `coord_begin + k * recsize`. Values are big-endian f32 in Å;
+//! `time` (ps) is picked up when present.
 const std = @import("std");
 const traj = @import("trajectory.zig");
 const Trajectory = traj.Trajectory;
@@ -24,54 +25,67 @@ const Var = struct {
     record: bool,
 };
 
+pub const Header = struct {
+    natoms: usize,
+    /// Records in the file (null = streaming / unknown: read until the data ends).
+    nrecs: ?u64,
+    /// Byte offset of frame 0's coordinates and the stride between frames.
+    coord_begin: u64,
+    recsize: u64,
+    /// `time` record variable: offset of record 0 and whether it is a double.
+    time_begin: ?u64,
+    time_double: bool,
+    /// Bytes the header occupied (the reader is positioned here afterwards).
+    end: u64,
+
+    pub fn frameBytes(h: Header) u64 {
+        return 12 * @as(u64, h.natoms);
+    }
+};
+
 fn typeSize(t: u32) Error!u64 {
     return switch (t) {
-        1, 2 => 1, // byte, char
-        3 => 2, // short
-        4, 5 => 4, // int, float
-        6 => 8, // double
-        7 => 1, // ubyte
-        8 => 2, // ushort
-        9, 10 => 4, // uint, int64? (CDF-5: 9 = uint, 10 = int64)
-        11 => 8, // uint64
+        1, 2, 7 => 1, // byte, char, ubyte
+        3, 8 => 2, // short, ushort
+        4, 5, 9 => 4, // int, float, uint
+        6, 10, 11 => 8, // double, int64, uint64
         else => error.Unsupported,
     };
 }
 
-/// Header parser over a reader; tracks the byte position so data can be reached by skipping.
-const Header = struct {
+/// Header parser over a reader; tracks the byte position.
+const Parser = struct {
     r: *std.Io.Reader,
     pos: u64 = 0,
     offset64: bool,
     cdf5: bool,
 
-    fn u32v(h: *Header) Error!u32 {
+    fn u32v(h: *Parser) Error!u32 {
         h.pos += 4;
         return traj.readU32(h.r, .big);
     }
-    fn u64v(h: *Header) Error!u64 {
+    fn u64v(h: *Parser) Error!u64 {
         h.pos += 8;
         const b = h.r.takeArray(8) catch |e| return traj.mapErr(e);
         return std.mem.readInt(u64, b, .big);
     }
     /// A count field: 32-bit in CDF-1/2, 64-bit in CDF-5.
-    fn count(h: *Header) Error!u64 {
+    fn count(h: *Parser) Error!u64 {
         return if (h.cdf5) try h.u64v() else try h.u32v();
     }
-    fn skipBytes(h: *Header, n: u64) Error!void {
+    fn skipBytes(h: *Parser, n: u64) Error!void {
         h.pos += n;
         try traj.skip(h.r, n);
     }
-    fn name(h: *Header, a: std.mem.Allocator) Error![]const u8 {
+    fn name(h: *Parser, a: std.mem.Allocator) Error![]const u8 {
         const n = try h.count();
         const buf = try a.alloc(u8, @intCast(n));
         h.r.readSliceAll(buf) catch |e| return traj.mapErr(e);
         h.pos += n;
-        const pad = (4 - n % 4) % 4;
-        try h.skipBytes(pad);
+        try h.skipBytes((4 - n % 4) % 4);
         return buf;
     }
-    fn attrs(h: *Header) Error!void {
+    fn attrs(h: *Parser) Error!void {
         const tag = try h.u32v();
         const n = try h.count();
         if (tag != nc_attribute and !(tag == 0 and n == 0)) return error.BadHeader;
@@ -86,7 +100,8 @@ const Header = struct {
     }
 };
 
-pub fn read(a: std.mem.Allocator, r: *std.Io.Reader, t: *Trajectory) Error!void {
+/// Parse the header (dimensions, attributes, variables); the reader stops at its end.
+pub fn readHeader(a: std.mem.Allocator, r: *std.Io.Reader) Error!Header {
     var arena_state = std.heap.ArenaAllocator.init(a);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -95,11 +110,10 @@ pub fn read(a: std.mem.Allocator, r: *std.Io.Reader, t: *Trajectory) Error!void 
     if (!std.mem.eql(u8, magic[0..3], "CDF")) return error.BadMagic;
     const version = magic[3];
     if (version != 1 and version != 2 and version != 5) return error.Unsupported;
-    var h: Header = .{ .r = r, .pos = 4, .offset64 = version >= 2, .cdf5 = version == 5 };
+    var h: Parser = .{ .r = r, .pos = 4, .offset64 = version >= 2, .cdf5 = version == 5 };
     const numrecs_raw = try h.count();
     const streaming = if (h.cdf5) numrecs_raw == std.math.maxInt(u64) else numrecs_raw == 0xffffffff;
 
-    // dimensions
     const dtag = try h.u32v();
     const ndims = try h.count();
     if (dtag != nc_dimension and !(dtag == 0 and ndims == 0)) return error.BadHeader;
@@ -108,8 +122,7 @@ pub fn read(a: std.mem.Allocator, r: *std.Io.Reader, t: *Trajectory) Error!void 
         d.name = try h.name(arena);
         d.len = try h.count();
     }
-    try h.attrs(); // global attributes
-    // variables
+    try h.attrs();
     const vtag = try h.u32v();
     const nvars = try h.count();
     if (vtag != nc_variable and !(vtag == 0 and nvars == 0)) return error.BadHeader;
@@ -126,7 +139,7 @@ pub fn read(a: std.mem.Allocator, r: *std.Io.Reader, t: *Trajectory) Error!void 
         v.nc_type = try h.u32v();
         v.vsize = try h.count();
         v.begin = if (h.offset64) try h.u64v() else try h.u32v();
-        v.record = vd.len > 0 and dims[vd[0]].len == 0;
+        v.record = vd.len > 0 and vd[0] < dims.len and dims[vd[0]].len == 0;
         if (v.record) {
             recsize += v.vsize;
             nrecvars += 1;
@@ -145,48 +158,67 @@ pub fn read(a: std.mem.Allocator, r: *std.Io.Reader, t: *Trajectory) Error!void 
     }
     const cv = coords orelse return error.BadHeader;
     if (!cv.record or cv.dims.len != 3 or cv.nc_type != nc_float) return error.Unsupported;
+    if (cv.dims[1] >= dims.len or cv.dims[2] >= dims.len) return error.BadHeader;
     const natoms = dims[cv.dims[1]].len;
-    const spatial = dims[cv.dims[2]].len;
-    if (spatial != 3 or natoms == 0) return error.Unsupported;
-    const n: usize = @intCast(natoms);
-    t.atoms = n;
-    const frame_bytes: u64 = 12 * natoms;
-    const nrecs: u64 = if (streaming) std.math.maxInt(u64) else numrecs_raw;
-    if (!streaming) try t.frames.ensureTotalCapacity(a, @intCast(nrecs));
-
-    // the data: walk record by record; within a record, time and coordinates in file order
+    if (dims[cv.dims[2]].len != 3 or natoms == 0) return error.Unsupported;
     const tv_ok = if (time_var) |tv| tv.record and tv.dims.len == 1 and (tv.nc_type == nc_float or tv.nc_type == nc_double) else false;
+    return .{
+        .natoms = @intCast(natoms),
+        .nrecs = if (streaming) null else numrecs_raw,
+        .coord_begin = cv.begin,
+        .recsize = recsize,
+        .time_begin = if (tv_ok) time_var.?.begin else null,
+        .time_double = tv_ok and time_var.?.nc_type == nc_double,
+        .end = h.pos,
+    };
+}
+
+/// Decode one frame's coordinates (big-endian f32, `frameBytes` bytes) into `out`.
+pub fn decodeFrame(h: Header, bytes: []const u8, out: []f32) Error!void {
+    if (bytes.len < h.frameBytes() or out.len != 3 * h.natoms) return error.Truncated;
+    for (out, 0..) |*v, i| v.* = @bitCast(std.mem.readInt(u32, bytes[4 * i ..][0..4], .big));
+}
+
+pub fn read(a: std.mem.Allocator, r: *std.Io.Reader, t: *Trajectory) Error!void {
+    const h = try readHeader(a, r);
+    const n = h.natoms;
+    t.atoms = n;
+    if (h.nrecs) |nr| try t.frames.ensureTotalCapacity(a, @intCast(nr));
+    const nrecs: u64 = h.nrecs orelse std.math.maxInt(u64);
+    var pos = h.end;
+    const buf = try a.alloc(u8, @intCast(h.frameBytes()));
+    defer a.free(buf);
     var rec: u64 = 0;
     outer: while (rec < nrecs) : (rec += 1) {
-        const coord_at = cv.begin + rec * recsize;
-        const time_at: u64 = if (tv_ok) time_var.?.begin + rec * recsize else std.math.maxInt(u64);
+        const coord_at = h.coord_begin + rec * h.recsize;
+        const time_at: u64 = if (h.time_begin) |tb| tb + rec * h.recsize else std.math.maxInt(u64);
         var got_coords = false;
         for (0..2) |pass| {
             // pass 0: whichever comes first in the record, pass 1: the other
             const want_time = (pass == 0) == (time_at < coord_at);
             if (want_time) {
-                if (!tv_ok) continue;
-                if (time_at < h.pos) return error.BadHeader;
-                traj.skip(r, time_at - h.pos) catch |e| if (e == error.Truncated) break :outer else return e;
-                h.pos = time_at;
-                const tv = time_var.?;
-                const tval: f32 = if (tv.nc_type == nc_float)
+                if (h.time_begin == null) continue;
+                if (time_at < pos) return error.BadHeader;
+                traj.skip(r, time_at - pos) catch |e| if (e == error.Truncated) break :outer else return e;
+                pos = time_at;
+                const tval: f32 = if (!h.time_double)
                     traj.readF32(r, .big) catch |e| if (e == error.Truncated) break :outer else return e
                 else
                     @floatCast(traj.readF64(r, .big) catch |e| if (e == error.Truncated) break :outer else return e);
-                h.pos += if (tv.nc_type == nc_float) 4 else 8;
+                pos += if (!h.time_double) 4 else 8;
                 try t.times.append(a, tval);
             } else {
-                if (coord_at < h.pos) return error.BadHeader;
-                traj.skip(r, coord_at - h.pos) catch |e| if (e == error.Truncated) break :outer else return e;
-                h.pos = coord_at;
-                const frame = try a.alloc(f32, 3 * n);
-                traj.readF32Slice(r, frame, .big) catch |e| {
-                    a.free(frame);
-                    if (e == error.Truncated) break :outer;
-                    return e;
+                if (coord_at < pos) return error.BadHeader;
+                traj.skip(r, coord_at - pos) catch |e| if (e == error.Truncated) break :outer else return e;
+                pos = coord_at;
+                r.readSliceAll(buf) catch |e| {
+                    if (e == error.EndOfStream) break :outer;
+                    return traj.mapErr(e);
                 };
-                h.pos += frame_bytes;
+                pos += h.frameBytes();
+                const frame = try a.alloc(f32, 3 * n);
+                errdefer a.free(frame);
+                try decodeFrame(h, buf, frame);
                 try t.frames.append(a, frame);
                 got_coords = true;
             }
@@ -206,4 +238,5 @@ test "netcdf header and frames" {
     try std.testing.expectEqual(@as(usize, 22), t.atoms);
     try std.testing.expectEqual(@as(usize, 501), t.frames.items.len);
     try std.testing.expect(@abs(t.frames.items[0][0] - 4.29) < 0.05);
+    try std.testing.expectEqual(@as(usize, 501), t.times.items.len);
 }

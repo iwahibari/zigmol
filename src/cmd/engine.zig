@@ -435,7 +435,7 @@ pub const Engine = struct {
     /// Highest frame count among the models (1 for static structures).
     pub fn frameCount(self: *const Engine) usize {
         var n: usize = 1;
-        for (self.scene.models.items) |m| n = @max(n, m.frames.len);
+        for (self.scene.models.items) |m| n = @max(n, m.frameCount());
         return n;
     }
 
@@ -443,8 +443,8 @@ pub const Engine = struct {
     pub fn currentFrame(self: *const Engine) usize {
         var best: usize = 0;
         var best_n: usize = 0;
-        for (self.scene.models.items) |m| if (m.frames.len > best_n) {
-            best_n = m.frames.len;
+        for (self.scene.models.items) |m| if (m.frameCount() > best_n) {
+            best_n = m.frameCount();
             best = m.current_frame;
         };
         return best;
@@ -453,8 +453,8 @@ pub const Engine = struct {
     /// Show frame `frame` (clamped per model) and mark everything that follows the coordinates.
     pub fn setFrame(self: *Engine, frame: usize) void {
         for (self.scene.models.items) |m| {
-            if (m.frames.len == 0) continue;
-            m.current_frame = @intCast(@min(frame, m.frames.len - 1));
+            if (m.frameCount() == 0) continue;
+            m.current_frame = @intCast(@min(frame, m.frameCount() - 1));
         }
         self.scene.dirty.coords = true;
         self.scene.dirty.measures = true;

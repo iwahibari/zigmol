@@ -62,11 +62,225 @@ pub fn readFile(a: std.mem.Allocator, io: std.Io, path: []const u8, format: Form
 /// Replace the structure's frames with the trajectory's (copied into its arena).
 pub fn attach(s: *Structure, t: *const Trajectory) !void {
     if (t.atoms != s.atomCount()) return error.AtomCountMismatch;
+    s.detachTrajectory();
     const arena = s.allocator();
     const frames = try arena.alloc([]f32, t.frames.items.len);
     for (frames, t.frames.items) |*dst, src| dst.* = try arena.dupe(f32, src);
     s.frames = frames;
     s.current_frame = 0;
+}
+
+/// Attach an on-disk trajectory: frames are read on demand (`Lazy`). Takes ownership.
+pub fn attachLazy(s: *Structure, lz: *Lazy) !void {
+    if (lz.atoms != s.atomCount()) return error.AtomCountMismatch;
+    s.detachTrajectory();
+    s.traj = lz;
+    s.current_frame = 0;
+}
+
+// ---------------------------------------------------------------- lazy (on-demand) trajectories
+
+/// A trajectory left on disk: the file is indexed once (frame offsets), and frames are read
+/// and decoded on demand into a small cache, so memory stays at a few frames however long
+/// the file is. Positional reads (not mmap) keep it portable to Windows.
+pub const Lazy = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    file: std.Io.File,
+    format: Format,
+    atoms: usize,
+    frame_count: usize,
+    /// Byte offset of every frame (+ one past the last for XTC's variable sizes).
+    offsets: []u64,
+    /// Frame times (ps) when the format has them; empty otherwise.
+    times: []f32,
+    dcd: ?dcd.Header = null,
+    nc: ?netcdf.Header = null,
+    xtc_scratch: xtc.Scratch = .{},
+    /// Raw bytes of one frame (reused).
+    raw: []u8,
+    slots: []Slot,
+    stamp: u64 = 0,
+    /// Set after a read error so the log is not flooded.
+    failed: bool = false,
+
+    const Slot = struct { frame: u32 = std.math.maxInt(u32), stamp: u64 = 0, data: []f32 };
+
+    pub const Options = struct {
+        /// Upper bound on cached frames; memory is also capped by `cache_bytes`.
+        max_cache_frames: usize = 64,
+        cache_bytes: usize = 256 << 20,
+    };
+
+    /// Open and index `path`. `expect_atoms` must match when given.
+    pub fn open(gpa: std.mem.Allocator, io: std.Io, path: []const u8, format: Format, expect_atoms: ?usize, opts: Options) !*Lazy {
+        const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+        errdefer file.close(io);
+        const size = try file.length(io);
+        const buf = try gpa.alloc(u8, 1 << 20);
+        defer gpa.free(buf);
+        var fr = file.reader(io, buf);
+        const r = &fr.interface;
+
+        var offsets: std.ArrayList(u64) = .empty;
+        errdefer offsets.deinit(gpa);
+        var times: std.ArrayList(f32) = .empty;
+        errdefer times.deinit(gpa);
+        var atoms: usize = 0;
+        var dcd_h: ?dcd.Header = null;
+        var nc_h: ?netcdf.Header = null;
+        switch (format) {
+            .dcd => {
+                const h = try dcd.readHeader(r);
+                atoms = h.natoms;
+                if (h.frame_bytes == 0) return error.BadHeader;
+                const n: u64 = (size -| h.data_start) / h.frame_bytes;
+                try offsets.ensureTotalCapacity(gpa, @intCast(n + 1));
+                for (0..@intCast(n + 1)) |k| offsets.appendAssumeCapacity(h.data_start + @as(u64, k) * h.frame_bytes);
+                dcd_h = h;
+            },
+            .netcdf => {
+                const h = try netcdf.readHeader(gpa, r);
+                atoms = h.natoms;
+                if (h.recsize == 0) return error.BadHeader;
+                var n: u64 = h.nrecs orelse (size -| h.coord_begin) / h.recsize;
+                // trust the file length over a stale record count
+                while (n > 0 and h.coord_begin + (n - 1) * h.recsize + h.frameBytes() > size) n -= 1;
+                try offsets.ensureTotalCapacity(gpa, @intCast(n + 1));
+                for (0..@intCast(n + 1)) |k| offsets.appendAssumeCapacity(h.coord_begin + @as(u64, k) * h.recsize);
+                if (h.time_begin) |tb| {
+                    try times.ensureTotalCapacity(gpa, @intCast(n));
+                    var tbuf: [8]u8 = undefined;
+                    for (0..@intCast(n)) |k| {
+                        const at = tb + @as(u64, k) * h.recsize;
+                        const want: usize = if (h.time_double) 8 else 4;
+                        const got = try file.readPositionalAll(io, tbuf[0..want], at);
+                        if (got != want) break;
+                        times.appendAssumeCapacity(if (h.time_double) @floatCast(@as(f64, @bitCast(std.mem.readInt(u64, tbuf[0..8], .big)))) else @bitCast(std.mem.readInt(u32, tbuf[0..4], .big)));
+                    }
+                    if (times.items.len != n) times.clearRetainingCapacity();
+                }
+                nc_h = h;
+            },
+            .xtc => {
+                var off: u64 = 0;
+                try offsets.append(gpa, 0);
+                while (try xtc.scanFrame(r)) |fi| {
+                    if (atoms == 0) atoms = fi.natoms else if (atoms != fi.natoms) return error.BadHeader;
+                    off += fi.len;
+                    try offsets.append(gpa, off);
+                    try times.append(gpa, fi.time);
+                }
+            },
+        }
+        const frame_count = offsets.items.len - 1;
+        if (frame_count == 0 or atoms == 0) return error.Truncated;
+        if (expect_atoms) |n| if (n != atoms) return error.AtomCountMismatch;
+
+        const frame_bytes: usize = 12 * atoms;
+        const by_mem = @max(2, opts.cache_bytes / @max(frame_bytes, 1));
+        const nslots = @max(2, @min(opts.max_cache_frames, @min(by_mem, frame_count)));
+        const slots = try gpa.alloc(Slot, nslots);
+        var made: usize = 0;
+        errdefer for (slots[0..made]) |sl| gpa.free(sl.data);
+        for (slots) |*sl| {
+            sl.* = .{ .data = try gpa.alloc(f32, 3 * atoms) };
+            made += 1;
+        }
+        var max_raw: u64 = 0;
+        for (0..frame_count) |k| max_raw = @max(max_raw, offsets.items[k + 1] - offsets.items[k]);
+        if (format == .netcdf) max_raw = nc_h.?.frameBytes();
+        const raw = try gpa.alloc(u8, @intCast(max_raw));
+        errdefer gpa.free(raw);
+
+        const self = try gpa.create(Lazy);
+        self.* = .{
+            .gpa = gpa,
+            .io = io,
+            .file = file,
+            .format = format,
+            .atoms = atoms,
+            .frame_count = frame_count,
+            .offsets = try offsets.toOwnedSlice(gpa),
+            .times = try times.toOwnedSlice(gpa),
+            .dcd = dcd_h,
+            .nc = nc_h,
+            .raw = raw,
+            .slots = slots,
+        };
+        return self;
+    }
+
+    pub fn deinit(self: *Lazy) void {
+        const gpa = self.gpa;
+        self.file.close(self.io);
+        for (self.slots) |sl| gpa.free(sl.data);
+        gpa.free(self.slots);
+        gpa.free(self.raw);
+        gpa.free(self.offsets);
+        gpa.free(self.times);
+        self.xtc_scratch.deinit(gpa);
+        gpa.destroy(self);
+    }
+
+    /// Bytes held by the cache and the index.
+    pub fn memoryBytes(self: *const Lazy) usize {
+        return self.slots.len * 12 * self.atoms + self.raw.len + self.offsets.len * 8;
+    }
+
+    /// Coordinates of frame `k` (cached; decoded from the file on a miss). Main thread only.
+    pub fn frame(self: *Lazy, k: usize) Error![]f32 {
+        if (k >= self.frame_count) return error.Truncated;
+        self.stamp += 1;
+        var victim: usize = 0;
+        for (self.slots, 0..) |*sl, i| {
+            if (sl.frame == k) {
+                sl.stamp = self.stamp;
+                return sl.data;
+            }
+            if (sl.stamp < self.slots[victim].stamp) victim = i;
+        }
+        const sl = &self.slots[victim];
+        sl.frame = std.math.maxInt(u32);
+        const off = self.offsets[k];
+        const len: usize = @intCast(if (self.format == .netcdf) self.nc.?.frameBytes() else self.offsets[k + 1] - off);
+        const got = self.file.readPositionalAll(self.io, self.raw[0..len], off) catch return error.ReadFailed;
+        if (got != len) return error.Truncated;
+        switch (self.format) {
+            .dcd => try dcd.decodeFrame(self.dcd.?, self.raw[0..len], sl.data),
+            .netcdf => try netcdf.decodeFrame(self.nc.?, self.raw[0..len], sl.data),
+            .xtc => _ = try xtc.decodeFrame(self.gpa, self.raw[0..len], sl.data, &self.xtc_scratch),
+        }
+        sl.frame = @intCast(k);
+        sl.stamp = self.stamp;
+        return sl.data;
+    }
+};
+
+test "lazy trajectories match the in-memory readers" {
+    const fixtures = @import("fixtures");
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { path: []const u8, fmt: Format, bytes: []const u8 }{
+        .{ .path = "tests/fixtures/ala2.xtc", .fmt = .xtc, .bytes = fixtures.ala2_xtc },
+        .{ .path = "tests/fixtures/ala2.dcd", .fmt = .dcd, .bytes = fixtures.ala2_dcd },
+        .{ .path = "tests/fixtures/ala2.nc", .fmt = .netcdf, .bytes = fixtures.ala2_nc },
+    };
+    for (cases) |cs| {
+        var r = std.Io.Reader.fixed(cs.bytes);
+        var mem = try read(gpa, &r, cs.fmt, 22);
+        defer mem.deinit(gpa);
+        const lz = try Lazy.open(gpa, std.testing.io, cs.path, cs.fmt, 22, .{ .max_cache_frames = 3 });
+        defer lz.deinit();
+        try std.testing.expectEqual(@as(usize, 501), lz.frame_count);
+        try std.testing.expectEqual(@as(usize, 3), lz.slots.len);
+        // random access, with the 3-slot cache evicting along the way
+        for ([_]usize{ 0, 300, 500, 1, 300, 2, 3, 0 }) |k| {
+            try std.testing.expectEqualSlices(f32, mem.frames.items[k], try lz.frame(k));
+        }
+        if (cs.fmt != .dcd) try std.testing.expectEqual(mem.times.items.len, lz.times.len);
+        try std.testing.expectError(error.Truncated, lz.frame(501));
+    }
+    try std.testing.expectError(error.AtomCountMismatch, Lazy.open(gpa, std.testing.io, "tests/fixtures/ala2.xtc", .xtc, 23, .{}));
 }
 
 // ---------------------------------------------------------------- shared helpers

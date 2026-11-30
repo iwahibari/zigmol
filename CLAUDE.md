@@ -21,7 +21,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - 解析（M6）: measure / hbonds / contacts / align は src/core/analysis.zig の純関数を src/cmd/commands.zig から呼ぶ。
   結果表は engine.results（analysis タブ）、描画される計測は scene.measures（app.syncMeasures が破線とラベルに変換）。
 - トラジェクトリ（M7）: src/io/trajectory.zig（dcd.zig / xtc.zig / netcdf.zig、Reader からフレームごとに読む、Å）。
-  `open x.xtc|.dcd|.nc` は最後のモデルに付く（原子数一致、frames を置き換え、structure.trajectory_source）。`frame`・`play`・
+  `open x.xtc|.dcd|.nc` は最後のモデルに付く（原子数一致、structure.traj = trajectory.Lazy: ファイルを開いたまま索引を持ち、
+  frameCoords(k) が位置指定読み＋LRU キャッシュで返す。coords() はその現在フレーム。frames.len ではなく frameCount() を使う）。
+  cartoon は再生中はワーカー（render/cartoon_jobs.zig、cartoon.Source のスナップショット）で作り 1〜2 フレーム遅れで差し替え、
+  停止時は同期で元の精度に戻す。フレームが変わると scene.refreshMeasures が計測値を計算し直す。`frame`・`play`・
   `movie` は undo 対象外。再生は engine.tickPlayback（app.frame が毎フレーム呼ぶ）、補間は app.lerp_buf（確保は 1 回）、
   座標が変わると renderer.updateCoords（位置と cartoon メッシュ）。surface は再生中は作り直さない。movie は SaveRequest.frame
   付きの連番 PNG、.mp4 なら ffmpeg を起動（engine.pending_movie → app.encodeMovie）。UI は layout.drawTransport（情報行の右）。
