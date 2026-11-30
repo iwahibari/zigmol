@@ -43,7 +43,7 @@
         "src",
         "vendor",
         "assets",
-        "LICENSE",
+        "LICENSE.md",
         "README.md",
     },
 }
