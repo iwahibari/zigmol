@@ -294,7 +294,7 @@ pub const MolRenderer = struct {
         m.sphere_atoms = try self.makeStorage("sphere_atoms", std.mem.sliceAsBytes(sphere_atoms.items));
         m.bond_atoms = try self.makeStorage("bond_atoms", std.mem.sliceAsBytes(bond_atoms.items));
         m.line_atoms = try self.makeStorage("line_atoms", std.mem.sliceAsBytes(line_atoms.items));
-        try self.buildCartoon(m, s);
+        try self.buildCartoon(m, s, false);
         const info = [4]u32{ id_base, 0, 0, 0 };
         m.info = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("model_info"), .usage = c.WGPUBufferUsage_Uniform | c.WGPUBufferUsage_CopyDst, .size = 16 }) orelse return error.Buffer;
         c.wgpuQueueWriteBuffer(self.gpu.queue, m.info, 0, &info, 16);
@@ -315,8 +315,10 @@ pub const MolRenderer = struct {
         try self.updateSelectionLines(index, s);
     }
 
-    /// (Re)build the cartoon mesh buffers of `m` from the structure's current frame.
-    fn buildCartoon(self: *MolRenderer, m: *Model, s: *const Structure) !void {
+    /// (Re)build the cartoon mesh buffers of `m` from the structure's current frame. `fast`
+    /// (trajectory playback) caps the spline sampling so a rebuild fits in a frame; the full
+    /// mesh comes back with the next non-playing coordinate update.
+    fn buildCartoon(self: *MolRenderer, m: *Model, s: *const Structure, fast: bool) !void {
         if (m.mesh_vb != null) c.wgpuBufferRelease(m.mesh_vb);
         if (m.mesh_ib != null) c.wgpuBufferRelease(m.mesh_ib);
         m.mesh_vb = null;
@@ -336,6 +338,10 @@ pub const MolRenderer = struct {
         copts.thickness = self.cartoon_opts.thickness;
         copts.pipe_radius = self.cartoon_opts.pipe_radius;
         copts.trace = self.cartoon_opts.trace;
+        if (fast) {
+            copts.samples = @min(copts.samples, 4);
+            copts.ring = @min(copts.ring, 8);
+        }
         var mesh = try cartoon.build(self.gpa, s, copts);
         defer mesh.deinit(self.gpa);
         if (mesh.indices.items.len == 0) return;
@@ -348,11 +354,12 @@ pub const MolRenderer = struct {
         m.mesh_index_count = @intCast(mesh.indices.items.len);
     }
 
-    /// New coordinates for model `index` (trajectory frame): positions and the cartoon mesh.
-    pub fn updateCoords(self: *MolRenderer, index: usize, s: *const Structure, coords: []const f32) !void {
+    /// New coordinates for model `index` (trajectory frame): positions and the cartoon mesh
+    /// (coarser while `playing`).
+    pub fn updateCoords(self: *MolRenderer, index: usize, s: *const Structure, coords: []const f32, playing: bool) !void {
         self.updatePositions(index, coords);
         if (index >= self.models.items.len) return;
-        try self.buildCartoon(&self.models.items[index], s);
+        try self.buildCartoon(&self.models.items[index], s, playing);
     }
 
     /// Lines for the selected atoms that are not drawn as atoms (hidden or cartoon-only): the

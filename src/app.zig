@@ -796,7 +796,7 @@ pub const App = struct {
                     for (self.lerp_buf.items, a, b) |*o, x, y| o.* = x + (y - x) * frac;
                     coords = self.lerp_buf.items;
                 }
-                try self.renderer.updateCoords(i, m, coords);
+                try self.renderer.updateCoords(i, m, coords, self.engine.s.playback.playing);
             }
             d.coords = false;
             // surfaces follow the frame once playback is over (rebuilding every frame would never catch up)
