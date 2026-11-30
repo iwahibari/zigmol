@@ -22,6 +22,12 @@ attribution requirements. Keep this file with any redistribution.
 Fonts with Japanese glyphs (Noto Sans CJK, Yu Gothic, Meiryo, …) are read from the
 user's system at run time and are not distributed with zigmol.
 
+## Test data (not distributed with the binary)
+
+| Files | Source | License |
+| --- | --- | --- |
+| `tests/fixtures/ala2.pdb`, `ala2.xtc`, `ala2.dcd`, `ala2.nc` | mdtraj test data (`tests/data/frame0.*`): alanine dipeptide, 501 frames | LGPL-2.1 (test fixtures only; nothing from mdtraj is compiled in) |
+
 ## Headers used at build time only (`vendor/linux-sdk/include`)
 
 | Headers | License |

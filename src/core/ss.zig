@@ -421,8 +421,8 @@ fn classify(gpa: std.mem.Allocator, entries: []const Entry, acc: []const [2]Part
         if (is_turn) code[i] = 'T';
     }
 
-    // --- bends: Cα(i-2)–Cα(i)–Cα(i+2) kappa angle above 70°
-    for (2..n) |i| {
+    // --- bends: Cα(i-2)–Cα(i)–Cα(i+2) kappa angle above 70° (needs 5 residues)
+    for (2..@max(n, 2)) |i| {
         if (i + 2 >= n or code[i] != ' ') continue;
         if (!(entries[i - 1].cont and entries[i].cont and entries[i + 1].cont and entries[i + 2].cont)) continue;
         const v1 = sub(entries[i].ca, entries[i - 2].ca);

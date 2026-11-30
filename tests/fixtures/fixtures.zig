@@ -6,3 +6,9 @@ pub const crn_cif = @embedFile("1crn.cif");
 pub const f2b_cif = @embedFile("5f2b.cif");
 pub const ethanol_sdf = @embedFile("ethanol.sdf");
 pub const benzene_mol2 = @embedFile("benzene.mol2");
+/// Alanine dipeptide (22 atoms): topology and the same 501-frame trajectory in three
+/// formats, from mdtraj's test data (tests/data/frame0.*; LGPL-2.1, used for tests only).
+pub const ala2_pdb = @embedFile("ala2.pdb");
+pub const ala2_xtc = @embedFile("ala2.xtc");
+pub const ala2_dcd = @embedFile("ala2.dcd");
+pub const ala2_nc = @embedFile("ala2.nc");

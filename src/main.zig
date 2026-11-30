@@ -274,6 +274,7 @@ test {
     _ = @import("core/ss.zig");
     _ = @import("io/pdb.zig");
     _ = @import("io/mmcif.zig");
+    _ = @import("io/trajectory.zig");
     _ = @import("io/loader.zig");
     _ = @import("core/scene.zig");
     _ = @import("render/math.zig");
