@@ -524,7 +524,7 @@ fn cmdRenumber(ctx: *Context, args: *Args) RunError!Result {
                 try ctx.beginEdit(mi, .numbering);
                 touched = true;
             }
-            const delta: i32 = offset orelse (start.? - r0.seq);
+            const delta: i32 = offset orelse @truncate(@as(i64, start.?) - r0.seq);
             for (m.residues[ch.residue_start .. ch.residue_start + ch.residue_count]) |*r| r.seq +%= delta;
             chains += 1;
             residues += ch.residue_count;
@@ -1411,6 +1411,8 @@ fn cmdAlign(ctx: *Context, args: *Args) RunError!Result {
     const eng = ctx.engine;
     const ms = ctx.models()[mob];
     const rs = ctx.models()[ref];
+    // the move is recorded against one coordinate array; a trajectory would lose it on the next frame
+    if (ms.frameCount() > 1) return ctx.fail(null, "align: #{d} has {d} frames; align works on single-frame models", .{ mob + 1, ms.frameCount() });
     const pairs = analysis.pairCA(eng.gpa, ms, rs) catch |e| return ctx.fail(null, "align: {s}", .{@errorName(e)});
     defer eng.gpa.free(pairs.a);
     defer eng.gpa.free(pairs.b);

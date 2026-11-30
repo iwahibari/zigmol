@@ -646,7 +646,9 @@ pub const Engine = struct {
         }
         if (pb.pos < 0) pb.pos = 0;
         const k: usize = @intFromFloat(@floor(pb.pos));
-        if (k != self.currentFrame() or pb.interpolate) self.setFrame(k);
+        // stopping at the end re-applies the frame even when it is current: the stop path
+        // rebuilds the cartoon at full quality and the surfaces
+        if (k != self.currentFrame() or pb.interpolate or !pb.playing) self.setFrame(k);
         return true;
     }
 
@@ -1050,6 +1052,8 @@ pub const Engine = struct {
         const keep = try self.gpa.dupe([]u8, self.s.redo_stack.items);
         defer self.gpa.free(keep);
         self.s.redo_stack.clearRetainingCapacity();
+        // a failed replay keeps the rest of the redo history (and does not leak its strings)
+        errdefer self.s.redo_stack.appendSlice(self.gpa, keep) catch for (keep) |k| self.gpa.free(k);
         _ = try self.execute(source, text);
         try self.s.redo_stack.appendSlice(self.gpa, keep);
         const arena = self.arena_state.allocator();
@@ -1061,9 +1065,11 @@ pub const Engine = struct {
 
     pub fn preview(self: *Engine, text: []const u8) void {
         self.cancelPreview();
+        const before = self.s.undo_stack.items.len;
         _ = self.execute(.gui, text) catch return;
-        // move the entry just pushed on the undo stack into the preview slot
-        if (self.s.undo_stack.items.len > 0) {
+        // move the entry just pushed on the undo stack into the preview slot. A command that
+        // pushed nothing (`frame`, or a no-op colour) must not steal the user's last edit.
+        if (self.s.undo_stack.items.len > before) {
             const e = self.s.undo_stack.pop().?;
             self.s.preview_entry = e;
         }

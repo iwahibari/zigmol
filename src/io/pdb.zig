@@ -98,8 +98,8 @@ pub fn parseWith(gpa: std.mem.Allocator, s: *Structure, text: []const u8, progre
         if (std.mem.startsWith(u8, line, "MODEL ")) {
             if (seen_model) {
                 // first MODEL opens frame 0; later ones open further frames
-                const n = parseI(field(line, 11, 14)) orelse 0;
-                _ = n;
+                // a later model with fewer atoms than the first leaves its frame half filled
+                if (frame > 0 and frame_atom != atom_count) frames_valid = false;
                 if (b.atom_index > 0 or frame > 0) frame += 1;
                 frame_atom = 0;
             }

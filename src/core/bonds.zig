@@ -22,10 +22,21 @@ pub fn inferWith(gpa: std.mem.Allocator, s: *Structure, progress: ?*@import("../
     if (n == 0) return;
     const c = s.coords();
     const b = s.bounds();
-    const cell: f32 = max_bond_len;
+    // cell = the longest bond; coarsen for sparse placeholder coordinates (9999.999 Å) so the
+    // grid never outgrows the atom count
+    var cell: f32 = max_bond_len;
     var dims: [3]u32 = undefined;
-    inline for (0..3) |k| dims[k] = @max(1, @as(u32, @intFromFloat(@floor((b.max[k] - b.min[k]) / cell))) + 1);
-    const ncell: usize = @as(usize, dims[0]) * dims[1] * dims[2];
+    var ncell: usize = 0;
+    while (true) {
+        inline for (0..3) |k| {
+            const span = (b.max[k] - b.min[k]) / cell;
+            if (!std.math.isFinite(span)) return error.InvalidCoordinate;
+            dims[k] = @max(1, @as(u32, @intFromFloat(@floor(@min(span, 1.0e6)))) + 1);
+        }
+        ncell = @as(usize, dims[0]) * dims[1] * dims[2];
+        if (ncell <= 4 * n + 64) break;
+        cell *= 2;
+    }
 
     // counting sort of atoms into cells
     const cell_of = try gpa.alloc(u32, n);

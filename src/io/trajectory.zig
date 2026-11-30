@@ -144,8 +144,9 @@ pub const Lazy = struct {
                 atoms = h.natoms;
                 if (h.recsize == 0) return error.BadHeader;
                 var n: u64 = h.nrecs orelse (size -| h.coord_begin) / h.recsize;
-                // trust the file length over a stale record count
-                while (n > 0 and h.coord_begin + (n - 1) * h.recsize + h.frameBytes() > size) n -= 1;
+                // trust the file length over a stale record count (a bogus count must not spin)
+                const last_frame_end = h.coord_begin +| h.frameBytes();
+                n = if (size < last_frame_end) 0 else @min(n, (size - last_frame_end) / h.recsize + 1);
                 try offsets.ensureTotalCapacity(gpa, @intCast(n + 1));
                 for (0..@intCast(n + 1)) |k| offsets.appendAssumeCapacity(h.coord_begin + @as(u64, k) * h.recsize);
                 if (h.time_begin) |tb| {

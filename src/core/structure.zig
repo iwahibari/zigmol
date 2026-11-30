@@ -6,6 +6,9 @@
 //! static structure is a one-frame trajectory. Everything lives in one arena
 //! and is freed at once when the structure is closed.
 const std = @import("std");
+
+/// Largest |x|, |y| or |z| accepted from a file (Å). Keeps grid sizes sane.
+pub const max_coordinate: f32 = 1.0e6;
 const elements = @import("elements.zig");
 
 pub const Repr = packed struct(u8) {
@@ -313,6 +316,8 @@ pub const Builder = struct {
         const s = b.s;
         const i = b.atom_index;
         if (i >= s.atomCount()) return error.TooManyAtoms;
+        // nan / inf / absurd values (parseFloat accepts them) would break every grid downstream
+        inline for (.{ in.x, in.y, in.z }) |v| if (!std.math.isFinite(v) or @abs(v) > max_coordinate) return error.InvalidCoordinate;
         const chain_key = fixed(4, in.chain);
         if (b.cur_chain == null or !std.mem.eql(u8, &chain_key, &b.chain_key)) {
             try b.chains.append(b.gpa, .{ .id = chain_key, .residue_start = @intCast(b.residues.items.len), .residue_count = 0 });
@@ -415,7 +420,7 @@ pub fn chainGaps(s: *const Structure, gpa: std.mem.Allocator) ![]Gap {
                 const pb = s.atomPos(atom);
                 const d = @sqrt((pa[0] - pb[0]) * (pa[0] - pb[0]) + (pa[1] - pb[1]) * (pa[1] - pb[1]) + (pa[2] - pb[2]) * (pa[2] - pb[2]));
                 const max_d: f32 = if (nucleic) 10.0 else 4.5;
-                if (r.seq - pr.seq > 1 or d > max_d) try out.append(gpa, .{ .a = prev_atom, .b = atom });
+                if (@as(i64, r.seq) - pr.seq > 1 or d > max_d) try out.append(gpa, .{ .a = prev_atom, .b = atom });
             }
             prev = r;
             prev_atom = atom;

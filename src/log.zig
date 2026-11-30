@@ -32,8 +32,21 @@ pub const Line = struct {
 
 pub const Log = struct {
     gpa: std.mem.Allocator,
+    /// Guarded by `mutex`: worker threads (background open, chat, surface jobs) log too.
+    /// Readers hold the lock while iterating `lines` (layout.drawLogLines).
     lines: std.ArrayList(Line) = .empty,
     max_lines: usize = 5000,
+    /// A spin lock: the critical sections are an append or one pass over the lines, and
+    /// the Log has no std.Io handle for std.Io.Mutex.
+    locked: std.atomic.Value(bool) = .init(false),
+
+    pub fn lock(self: *Log) void {
+        while (self.locked.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+    }
+
+    pub fn unlock(self: *Log) void {
+        self.locked.store(false, .release);
+    }
 
     pub fn init(gpa: std.mem.Allocator) Log {
         return .{ .gpa = gpa };
@@ -46,6 +59,8 @@ pub const Log = struct {
 
     pub fn add(self: *Log, source: Source, comptime fmt: []const u8, args: anytype) void {
         const text = std.fmt.allocPrint(self.gpa, fmt, args) catch return;
+        self.lock();
+        defer self.unlock();
         if (self.lines.items.len >= self.max_lines) {
             const first = self.lines.orderedRemove(0);
             self.gpa.free(first.text);

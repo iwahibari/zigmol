@@ -183,8 +183,12 @@ pub const SettingsWindow = struct {
                     const S = struct {
                         var bufs: [settings_mod.schema.len][256]u8 = undefined;
                         var inited: [settings_mod.schema.len]bool = @splat(false);
+                        var active: [settings_mod.schema.len]bool = @splat(false);
                     };
-                    if (!S.inited[i] or !c.igIsItemActive()) {
+                    // reload from the stored value only while the field was not being edited last
+                    // frame (IsItemActive here would describe the previous widget, and reloading on
+                    // the click-away frame would overwrite the edit before it is committed)
+                    if (!S.inited[i] or !S.active[i]) {
                         @memset(&S.bufs[i], 0);
                         const n = @min(val.string.len, S.bufs[i].len - 1);
                         @memcpy(S.bufs[i][0..n], val.string[0..n]);
@@ -193,6 +197,7 @@ pub const SettingsWindow = struct {
                     w.pushFont(font_mono, theme.font_mono);
                     _ = c.igInputText(w.fmtZ(&id_buf, "##s{d}", .{i}), &S.bufs[i], S.bufs[i].len, 0, null, null);
                     w.popFont();
+                    S.active[i] = c.igIsItemActive();
                     if (c.igIsItemDeactivatedAfterEdit()) {
                         _ = engine.run(.gui, w.fmtZ(&cmd_buf, "setting {s} \"{s}\"", .{ e.key, std.mem.sliceTo(&S.bufs[i], 0) }));
                     }

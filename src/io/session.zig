@@ -141,6 +141,11 @@ pub fn applyModel(st: ModelState, m: *Structure) bool {
     unrle(st.repr, std.mem.sliceAsBytes(m.atom_repr), 1) catch return false;
     unrle(st.colors, std.mem.sliceAsBytes(m.atom_color), 4) catch return false;
     unrle(st.labels, std.mem.sliceAsBytes(m.atom_label), 1) catch return false;
+    // an edited file must not smuggle values outside the enums
+    for (std.mem.sliceAsBytes(m.atom_repr)) |*v| v.* &= 0x3f;
+    for (std.mem.sliceAsBytes(m.atom_label)) |*v| if (v.* > 2) {
+        v.* = 0;
+    };
     var sel_buf: [4096]u8 = undefined;
     const n = m.atomCount();
     var i: usize = 0;

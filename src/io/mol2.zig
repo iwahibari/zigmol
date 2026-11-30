@@ -51,7 +51,9 @@ pub fn parse(gpa: std.mem.Allocator, s: *Structure, text: []const u8) !void {
                 mol_line += 1;
                 if (mol_line == 1) title = std.mem.trim(u8, line, " \t");
             } else if (sec == .atom) {
-                if (std.mem.trim(u8, line, " \t").len > 0) natoms += 1;
+                // pass 2 skips blank and '#' lines the same way
+                const t = std.mem.trim(u8, line, " \t");
+                if (t.len > 0 and t[0] != '#') natoms += 1;
             }
         }
     }
@@ -124,7 +126,13 @@ pub fn parse(gpa: std.mem.Allocator, s: *Structure, text: []const u8) !void {
         }
     }
     try b.finish();
-    s.bonds = try s.allocator().dupe(structure.Bond, bonds.items);
+    // rows that failed to parse shrank the atom table: keep only bonds inside it
+    var kept: usize = 0;
+    for (bonds.items) |bd| if (bd.a < s.atomCount() and bd.b < s.atomCount()) {
+        bonds.items[kept] = bd;
+        kept += 1;
+    };
+    s.bonds = try s.allocator().dupe(structure.Bond, bonds.items[0..kept]);
     if (title.len > 0) s.name = try s.allocator().dupe(u8, title);
 }
 

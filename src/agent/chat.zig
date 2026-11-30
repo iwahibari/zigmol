@@ -47,6 +47,19 @@ pub fn openBrowser(gpa: std.mem.Allocator, io: std.Io, env: *const std.process.E
     return true;
 }
 
+/// A fixed-size copy of a settings string (see Chat.t_*).
+const Snap = struct {
+    buf: [512]u8 = @splat(0),
+    len: usize = 0,
+    fn set(s: *Snap, v: []const u8) void {
+        s.len = @min(v.len, s.buf.len);
+        @memcpy(s.buf[0..s.len], v[0..s.len]);
+    }
+    fn get(s: *const Snap) []const u8 {
+        return s.buf[0..s.len];
+    }
+};
+
 pub const Chat = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -116,6 +129,17 @@ pub const Chat = struct {
     models_task_key: [512]u8 = @splat(0),
     /// Written by the task thread, moved to `fetched_models` by `pollClaudeTask` (gpa-owned strings).
     models_task_result: std.ArrayList(ModelChoice) = .empty,
+    // ---- settings copied by `send` on the main thread; the worker reads only these (the live
+    // strings are freed when a setting changes or setting.json is reloaded during a turn)
+    t_provider: Snap = .{},
+    t_model: Snap = .{},
+    t_copilot_model: Snap = .{},
+    t_claude_model: Snap = .{},
+    t_endpoint: Snap = .{},
+    t_claude_cmd: Snap = .{},
+    t_key_cmd: Snap = .{},
+    /// Worker asks the main thread to re-probe `claude auth status` (after a failed turn).
+    cc_recheck: std.atomic.Value(bool) = .init(false),
     fetched_models: std.ArrayList(ModelChoice) = .empty,
     /// Provider/model shown in the footer (copied from settings at init / turn start).
     label: [128]u8 = @splat(0),
@@ -289,7 +313,11 @@ pub const Chat = struct {
                 self.setDeviceMessage("Login cancelled", "", null);
                 return;
             }
-            std.Io.Timeout.sleep(.{ .duration = .{ .raw = .fromMilliseconds(@as(i64, interval) * 1000), .clock = .awake } }, self.io) catch {};
+            // sleep in slices so cancel / quit do not wait the whole interval
+            var slept_ms: i64 = 0;
+            while (slept_ms < @as(i64, interval) * 1000 and !self.login_cancel.load(.acquire)) : (slept_ms += 250) {
+                std.Io.Timeout.sleep(.{ .duration = .{ .raw = .fromMilliseconds(250), .clock = .awake } }, self.io) catch {};
+            }
             waited += interval;
             const r = copilot.devicePoll(arena, self.io, self.githubUrl(), dc.device_code) catch {
                 self.setDeviceMessage("GitHub did not answer the login poll", "", null);
@@ -371,20 +399,13 @@ pub const Chat = struct {
     /// Chat tab: run `claude auth login` on a hidden pty, open the browser URL it prints, forward a pasted code.
     pub fn startClaudeLogin(self: *Chat) void {
         if (self.cc_login != null) return;
-        var cmd_buf: [300]u8 = undefined;
-        const cmd = self.claudeLoginCommand(&cmd_buf);
-        // run through the shell so PATH lookup matches the user's environment
-        const shell: []const u8 = if (@import("builtin").os.tag == .windows) "cmd.exe" else "/bin/sh";
-        var line_buf: [400]u8 = undefined;
-        const line = if (@import("builtin").os.tag == .windows) std.fmt.bufPrint(&line_buf, "/c {s}", .{cmd}) catch return else std.fmt.bufPrint(&line_buf, "-c {s}", .{cmd}) catch return;
-        _ = line;
-        _ = shell;
         self.cc_login_out.clearRetainingCapacity();
         self.cc_login_url_len = 0;
         self.cc_login_browser_opened = false;
         self.cc_login_wants_code = false;
         const extra = [_][]const u8{ "TERM=dumb", "NO_COLOR=1", "BROWSER=true" };
-        const p = Pty.spawn(self.gpa, self.io, .{ .shell = cmd, .cwd = ".", .cols = 120, .rows = 40, .env = &extra, .environ = self.env, .args = &.{ "auth", "login" } }) catch |e| {
+        // the program (Pty.spawn resolves a bare name on PATH) with its arguments separate
+        const p = Pty.spawn(self.gpa, self.io, .{ .shell = self.claudeCommand(), .cwd = ".", .cols = 120, .rows = 40, .env = &extra, .environ = self.env, .args = &.{ "auth", "login" } }) catch |e| {
             self.login_message = if (e == error.Spawn or e == error.OpenPty) "Could not start the Claude Code CLI (is it installed? setting agent.claude_command)" else "Could not start the login";
             return;
         };
@@ -407,6 +428,7 @@ pub const Chat = struct {
             }
         }
         if (self.cc_login_url_len > 0 and !self.cc_login_browser_opened) {
+            log.info("chat: the Claude CLI printed its login URL; opening the browser", .{});
             self.cc_login_browser_opened = true;
             _ = openBrowser(self.gpa, self.io, self.env, self.cc_login_url[0..self.cc_login_url_len]);
             self.login_message = "Finish the login in your browser; this box updates when the CLI confirms it";
@@ -444,6 +466,7 @@ pub const Chat = struct {
     /// Main thread: collect a finished status/logout task.
     fn pollClaudeTask(self: *Chat) void {
         self.pollClaudeLogin();
+        if (self.cc_recheck.swap(false, .acquire)) self.startClaudeTask(.status);
         if (self.cc_task == null or !self.cc_task_done.load(.acquire)) return;
         self.cc_task.?.join();
         self.cc_task = null;
@@ -491,11 +514,6 @@ pub const Chat = struct {
     /// Re-check the Claude Code login (after `claude auth login` in the terminal tab).
     pub fn recheckClaude(self: *Chat) void {
         self.startClaudeTask(.status);
-    }
-
-    /// Shell command the terminal tab runs to log in with the Claude subscription.
-    pub fn claudeLoginCommand(self: *const Chat, buf: []u8) []const u8 {
-        return std.fmt.bufPrint(buf, "{s} auth login", .{self.claudeCommand()}) catch "claude auth login";
     }
 
     pub fn deinit(self: *Chat) void {
@@ -585,10 +603,10 @@ pub const Chat = struct {
             cwd.deleteFile(self.io, path) catch {};
             return;
         }
-        var file = try cwd.createFile(self.io, path, .{ .permissions = @enumFromInt(0o600) });
+        var file = try cwd.createFile(self.io, path, .{ .permissions = @fromBackingInt(@intCast(0o600)) });
         defer file.close(self.io);
         try file.writeStreamingAll(self.io, aw.written());
-        file.setPermissions(self.io, @enumFromInt(0o600)) catch {};
+        file.setPermissions(self.io, @fromBackingInt(@intCast(0o600))) catch {};
     }
 
     /// Chat tab: use `key` for the current provider from now on (and remember it on disk when asked).
@@ -781,6 +799,8 @@ pub const Chat = struct {
             const who = if (self.cc_status.logged_in) self.cc_status.email() else "Claude Code";
             break :blk if (cc_model.len > 0) std.fmt.bufPrint(&self.label, "Claude subscription: {s} · {s}", .{ who, cc_model }) catch "Claude subscription" else std.fmt.bufPrint(&self.label, "Claude subscription: {s}", .{who}) catch "Claude subscription";
         } else std.fmt.bufPrint(&self.label, "{s}: {s}", .{ provider, model }) catch "agent";
+        // a fallback literal (bufPrint ran out of room) must land in the buffer the UI reads
+        if (text.ptr != @as([*]const u8, &self.label)) @memcpy(self.label[0..text.len], text);
         self.label_len = text.len;
     }
 
@@ -806,6 +826,7 @@ pub const Chat = struct {
     pub fn send(self: *Chat, text: []const u8, help: []const u8) !void {
         if (self.isBusy()) return error.Busy;
         self.poll();
+        self.snapshotSettings();
         if (self.system_prompt.len == 0) self.system_prompt = try buildSystemPrompt(self.gpa, help);
         self.refreshLabel();
         self.addEntry(.user, text);
@@ -826,6 +847,23 @@ pub const Chat = struct {
 
     pub fn cancel(self: *Chat) void {
         self.cancel_flag.store(true, .release);
+    }
+
+    /// Main thread: copy the agent settings a turn needs (see the t_* fields).
+    pub fn snapshotSettings(self: *Chat) void {
+        self.t_provider.set(self.settings.getKey("agent.provider").?.choice);
+        self.t_model.set(self.settings.getKey("agent.model").?.string);
+        self.t_copilot_model.set(self.settings.getKey("agent.copilot_model").?.string);
+        self.t_claude_model.set(self.settings.getKey("agent.claude_model").?.string);
+        self.t_endpoint.set(self.settings.getKey("agent.endpoint").?.string);
+        self.t_claude_cmd.set(self.settings.getKey("agent.claude_command").?.string);
+        self.t_key_cmd.set(self.settings.getKey("agent.api_key_command").?.string);
+    }
+
+    /// Worker: the Claude Code executable from the snapshot.
+    fn turnClaudeCommand(self: *const Chat) []const u8 {
+        const cmd = self.t_claude_cmd.get();
+        return if (cmd.len > 0) cmd else "claude";
     }
 
     /// Main thread: forget the conversation (when idle).
@@ -895,13 +933,13 @@ pub const Chat = struct {
     }
 
     fn runTurn(self: *Chat) !void {
-        if (self.usesClaudeCode()) return self.runClaudeTurn();
-        const provider = std.meta.stringToEnum(llm.Provider, self.settings.getKey("agent.provider").?.choice) orelse .anthropic;
+        if (std.mem.eql(u8, self.t_provider.get(), "claude-code")) return self.runClaudeTurn();
+        const provider = std.meta.stringToEnum(llm.Provider, self.t_provider.get()) orelse .anthropic;
         const key = if (provider == .copilot) try self.resolveCopilotToken() else try self.resolveKey();
         const cfg: llm.Config = .{
             .provider = provider,
-            .model = if (provider == .copilot) self.settings.getKey("agent.copilot_model").?.string else self.settings.getKey("agent.model").?.string,
-            .endpoint = if (provider == .copilot) (self.copilot_api_url orelse "") else self.settings.getKey("agent.endpoint").?.string,
+            .model = if (provider == .copilot) self.t_copilot_model.get() else self.t_model.get(),
+            .endpoint = if (provider == .copilot) (self.copilot_api_url orelse "") else self.t_endpoint.get(),
             .api_key = key,
         };
         log.info("chat: turn {d} with {s} {s}", .{ self.turns + 1, @tagName(provider), cfg.model });
@@ -1055,16 +1093,16 @@ pub const Chat = struct {
         self.turns += 1;
         const sink: claude_code.Sink = .{ .ctx = self, .on_text = ccOnText, .on_tool_use = ccOnTool, .on_tool_result = ccOnResult, .cancelled = isCancelled };
         var result = claude_code.runTurn(self.gpa, self.io, .{
-            .cmd = self.claudeCommand(),
+            .cmd = self.turnClaudeCommand(),
             .prompt = prompt,
             .system_prompt = self.system_prompt,
             .resume_id = self.cc_session,
             .mcp_config = mcp.written(),
-            .model = self.settings.getKey("agent.claude_model").?.string,
+            .model = self.t_claude_model.get(),
         }, sink) catch |e| {
             self.dropEmptyAssistant();
             var buf: [256]u8 = undefined;
-            self.addEntry(.err, std.fmt.bufPrint(&buf, "cannot run Claude Code ({s}): {s}", .{ self.claudeCommand(), if (e == error.FileNotFound) "not found; install it or set agent.claude_command" else @errorName(e) }) catch "cannot run Claude Code");
+            self.addEntry(.err, std.fmt.bufPrint(&buf, "cannot run Claude Code ({s}): {s}", .{ self.turnClaudeCommand(), if (e == error.FileNotFound) "not found; install it or set agent.claude_command" else @errorName(e) }) catch "cannot run Claude Code");
             return;
         };
         defer if (result.session_id) |sid| self.gpa.free(sid);
@@ -1079,8 +1117,8 @@ pub const Chat = struct {
         }
         if (result.is_error) {
             self.addEntry(.err, result.errorText());
-            // a failed login shows up here: re-probe so the login box reappears
-            self.startClaudeTask(.status);
+            // a failed login shows up here: ask the main thread to re-probe so the login box reappears
+            self.cc_recheck.store(true, .release);
         }
     }
 
@@ -1152,12 +1190,12 @@ pub const Chat = struct {
     fn resolveKey(self: *Chat) ![]const u8 {
         if (self.key) |k| return k;
         // keys entered in the chat tab (or remembered in credentials.json) come first
-        if (self.credSlot(self.settings.getKey("agent.provider").?.choice).*) |k| {
+        if (self.credSlot(self.t_provider.get()).*) |k| {
             self.key = try self.gpa.dupe(u8, k);
             self.key_state = .ok;
             return self.key.?;
         }
-        const cmd = self.settings.getKey("agent.api_key_command").?.string;
+        const cmd = self.t_key_cmd.get();
         if (cmd.len > 0) {
             var argv: std.ArrayList([]const u8) = .empty;
             defer argv.deinit(self.gpa);
@@ -1181,7 +1219,7 @@ pub const Chat = struct {
             self.key_state = .ok;
             return self.key.?;
         }
-        const provider = self.settings.getKey("agent.provider").?.choice;
+        const provider = self.t_provider.get();
         const var_name: []const u8 = if (std.mem.eql(u8, provider, "openai")) "OPENAI_API_KEY" else "ANTHROPIC_API_KEY";
         if (self.env.get(var_name)) |v| if (v.len > 0) {
             self.key = try self.gpa.dupe(u8, v);
@@ -1189,7 +1227,7 @@ pub const Chat = struct {
             return self.key.?;
         };
         // an OpenAI-compatible local server may need no key at all
-        if (self.settings.getKey("agent.endpoint").?.string.len > 0) {
+        if (self.t_endpoint.get().len > 0) {
             self.key = try self.gpa.dupe(u8, "none");
             self.key_state = .ok;
             return self.key.?;
@@ -1258,6 +1296,7 @@ test "chat tab login remembers the key in credentials.json" {
         try std.testing.expectEqual(KeyState.missing, chat.key_state);
         chat.login("sk-test-123", true);
         try std.testing.expectEqual(KeyState.ok, chat.key_state);
+        chat.snapshotSettings();
         try std.testing.expectEqualStrings("sk-test-123", try chat.resolveKey());
     }
     // a new session finds the remembered key; the file is private
@@ -1268,7 +1307,7 @@ test "chat tab login remembers the key in credentials.json" {
     try std.testing.expect(std.mem.indexOf(u8, text, "sk-test-123") != null);
     if (@import("builtin").os.tag != .windows) {
         const st = try std.Io.Dir.cwd().statFile(io, cp, .{});
-        try std.testing.expectEqual(@as(u32, 0o600), @as(u32, @intCast(@intFromEnum(st.permissions) & 0o777)));
+        try std.testing.expectEqual(@as(u32, 0o600), @as(u32, @intCast(@backingInt(st.permissions) & 0o777)));
     }
     var chat2 = Chat.init(gpa, io, &bridge, &settings, &env);
     defer chat2.deinit();

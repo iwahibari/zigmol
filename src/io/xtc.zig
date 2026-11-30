@@ -222,7 +222,8 @@ fn readCoords(a: std.mem.Allocator, r: *std.Io.Reader, n: usize, out: []f32, scr
         bitsize = sizeofints(&sizeint);
     }
     const smallidx_i = try traj.readI32(r, .big);
-    if (smallidx_i < 0 or @as(usize, @intCast(smallidx_i)) >= magicints.len) return error.BadHeader;
+    // below first_idx the magic table is 0 and the run decoder would divide by zero
+    if (smallidx_i < first_idx or @as(usize, @intCast(smallidx_i)) >= magicints.len) return error.BadHeader;
     var smallidx: usize = @intCast(smallidx_i);
     var smaller: i32 = @intCast(magicints[@max(first_idx, smallidx -| 1)] / 2);
     var smallnum: i32 = @intCast(magicints[smallidx] / 2);
@@ -245,7 +246,7 @@ fn readCoords(a: std.mem.Allocator, r: *std.Io.Reader, n: usize, out: []f32, scr
     var prevcoord: [3]i32 = undefined;
     while (i < n) {
         if (bitsize == 0) {
-            for (0..3) |k| thiscoord[k] = @intCast(bits.receive(bitsizeint[k]));
+            for (0..3) |k| thiscoord[k] = @bitCast(bits.receive(bitsizeint[k]));
         } else {
             bits.receiveInts(bitsize, &sizeint, &thiscoord);
         }
@@ -286,6 +287,7 @@ fn readCoords(a: std.mem.Allocator, r: *std.Io.Reader, n: usize, out: []f32, scr
             o += 3;
         }
         if (is_smaller < 0) {
+            if (smallidx <= first_idx) return error.BadHeader; // an encoder never goes below first_idx
             smallidx -= 1;
             smallnum = smaller;
             smaller = if (smallidx > first_idx) @intCast(magicints[smallidx - 1] / 2) else 0;

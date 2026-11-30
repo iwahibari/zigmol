@@ -173,11 +173,13 @@ const PosixImpl = struct {
     }
 
     fn read(self: *PosixImpl, buf: []u8) !usize {
-        const rc = linux.read(self.master, buf.ptr, buf.len);
-        switch (linux.errno(rc)) {
-            .SUCCESS => return rc,
-            .INTR => return 1, // retry: report "something" without consuming (caller loops)
-            else => return error.Closed, // EIO when the slave side is gone
+        while (true) {
+            const rc = linux.read(self.master, buf.ptr, buf.len);
+            switch (linux.errno(rc)) {
+                .SUCCESS => return rc,
+                .INTR => continue, // a signal interrupted the read: try again
+                else => return error.Closed, // EIO when the slave side is gone
+            }
         }
     }
 

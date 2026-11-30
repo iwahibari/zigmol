@@ -373,18 +373,21 @@ pub const App = struct {
 
     pub fn deinit(self: *App) void {
         self.chat.cancel();
-        if (self.ipc_server) |srv| srv.stop();
-        // a chat worker may be blocked waiting for the main thread: serve it until it is done
-        while (self.chat.isBusy()) {
+        // a chat worker or an IPC connection may be blocked waiting for the main thread (a tool
+        // call): serve them until they are done, then join the IPC threads
+        if (self.ipc_server) |srv| srv.beginStop();
+        while (self.chat.isBusy() or (self.ipc_server != null and self.ipc_server.?.connections.load(.acquire) > 0)) {
             _ = self.bridge.drain(self.toolHost());
             std.Thread.yield() catch {};
         }
+        if (self.ipc_server) |srv| srv.stop();
         self.chat.deinit();
         self.plugins.deinit();
         self.surface_jobs.deinit();
         self.cartoon_jobs.deinit();
         if (self.terminal) |t| t.deinit();
         self.state.file_dialog.deinit(self.gpa);
+        self.state.seq.scratch.deinit(self.gpa);
         self.bridge.deinit();
         self.empty_env.deinit();
         if (!self.headless) self.ui.deinit();
@@ -535,8 +538,9 @@ pub const App = struct {
             return std.fmt.allocPrint(arena, "tab {d}: {s}", .{ idx, self.sessions.items[idx - 1].info().name });
         }
         if (std.mem.eql(u8, sub, "close")) {
-            const idx = if (arg.len > 0) (std.fmt.parseInt(usize, arg, 10) catch 0) - 1 else self.active;
-            if (idx >= n) return error.NoSuchTab;
+            const one_based = if (arg.len > 0) (std.fmt.parseInt(usize, arg, 10) catch 0) else self.active + 1;
+            if (one_based < 1 or one_based > n) return error.NoSuchTab;
+            const idx = one_based - 1;
             if (idx == self.active) {
                 self.storeActive();
                 const s = self.sessions.orderedRemove(idx);
@@ -1228,7 +1232,7 @@ pub const App = struct {
         e.needs_redraw = false;
         if (e.models_changed) {
             e.models_changed = false;
-            self.state.seq = .{};
+            self.state.seq = .{ .scratch = self.state.seq.scratch }; // the work lists are reused
         }
         if (e.settings_changed) {
             e.settings_changed = false;
@@ -1393,7 +1397,10 @@ pub const App = struct {
         }
 
         const size = self.window.framebufferSize();
-        if (size[0] == 0 or size[1] == 0) return; // minimized
+        if (size[0] == 0 or size[1] == 0) { // minimized: do not spin the run loop
+            if (self.pending_frames > 0) self.pending_frames -= 1;
+            return;
+        }
         if (size[0] != self.gpu.width or size[1] != self.gpu.height) {
             self.gpu.configure(size[0], size[1]);
             self.window_state_checked_at = 0; // a resize may be a (un)maximize
@@ -1408,7 +1415,10 @@ pub const App = struct {
         try self.syncRenderer();
 
         const frame_opt = try self.gpu.beginFrame();
-        const fr = frame_opt orelse return;
+        const fr = frame_opt orelse {
+            if (self.pending_frames > 0) self.pending_frames -= 1;
+            return;
+        };
 
         // the terminal panel starts its shell the first time it is shown
         if (self.state.terminalShown() and self.terminal == null) self.startTerminal();

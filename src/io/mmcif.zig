@@ -2,6 +2,9 @@
 //! struct_sheet_range categories. Alternate locations: only the first is kept.
 //! Multiple models (pdbx_PDB_model_num) with equal atom counts become frames.
 const std = @import("std");
+
+/// Widest _atom_site loop we keep per row (wwPDB files use about 21 columns; some tools add more).
+const max_columns = 96;
 const structure = @import("../core/structure.zig");
 const elements = @import("../core/elements.zig");
 const Structure = structure.Structure;
@@ -251,7 +254,7 @@ pub fn parseWith(gpa: std.mem.Allocator, s: *Structure, text: []const u8, progre
     {
         var t = Tokenizer{ .text = text, .pos = values_start };
         var col: usize = 0;
-        var row: [32][]const u8 = undefined;
+        var row: [max_columns][]const u8 = undefined;
         var first_model: ?[]const u8 = null;
         var frame: usize = 0;
         var frame_atom: usize = 0;
@@ -265,9 +268,9 @@ pub fn parseWith(gpa: std.mem.Allocator, s: *Structure, text: []const u8, progre
             col = 0;
             // --- complete row
             const get = struct {
-                fn f(r: *const [32][]const u8, idx: ?usize) []const u8 {
+                fn f(r: *const [max_columns][]const u8, idx: ?usize) []const u8 {
                     const i = idx orelse return "";
-                    return if (i < 32) r[i] else "";
+                    return if (i < max_columns) r[i] else "";
                 }
             }.f;
             if (cols.label_alt_id != null and !keepAlt(get(&row, cols.label_alt_id))) continue;
@@ -276,6 +279,7 @@ pub fn parseWith(gpa: std.mem.Allocator, s: *Structure, text: []const u8, progre
                 if (first_model == null) first_model = model;
                 if (!std.mem.eql(u8, model, cur_model)) {
                     if (cur_model.len != 0) {
+                        if (frame > 0 and frame_atom != first_model_rows) frames_valid = false;
                         frame += 1;
                         frame_atom = 0;
                     }

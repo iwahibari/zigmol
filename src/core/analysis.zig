@@ -76,13 +76,25 @@ pub const Grid = struct {
             hi = .{ 0, 0, 0 };
         }
         const ext: [3]f32 = hi - lo;
+        // coarsen the cell for sparse or placeholder coordinates so the grid stays O(atoms);
+        // callers only need "cell >= cutoff" (they scan the 27 neighbours)
+        var cell_used = cell;
         var dims: [3]u32 = undefined;
-        for (0..3) |k| dims[k] = @max(1, @as(u32, @intFromFloat(@floor(ext[k] / cell))) + 1);
-        const ncell: usize = @as(usize, dims[0]) * dims[1] * dims[2];
+        var ncell: usize = 0;
+        while (true) {
+            for (0..3) |k| {
+                const span = ext[k] / cell_used;
+                if (!std.math.isFinite(span)) return error.InvalidCoordinate;
+                dims[k] = @max(1, @as(u32, @intFromFloat(@floor(@min(span, 1.0e6)))) + 1);
+            }
+            ncell = @as(usize, dims[0]) * dims[1] * dims[2];
+            if (ncell <= 4 * count + 64) break;
+            cell_used *= 2;
+        }
         const starts = try gpa.alloc(u32, ncell + 1);
         errdefer gpa.free(starts);
         @memset(starts, 0);
-        var g: Grid = .{ .cell = cell, .min = lo, .dims = dims, .starts = starts, .atoms = &.{} };
+        var g: Grid = .{ .cell = cell_used, .min = lo, .dims = dims, .starts = starts, .atoms = &.{} };
         for (0..n) |i| {
             if (mask) |m| if (!m.isSet(i)) continue;
             starts[g.cellOf(pos(s, i)) + 1] += 1;

@@ -88,10 +88,10 @@ pub fn runTurn(gpa: std.mem.Allocator, io: std.Io, opts: TurnOptions, sink: Sink
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
     try argv.appendSlice(gpa, &.{
-        opts.cmd,                 "-p",                         "--output-format",    "stream-json",
-        "--verbose",              "--include-partial-messages", "--mcp-config",       opts.mcp_config,
-        "--strict-mcp-config",    "--allowedTools",             "mcp__zigmol__*",     "--tools",
-        "",                       "--permission-mode",          "dontAsk",            "--append-system-prompt",
+        opts.cmd,              "-p",                         "--output-format", "stream-json",
+        "--verbose",           "--include-partial-messages", "--mcp-config",    opts.mcp_config,
+        "--strict-mcp-config", "--allowedTools",             "mcp__zigmol__*",  "--tools",
+        "",                    "--permission-mode",          "dontAsk",         "--append-system-prompt",
         opts.system_prompt,
     });
     if (opts.resume_id) |id| try argv.appendSlice(gpa, &.{ "--resume", id });

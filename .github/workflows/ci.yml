@@ -112,7 +112,7 @@ jobs:
           ZIGMOL_NO_BROWSER: 1
         run: |
           xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 200 --cmd "setting agent.provider claude-code; setting agent.claude_command $PWD/tests/agent/fake_claude.py; chat login; chat code ABC123" 2>&1 | tee claude-login.log
-          grep -q "Claude login process finished" claude-login.log && grep -q "logged in as fake@example.com" claude-login.log
+          grep -q "printed its login URL" claude-login.log && grep -q "Claude login process finished" claude-login.log && grep -q "logged in as fake@example.com" claude-login.log
       - name: MCP route through zigmol mcp
         env:
           XDG_CONFIG_HOME: ${{ runner.temp }}/cfg-mcp

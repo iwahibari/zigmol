@@ -38,7 +38,24 @@ pub const DragState = struct {
 /// Representation a chain had when the eye hid it, replayed when it is shown again.
 const Remembered = struct { model: u16, chain: u16, repr: u8 };
 
+/// Work lists the draw reuses every frame (no per-frame heap allocation).
+pub const Scratch = struct {
+    polymer: std.ArrayList(u32) = .empty,
+    hetero: std.ArrayList(u32) = .empty,
+    sel_cmd: std.ArrayList(u8) = .empty,
+    matched: std.ArrayList(bool) = .empty,
+
+    pub fn deinit(s: *Scratch, gpa: std.mem.Allocator) void {
+        s.polymer.deinit(gpa);
+        s.hetero.deinit(gpa);
+        s.sel_cmd.deinit(gpa);
+        s.matched.deinit(gpa);
+    }
+};
+
 pub const State = struct {
+    /// Kept across `reset` (see app.zig when the models change).
+    scratch: Scratch = .{},
     drag: ?DragState = null,
     /// Residues matching the search last frame (for the panel's count).
     match_count: usize = 0,
@@ -48,7 +65,7 @@ pub const State = struct {
     remembered_n: usize = 0,
 
     fn chainKey(mi: usize, ci: usize) usize {
-        return (mi * 4096 + ci) % 4096;
+        return (mi * 64 + ci) % 4096; // distinct for up to 64 chains per model
     }
 
     fn remember(st: *State, mi: usize, ci: usize, repr: u8) void {
@@ -79,6 +96,8 @@ pub const Context = struct {
     search: []const u8 = "",
     /// Select every match this frame (Enter in the search line).
     select_matches: bool = false,
+    /// Out: a delayed tooltip is pending, keep redrawing (layout ORs it into its own flag).
+    keep_awake: bool = false,
 };
 
 /// Does the pattern match the polymer residues starting at `start`? Spaces in the pattern are ignored.
@@ -242,10 +261,8 @@ pub fn draw(ctx: *Context) void {
         return;
     }
     const gpa = scene.gpa;
-    var polymer: std.ArrayList(u32) = .empty;
-    defer polymer.deinit(gpa);
-    var hetero: std.ArrayList(u32) = .empty;
-    defer hetero.deinit(gpa);
+    const polymer = &st.scratch.polymer;
+    const hetero = &st.scratch.hetero;
 
     const win_y0 = c.igGetWindowPos().y;
     const win_y1 = win_y0 + c.igGetWindowHeight();
@@ -267,14 +284,13 @@ pub fn draw(ctx: *Context) void {
     var cmd_buf: [160]u8 = undefined;
     const plen = patternLen(ctx.search);
     var match_count: usize = 0;
-    var sel_cmd: std.ArrayList(u8) = .empty;
-    defer sel_cmd.deinit(gpa);
-    var matched: std.ArrayList(bool) = .empty;
-    defer matched.deinit(gpa);
+    const sel_cmd = &st.scratch.sel_cmd;
+    sel_cmd.clearRetainingCapacity();
+    const matched = &st.scratch.matched;
 
     for (scene.models.items, 0..) |m, mi| {
         for (m.chains, 0..) |*ch, ci| {
-            splitResidues(m, ch, &polymer, &hetero, gpa) catch return;
+            splitResidues(m, ch, polymer, hetero, gpa) catch return;
             const n = polymer.items.len;
             // search: mark every residue covered by a match; collect ranges for Enter
             matched.clearRetainingCapacity();
@@ -308,7 +324,7 @@ pub fn draw(ctx: *Context) void {
             if (w.iconButton(w.fmtZ(&id_buf, "##seq-fold-{d}-{d}", .{ mi, ci }), if (collapsed) .chevron_right else .chevron_down, false, .{ .w = 18, .h = 20, .icon_size = 12, .color = theme.text_muted }, s)) {
                 st.collapsed.toggle(key);
             }
-            if (w.itemTooltip(ctx.font_ui, if (collapsed) "Show sequence" else "Fold sequence")) {}
+            if (w.itemTooltip(ctx.font_ui, if (collapsed) "Show sequence" else "Fold sequence")) ctx.keep_awake = true;
             hx += fold_w + 8 * s;
 
             const col = chainColor(m, ch);
@@ -343,12 +359,12 @@ pub fn draw(ctx: *Context) void {
                 if (w.iconButton(w.fmtZ(&id_buf, "##seq-num-dn-{d}-{d}", .{ mi, ci }), .minus, false, .{ .w = 18, .h = 18, .icon_size = 11, .color = theme.text_dim }, s)) {
                     _ = ctx.engine.run(.gui, w.fmtZ(&cmd_buf, "renumber #{d}/{s} -{d}", .{ mi + 1, ch.name(), step }));
                 }
-                if (w.itemTooltip(ctx.font_ui, "Numbering −1 (Shift: −10)")) {}
+                if (w.itemTooltip(ctx.font_ui, "Numbering −1 (Shift: −10)")) ctx.keep_awake = true;
                 c.igSetCursorScreenPos(w.v2(hx + 18 * s, y0 + (header_h - 18 * s) / 2));
                 if (w.iconButton(w.fmtZ(&id_buf, "##seq-num-up-{d}-{d}", .{ mi, ci }), .plus, false, .{ .w = 18, .h = 18, .icon_size = 11, .color = theme.text_dim }, s)) {
                     _ = ctx.engine.run(.gui, w.fmtZ(&cmd_buf, "renumber #{d}/{s} +{d}", .{ mi + 1, ch.name(), step }));
                 }
-                if (w.itemTooltip(ctx.font_ui, "Numbering +1 (Shift: +10)")) {}
+                if (w.itemTooltip(ctx.font_ui, "Numbering +1 (Shift: +10)")) ctx.keep_awake = true;
             }
 
             // right end: select chain, copy, eye
@@ -356,7 +372,7 @@ pub fn draw(ctx: *Context) void {
             if (checkbox(w.fmtZ(&id_buf, "##seq-cb-{d}-{d}", .{ mi, ci }), w.v2(x0 + avail_w - 48 * s - 8 * s - 14 * s, y0 + (header_h - 14 * s) / 2), tri, s)) {
                 _ = ctx.engine.run(.gui, w.fmtZ(&cmd_buf, "{s} #{d}/{s}", .{ if (tri == .all) "select subtract" else "select add", mi + 1, ch.name() }));
             }
-            if (w.itemTooltip(ctx.font_ui, if (tri == .all) "Deselect chain" else "Select chain")) {}
+            if (w.itemTooltip(ctx.font_ui, if (tri == .all) "Deselect chain" else "Select chain")) ctx.keep_awake = true;
 
             // copy the one-letter sequence
             if (n > 0) {
@@ -364,7 +380,7 @@ pub fn draw(ctx: *Context) void {
                 if (w.iconButton(w.fmtZ(&id_buf, "##seq-copy-{d}-{d}", .{ mi, ci }), .copy, false, .{ .w = 24, .h = 20, .icon_size = 14, .color = theme.text_muted }, s)) {
                     copySequence(gpa, m, ch, polymer.items);
                 }
-                if (w.itemTooltip(ctx.font_ui, "Copy sequence")) {}
+                if (w.itemTooltip(ctx.font_ui, "Copy sequence")) ctx.keep_awake = true;
             }
             const repr_bits = chainRepr(m, ch);
             const visible = repr_bits != 0;
@@ -385,7 +401,7 @@ pub fn draw(ctx: *Context) void {
                     };
                 }
             }
-            if (w.itemTooltip(ctx.font_ui, if (visible) "Hide chain in 3D" else "Show chain in 3D")) {}
+            if (w.itemTooltip(ctx.font_ui, if (visible) "Hide chain in 3D" else "Show chain in 3D")) ctx.keep_awake = true;
 
             // ---- folded: header only
             const grid_y0 = y0 + header_h + 2 * s;

@@ -899,7 +899,9 @@ fn drawAnalysisPanel(ctx: *Context) void {
     var nb: [16]u8 = undefined;
     for (std.enums.values(AnalysisKind)) |k| {
         const open_count = eng.s.pagesOfKind(k);
-        const on = if (st.analysis_active) |a| eng.s.pages.items[a].kind == k else false;
+        // analysis_active is app-wide while pages are per tab: a `tab`/`open x.zms` from the
+        // status bar can leave it past the end before drawCenter clamps it
+        const on = if (st.analysis_active) |a| a < eng.s.pages.items.len and eng.s.pages.items[a].kind == k else false;
         c.igSetCursorScreenPos(w.v2(x0, y));
         const clicked = c.igInvisibleButton(w.fmtZ(&id_buf, "##an-row-{d}", .{@backingInt(k)}), w.v2(x1 - x0, row_h), 0);
         if (on) w.rect(w.v2(x0, y), w.v2(x1, y + row_h), theme.chip_on_bg, 255, 0) else if (c.igIsItemHovered(0)) w.rect(w.v2(x0, y), w.v2(x1, y + row_h), theme.row_hover_bg, 255, 0);
@@ -1092,6 +1094,7 @@ fn drawSequencePanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     if (c.igBeginChild_Str("##seq-body", w.v2(p1.x - p0.x, @max(1, p1.y - input_h - p0.y)), c.ImGuiChildFlags_AlwaysUseWindowPadding, child_flags)) {
         var sctx: sequence.Context = .{ .engine = ctx.engine, .scene = ctx.scene, .picker = &st.picker, .state = &st.seq, .font_mono = ctx.font_mono, .font_ui = ctx.font_ui, .scale = s, .search = query, .select_matches = enter };
         sequence.draw(&sctx);
+        if (sctx.keep_awake) ctx.keep_awake = true;
     }
     c.igEndChild();
     c.igPopStyleVar(1);
@@ -1159,6 +1162,8 @@ fn drawLogLines(ctx: *Context) void {
     const filter = std.mem.sliceTo(&ctx.state.log_filter, 0);
     w.pushFont(ctx.font_mono, theme.font_small);
     c.igPushTextWrapPos(0);
+    ctx.log.lock();
+    defer ctx.log.unlock();
     for (ctx.log.lines.items) |line| {
         if (filter.len > 0 and !containsIgnoreCase(line.text, filter) and !containsIgnoreCase(line.source.tag(), filter)) continue;
         const col = switch (line.source) {
@@ -1493,6 +1498,8 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         if (tr.close or (c.igIsItemHovered(0) and c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Middle, false))) {
             var cb: [32]u8 = undefined;
             _ = ctx.engine.run(.gui, w.fmtZ(&cb, "tab close {d}", .{i + 1}));
+            // closing the active tab switches eng.s to another session, whose pages differ
+            if (i == ctx.active_tab) st.analysis_active = null;
             break; // the strip changed
         }
         x = tab_x1;
@@ -1542,11 +1549,13 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         st.settings_win.drawInline(ctx.engine, ctx.settings, &st.picker, ctx.font_ui, ctx.font_mono, s, w.v2(p0.x, strip_y1), p1);
         return;
     }
-    if (st.analysis_active) |k| {
+    if (st.analysis_active) |k| if (k < eng.s.pages.items.len) {
         ctx.view_rect = .{};
         drawAnalysisPage(ctx, k, w.v2(p0.x, strip_y1), p1);
         return;
-    }
+    } else {
+        st.analysis_active = null;
+    };
     const info_y0 = p1.y - theme.info_h * s;
     drawView(ctx, w.v2(p0.x, strip_y1), w.v2(p1.x, info_y0));
     drawModelInfo(ctx, w.v2(p0.x, info_y0), p1);

@@ -68,19 +68,25 @@ pub const Server = struct {
         return self;
     }
 
-    pub fn stop(self: *Server) void {
-        self.stopping.store(true, .release);
+    /// Phase 1 of shutdown: stop accepting and wake every connection thread. Returns at once;
+    /// the caller keeps serving bridge requests until `connections` drops to 0, then calls `stop`.
+    pub fn beginStop(self: *Server) void {
+        if (self.stopping.swap(true, .release)) return;
         // shutdown wakes the blocked accept() on the other thread; close alone may not
         const st: std.Io.net.Stream = .{ .socket = self.listener.socket };
         st.shutdown(self.io, .both) catch {};
-        self.listener.socket.close(self.io);
-        if (self.thread) |t| t.join();
-        // wake every live connection thread and wait for it; sockets are closed here, not by the threads
         self.conns_mutex.lockUncancelable(self.io);
         for (self.conns.items) |cn| if (!cn.done.load(.acquire)) {
             cn.stream.shutdown(self.io, .both) catch {};
         };
         self.conns_mutex.unlock(self.io);
+    }
+
+    /// Phase 2: join the threads and free everything (sockets are closed here, not by the threads).
+    pub fn stop(self: *Server) void {
+        self.beginStop();
+        self.listener.socket.close(self.io);
+        if (self.thread) |t| t.join();
         for (self.conns.items) |cn| {
             cn.thread.join();
             cn.stream.close(self.io);
