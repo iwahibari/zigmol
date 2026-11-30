@@ -389,6 +389,14 @@ fn cmdOpen(ctx: *Context, args: *Args) RunError!Result {
     const eng = ctx.engine;
     if (std.ascii.eqlIgnoreCase(std.fs.path.extension(tok.text), ".zms")) return openSession(ctx, tok);
     if (trajectory.detect(tok.text)) |fmt| return openTrajectory(ctx, tok, fmt);
+    // interactive, lone `open`: load on a thread so the window keeps responding (the app finishes it)
+    if (eng.async_open and eng.single_statement and (ctx.source == .gui or ctx.source == .cmd) and tok.text.len < 1024) {
+        var req: @import("engine.zig").OpenRequest = .{};
+        @memcpy(req.path_buf[0..tok.text.len], tok.text);
+        req.path_len = tok.text.len;
+        eng.pending_opens.append(eng.gpa, req) catch return error.OutOfMemory;
+        return ctx.ok(0, "loading {s} …", .{tok.text});
+    }
     var timing: loader.Timing = .{};
     const s = loader.open(eng.gpa, eng.io, tok.text, eng.cache_dir, &timing) catch |e| {
         return ctx.fail(tok.pos, "cannot open '{s}': {s}", .{ tok.text, @errorName(e) });

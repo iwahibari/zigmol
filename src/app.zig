@@ -111,9 +111,29 @@ fn residueSelected(m: *const structure.Structure, r: *const structure.Residue) b
     return false;
 }
 
+/// A structure being read on a thread for a session (`open` from the GUI / command line).
+pub const LoadJob = struct {
+    path: []u8,
+    thread: ?std.Thread = null,
+    done: std.atomic.Value(bool) = .init(false),
+    result: ?*structure.Structure = null,
+    err: ?anyerror = null,
+    timing: loader.Timing = .{},
+
+    fn run(j: *LoadJob, gpa: std.mem.Allocator, io: std.Io, cache_dir: []const u8) void {
+        j.result = loader.open(gpa, io, j.path, cache_dir, &j.timing) catch |e| blk: {
+            j.err = e;
+            break :blk null;
+        };
+        j.done.store(true, .release);
+    }
+};
+
 pub const Session = struct {
     scene: Scene,
     state: SessionState = .{},
+    /// Files loading in the background for this tab.
+    loads: std.ArrayList(*LoadJob) = .empty,
     render_models: std.ArrayList(mol_renderer_mod.Model) = .empty,
     label_models: std.ArrayList(labels_mod.ModelLabels) = .empty,
     free_labels: labels_mod.ModelLabels = .{},
@@ -133,7 +153,8 @@ pub const Session = struct {
     /// Tab title: the first model's name (plus a count), or "untitled".
     pub fn info(s: *const Session) layout.TabInfo {
         const n = s.scene.models.items.len;
-        return .{ .name = if (n > 0) s.scene.models.items[0].name else "untitled", .models = n };
+        const loading: ?[]const u8 = if (s.loads.items.len > 0) std.fs.path.basename(s.loads.items[0].path) else null;
+        return .{ .name = if (n > 0) s.scene.models.items[0].name else "untitled", .models = n, .loading = loading };
     }
 };
 
@@ -180,6 +201,8 @@ pub const App = struct {
     surface_state: std.AutoHashMapUnmanaged(usize, SurfaceState) = .empty,
     /// Interpolated coordinates during playback (reused; no per-frame allocation once sized).
     lerp_buf: std.ArrayList(f32) = .empty,
+    /// Loads whose tab was closed while the thread was still parsing; reaped when they finish.
+    orphan_loads: std.ArrayList(*LoadJob) = .empty,
     ipc_server: ?*ipc.Server = null,
     /// Empty environment used when the caller passed none.
     empty_env: std.process.Environ.Map,
@@ -293,6 +316,9 @@ pub const App = struct {
             var cb: [1024]u8 = undefined;
             _ = self.engine.run(.cmd, std.fmt.bufPrint(&cb, "open \"{s}\"", .{f}) catch "open");
         }
+        // from here on a lone `open` loads in the background (not in headless / bench runs);
+        // the file named on the command line above was opened synchronously
+        self.engine.async_open = !opts.headless and !opts.bench;
         if (opts.cmd) |line| _ = self.engine.run(.cmd, line);
         if (opts.bench_frames > 1) self.synthesizeFrames(opts.bench_frames) catch |e| log.err("bench frames: {s}", .{@errorName(e)});
         if (opts.headless) _ = self.plugins.waitIdle(120_000);
@@ -352,6 +378,8 @@ pub const App = struct {
         for (self.sessions.items) |s| self.destroySession(s);
         self.sessions.deinit(self.gpa);
         self.surface_state.deinit(self.gpa);
+        for (self.orphan_loads.items) |j| self.destroyLoad(j); // joins: a parse cannot be cancelled
+        self.orphan_loads.deinit(self.gpa);
         self.lerp_buf.deinit(self.gpa);
         self.labels.deinit();
         self.post.deinit();
@@ -423,6 +451,11 @@ pub const App = struct {
     }
 
     fn destroySession(self: *App, s: *Session) void {
+        // a thread still parsing keeps its job; it is reaped (and its result dropped) later
+        for (s.loads.items) |j| {
+            if (j.done.load(.acquire)) self.destroyLoad(j) else self.orphan_loads.append(self.gpa, j) catch self.destroyLoad(j);
+        }
+        s.loads.deinit(self.gpa);
         for (s.scene.models.items) |m| _ = self.surface_state.remove(@intFromPtr(m));
         s.releaseGpu(self.gpa);
         s.state.deinit(self.gpa);
@@ -520,6 +553,109 @@ pub const App = struct {
     }
 
     /// Headless entry: run `--cmd`, render the view at --size and write `--render`.
+    fn destroyLoad(self: *App, j: *LoadJob) void {
+        if (j.thread) |t| t.join();
+        if (j.result) |r| {
+            r.deinit();
+            self.gpa.destroy(r);
+        }
+        self.gpa.free(j.path);
+        self.gpa.destroy(j);
+    }
+
+    /// Start a thread for every `open` the engine queued (they belong to the active tab).
+    fn startLoads(self: *App) void {
+        const e = &self.engine;
+        if (e.pending_opens.items.len == 0) return;
+        const sess = self.sessions.items[self.active];
+        for (e.pending_opens.items) |req| {
+            const j = self.gpa.create(LoadJob) catch continue;
+            j.* = .{ .path = self.gpa.dupe(u8, req.path()) catch {
+                self.gpa.destroy(j);
+                continue;
+            } };
+            sess.loads.append(self.gpa, j) catch {
+                self.gpa.free(j.path);
+                self.gpa.destroy(j);
+                continue;
+            };
+            j.thread = std.Thread.spawn(.{}, LoadJob.run, .{ j, self.gpa, self.io, e.cache_dir }) catch |err| {
+                log.err("cannot open '{s}': {s}", .{ j.path, @errorName(err) });
+                _ = sess.loads.pop();
+                self.gpa.free(j.path);
+                self.gpa.destroy(j);
+                continue;
+            };
+        }
+        e.pending_opens.clearRetainingCapacity();
+    }
+
+    /// Add the structures whose threads finished (the same steps `open` takes synchronously).
+    fn collectLoads(self: *App) void {
+        var any_pending = false;
+        for (self.sessions.items, 0..) |sess, si| {
+            var i: usize = 0;
+            while (i < sess.loads.items.len) {
+                const j = sess.loads.items[i];
+                if (!j.done.load(.acquire)) {
+                    any_pending = true;
+                    i += 1;
+                    continue;
+                }
+                _ = sess.loads.orderedRemove(i);
+                if (j.thread) |t| t.join();
+                j.thread = null;
+                if (j.result) |st| {
+                    j.result = null;
+                    const active = si == self.active;
+                    const scene = if (active) self.scene else &sess.scene;
+                    const index = scene.addModel(st) catch |err| {
+                        log.err("cannot add model: {s}", .{@errorName(err)});
+                        st.deinit();
+                        self.gpa.destroy(st);
+                        self.destroyLoad(j);
+                        continue;
+                    };
+                    log.info("open {s}: read {d:.0} ms, parse {d:.0} ms, bonds {d:.0} ms", .{ j.path, j.timing.read_ms, j.timing.parse_ms, j.timing.bonds_ms });
+                    log.info("#{d} {s}: {d} atoms, {d} residues, {d} chains, {d} bonds, {d} frame(s)", .{ index + 1, st.name, st.atomCount(), st.residues.len, st.chains.len, st.bonds.len, st.frameCount() });
+                    if (active) {
+                        const e = &self.engine;
+                        e.s.last_timing = j.timing;
+                        if (std.fs.path.dirname(st.source)) |dir| {
+                            if (e.last_opened_dir) |d| self.gpa.free(d);
+                            e.last_opened_dir = self.gpa.dupe(u8, dir) catch null;
+                        }
+                        const startup = e.settings.getKey("startup.preset").?.integer;
+                        if (startup > 1 and startup <= 4 and self.scene.models.items.len == 1) {
+                            var pb: [16]u8 = undefined;
+                            _ = e.execute(.gui, std.fmt.bufPrint(&pb, "preset {d}", .{startup}) catch "preset 1") catch {};
+                        }
+                        e.clearHistory();
+                        e.models_changed = true;
+                        e.needs_redraw = true;
+                    } else {
+                        sess.scene.dirty.models = true;
+                    }
+                } else {
+                    log.err("cannot open '{s}': {s}", .{ j.path, @errorName(j.err orelse error.Unknown) });
+                }
+                self.destroyLoad(j);
+            }
+        }
+        var k: usize = 0;
+        while (k < self.orphan_loads.items.len) {
+            const j = self.orphan_loads.items[k];
+            if (!j.done.load(.acquire)) {
+                any_pending = true;
+                k += 1;
+                continue;
+            }
+            _ = self.orphan_loads.orderedRemove(k);
+            self.destroyLoad(j);
+        }
+        if (any_pending) self.pending_frames = @max(self.pending_frames, 1);
+    }
+
     /// `--bench-frames N`: give every model N frames (a slow breathing motion around the file's
     /// coordinates) and start 60 fps playback, so `--bench` measures trajectory playback.
     fn synthesizeFrames(self: *App, n: u32) !void {
@@ -1233,6 +1369,8 @@ pub const App = struct {
         self.last_frame_time = now;
         if (dt > 0 and dt < 1) self.fps = self.fps * 0.9 + @as(f32, @floatCast(1.0 / dt)) * 0.1;
         if (self.engine.tickPlayback(if (dt > 0 and dt < 1) dt else 1.0 / 60.0)) self.pending_frames = @max(self.pending_frames, 2);
+        self.startLoads();
+        self.collectLoads();
         if (now - self.rss_checked_at > 1.0) {
             self.rss_checked_at = now;
             self.rss_kb = sysinfo.rssKb(self.io);

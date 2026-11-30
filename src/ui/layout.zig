@@ -174,7 +174,7 @@ pub const Context = struct {
 pub const Rect = struct { x: f32 = 0, y: f32 = 0, w: f32 = 0, h: f32 = 0 };
 
 /// One tab of the center strip (a session): its title and how many models it holds.
-pub const TabInfo = struct { name: []const u8, models: usize };
+pub const TabInfo = struct { name: []const u8, models: usize, loading: ?[]const u8 = null };
 
 pub const ViewInput = struct {
     hovered: bool = false,
@@ -1462,8 +1462,9 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     for (ctx.tabs, 0..) |tab, i| {
         if (x >= p1.x - 30 * s) break;
         c.igSetCursorScreenPos(w.v2(x, p0.y));
-        const name = if (tab.name.len > 28) tab.name[0..28] else tab.name;
-        const label = if (tab.models > 1) w.fmtZ(&lb, "{s} +{d}", .{ name, tab.models - 1 }) else w.fmtZ(&lb, "{s}", .{name});
+        const shown = if (tab.models == 0 and tab.loading != null) tab.loading.? else tab.name;
+        const name = if (shown.len > 28) shown[0..28] else shown;
+        const label = if (tab.models > 1) w.fmtZ(&lb, "{s} +{d}", .{ name, tab.models - 1 }) else if (tab.models == 0 and tab.loading != null) w.fmtZ(&lb, "{s} …", .{name}) else w.fmtZ(&lb, "{s}", .{name});
         const tr = w.tab(w.fmtZ(&id_buf, "##tab-{d}", .{i}), label, .molecule, i == ctx.active_tab and !st.settings_active and st.analysis_active == null, s);
         const tab_x1 = c.igGetItemRectMax().x;
         if (tr.clicked) {
@@ -1751,6 +1752,42 @@ fn copyResults(ctx: *Context, res: *const @import("../cmd/engine.zig").Results) 
     log.info("copied {d} row(s) of {s}", .{ res.rows.items.len, res.title });
 }
 
+/// "Loading x …" with an indeterminate bar while a file is read on a thread: centered in an
+/// empty view, in the top-left corner when models are already shown. No progress is known
+/// (parsing has no fixed size), so a segment sweeps the bar.
+fn drawLoading(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
+    const s = ctx.scale;
+    const tab = if (ctx.active_tab < ctx.tabs.len) ctx.tabs[ctx.active_tab] else return;
+    const name = tab.loading orelse return;
+    ctx.keep_awake = true;
+    const dl = c.igGetWindowDrawList();
+    const scene = ctx.scene;
+    const bg: theme.Rgb = .{ .r = scene.view.bg[0], .g = scene.view.bg[1], .b = scene.view.bg[2] };
+    const light = theme.luminance(bg) > 0.5;
+    const fg = if (light) theme.hex("#1a1d22") else theme.text_soft;
+    const empty = scene.models.items.len == 0;
+    const bar_w = @as(f32, if (empty) 240 else 140) * s;
+    const bar_h = 4 * s;
+    var lb: [96]u8 = undefined;
+    const text = w.fmtZ(&lb, "Loading {s} …", .{name[0..@min(name.len, 60)]});
+    w.pushFont(ctx.font_ui, if (empty) theme.font_ui else theme.font_small);
+    const ts = w.textSize(text);
+    const cx = if (empty) (p0.x + p1.x) / 2 else p0.x + 16 * s + bar_w / 2;
+    const ty = if (empty) (p0.y + p1.y) / 2 - ts.y else p0.y + 12 * s;
+    c.ImDrawList_AddText_Vec2(dl, w.v2(cx - ts.x / 2, ty), theme.col32(fg, 255), text.ptr, text.ptr + text.len);
+    w.popFont();
+    const by = ty + ts.y + 10 * s;
+    const bx0 = cx - bar_w / 2;
+    c.ImDrawList_AddRectFilled(dl, w.v2(bx0, by), w.v2(bx0 + bar_w, by + bar_h), theme.col32(fg, 60), bar_h / 2, 0);
+    // the sweeping segment: a 2 s cycle, eased
+    const t: f32 = @floatCast(@mod(c.igGetTime(), 2.0) / 2.0);
+    const seg = bar_w * 0.3;
+    const x = bx0 - seg + (bar_w + seg) * t;
+    const sx0 = @max(bx0, x);
+    const sx1 = @min(bx0 + bar_w, x + seg);
+    if (sx1 > sx0) c.ImDrawList_AddRectFilled(dl, w.v2(sx0, by), w.v2(sx1, by + bar_h), theme.col32(theme.accent, 255), bar_h / 2, 0);
+}
+
 /// The line under the 3D view: model name and chain / residue / atom counts.
 fn drawModelInfo(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
@@ -1894,6 +1931,7 @@ fn drawView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         }
     }
     ctx.view_input = vin;
+    drawLoading(ctx, p0, p1);
     if (scene.models.items.len == 0) return;
 
     // bottom-right: axis gizmo (52x52, viewBox 56) following the camera

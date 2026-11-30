@@ -150,6 +150,16 @@ pub const SaveRequest = struct {
     }
 };
 
+/// A file to open in the background (see Engine.async_open).
+pub const OpenRequest = struct {
+    path_buf: [1024]u8 = undefined,
+    path_len: usize = 0,
+
+    pub fn path(r: *const OpenRequest) []const u8 {
+        return r.path_buf[0..r.path_len];
+    }
+};
+
 /// A command registered at run time (by a plugin). `run` receives the rest of the line.
 pub const DynCommand = struct {
     name: []const u8,
@@ -571,6 +581,12 @@ pub const Engine = struct {
     echo_results: bool = false,
     /// The command line being executed (for analysis tables, which remember what made them).
     cur_line: []const u8 = "",
+    /// True while the line being run has a single statement (an `open` may then load in the background).
+    single_statement: bool = true,
+    /// Set by the app in interactive runs: a lone `open <file>` from the GUI or the command
+    /// line is queued here and loaded on a thread (the app adds the model when it is ready).
+    async_open: bool = false,
+    pending_opens: std.ArrayList(OpenRequest) = .empty,
     /// Set by `save <image>`; the app renders and writes the files, then clears the list.
     pending_saves: std.ArrayList(SaveRequest) = .empty,
     /// Set by `movie x.mp4` after its frames were queued; the app encodes them.
@@ -654,6 +670,7 @@ pub const Engine = struct {
     }
 
     pub fn deinit(self: *Engine) void {
+        self.pending_opens.deinit(self.gpa);
         self.own.deinit(self.gpa);
         self.gpa.destroy(self.own);
         for (self.history.items) |h| self.gpa.free(h);
@@ -725,6 +742,13 @@ pub const Engine = struct {
             self.addHistory(trimmed);
         }
         var outcome: Outcome = .{ .ok = true };
+        var count_it = StatementIterator{ .line = trimmed };
+        var nstmts: usize = 0;
+        while (count_it.next()) |st| if (std.mem.trim(u8, st.text, " \t").len > 0) {
+            nstmts += 1;
+        };
+        self.single_statement = nstmts == 1;
+        defer self.single_statement = true;
         var it = StatementIterator{ .line = trimmed };
         while (it.next()) |stmt| {
             const text = std.mem.trim(u8, stmt.text, " \t");
