@@ -112,7 +112,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - デスクトップ統合（Linux）: 窓の app id / WM_CLASS は "zigmol"（window.zig の GLFW ヒント）。`zigmol --install-desktop`
   （src/desktop.zig、`zig build desktop`）が ~/.local/share に zigmol.desktop と hicolor アイコン（assets/icons、ロゴ SVG から
   ImageMagick で生成）を書く。X11 / Windows は glfwSetWindowIcon（assets/icons/zigmol-64.rgba）、Wayland は .desktop のアイコン。
-- ウィンドウは既定で OS 装飾なし（GLFW_DECORATED false、setting window.decorations）。ヘッダー右端の窓ボタン・
+- ウィンドウは既定で OS 装飾なし（GLFW_DECORATED false、setting window.decorations）。Wayland の libdecor（GTK プラグインが
+  起動の 4 割を食う）は window.decorations が on のときだけ読み込む（app.zig の Window.init 呼び出し）。ヘッダー右端の窓ボタン・
   ドラッグ移動・縁のリサイズは layout.zig が Context に出力し、app.applyWindowControls が GLFW に適用する。
 - 日本語入力（IME）: Wayland では GLFW に IME 対応がないため、src/platform/glfw_wl.c が zwp_text_input_v3 を自前で
   話す（プロトコル表は手書き、wayland-scanner 不要）。確定文字列は GLFW の char コールバックへ、変換中の文字列は

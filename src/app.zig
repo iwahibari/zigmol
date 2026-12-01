@@ -286,7 +286,10 @@ pub const App = struct {
         if (opts.headless) {
             self.gpu = try Gpu.initHeadless();
         } else {
-            self.window = try Window.init(.{ .width = opts.width, .height = opts.height, .platform = opts.platform, .libdecor = opts.libdecor, .decorated = self.settings.getBool("window.decorations") });
+            // libdecor (its GTK plugin: fontconfig scan, icon themes, sandboxed loaders) costs ~180 ms
+            // of a 440 ms start; it is only needed for OS decorations, which are off by default
+            const decorated = self.settings.getBool("window.decorations");
+            self.window = try Window.init(.{ .width = opts.width, .height = opts.height, .platform = opts.platform, .libdecor = opts.libdecor and decorated, .decorated = decorated });
             self.gpu = try Gpu.init(&self.window, .{ .vsync = opts.vsync and !opts.bench });
         }
         errdefer self.gpu.deinit();

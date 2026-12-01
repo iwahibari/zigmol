@@ -39,7 +39,7 @@ pub const schema = [_]Entry{
     .{ .key = "render.background", .kind = .{ .color = .{ 0, 0, 0 } }, .desc = "Background color of the 3D view" },
     .{ .key = "render.quality", .kind = .{ .choice = .{ .default = "high", .options = &.{ "low", "medium", "high" } } }, .desc = "Rendering quality preset" },
     .{ .key = "files.dialog", .kind = .{ .choice = .{ .default = "native", .options = &.{ "native", "builtin" } } }, .desc = "File chooser: the OS dialog (zenity/kdialog on Linux, the Windows common dialog) or zigmol's built-in browser" },
-    .{ .key = "window.decorations", .kind = .{ .boolean = false }, .desc = "Show the OS title bar (off: the menu bar holds the window controls and can drag the window)" },
+    .{ .key = "window.decorations", .kind = .{ .boolean = false }, .desc = "Show the OS title bar (off: the menu bar holds the window controls and can drag the window). On Wayland this takes effect at the next start" },
     .{ .key = "mouse.zoom_invert", .kind = .{ .boolean = false }, .desc = "Invert the wheel zoom direction" },
     .{ .key = "agent.provider", .kind = .{ .choice = .{ .default = "anthropic", .options = &.{ "anthropic", "openai", "claude-code", "copilot" } } }, .desc = "Chat route: Anthropic Messages API, an OpenAI-compatible endpoint, the Claude Code CLI (Claude subscription login), or GitHub Copilot (GitHub login)" },
     .{ .key = "agent.copilot_model", .kind = .{ .string = "gpt-4.1" }, .desc = "Model requested from GitHub Copilot" },
