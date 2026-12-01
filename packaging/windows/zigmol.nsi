@@ -29,7 +29,8 @@ SetCompressor /SOLID lzma
 !define MUI_ICON "${ROOT}\assets\icons\zigmol.ico"
 !define MUI_UNICON "${ROOT}\assets\icons\zigmol.ico"
 !define MUI_ABORTWARNING
-!define MUI_FINISHPAGE_RUN "$INSTDIR\zigmol.exe"
+!define MUI_FINISHPAGE_RUN ""
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchUnelevated
 !define MUI_FINISHPAGE_RUN_TEXT "Start zigmol"
 
 !insertmacro MUI_PAGE_LICENSE "${ROOT}\LICENSE.md"
@@ -54,6 +55,13 @@ SetCompressor /SOLID lzma
   StrCmp $0 "${progid}" 0 +2
     DeleteRegKey HKCR ".${ext}"
 !macroend
+
+;; The installer runs elevated; a program started straight from it inherits that, and then
+;; user-level tools (PowerToys key remaps, IME helpers, clipboard managers) cannot reach it.
+;; Starting through explorer.exe gives zigmol the ordinary user token.
+Function LaunchUnelevated
+  Exec '"$WINDIR\explorer.exe" "$INSTDIR\zigmol.exe"'
+FunctionEnd
 
 Section "zigmol" SecMain
   SectionIn RO

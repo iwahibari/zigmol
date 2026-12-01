@@ -16,11 +16,20 @@ void zm_io_configure(void) {
 
 /* ImGui reports where the text caret is (for IME candidate windows); the app forwards it. */
 static ImGuiPlatformImeData zm_ime_data;
+// ImGui's own handler (on Windows it keeps the IME context associated while a text field is
+// focused and moves the composition window to the caret); ours records the caret for the
+// Wayland preedit and then chains to it.
+static void (*zm_prev_ime_fn)(ImGuiContext* ctx, ImGuiViewport* viewport, ImGuiPlatformImeData* data) = NULL;
 static void zm_set_ime_data(ImGuiContext* ctx, ImGuiViewport* viewport, ImGuiPlatformImeData* data) {
     (void)ctx; (void)viewport;
     zm_ime_data = *data;
+    if (zm_prev_ime_fn) zm_prev_ime_fn(ctx, viewport, data);
 }
-void zm_io_install_ime(void) { igGetPlatformIO_Nil()->Platform_SetImeDataFn = zm_set_ime_data; }
+void zm_io_install_ime(void) {
+    ImGuiPlatformIO* pio = igGetPlatformIO_Nil();
+    if (pio->Platform_SetImeDataFn != zm_set_ime_data) zm_prev_ime_fn = pio->Platform_SetImeDataFn;
+    pio->Platform_SetImeDataFn = zm_set_ime_data;
+}
 bool zm_io_ime_data(float* x, float* y, float* line_h) {
     *x = zm_ime_data.InputPos.x;
     *y = zm_ime_data.InputPos.y;
