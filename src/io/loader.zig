@@ -22,6 +22,41 @@ pub const Timing = struct {
 
 pub const max_file_size: usize = 4 << 30;
 
+/// Files this big are memory-mapped instead of read into the heap (POSIX): the parse touches
+/// them once, and mapped pages are reclaimable, so a 240 MB mmCIF no longer sits on top of the
+/// atom arrays at the peak.
+const mmap_from: usize = 1 << 20;
+
+/// A file's contents for parsing: mapped or heap-owned.
+pub const FileText = struct {
+    bytes: []const u8,
+    mapped: bool = false,
+
+    pub fn deinit(self: FileText, gpa: std.mem.Allocator) void {
+        if (self.mapped) {
+            if (@import("builtin").os.tag != .windows) std.posix.munmap(@alignCast(self.bytes));
+        } else gpa.free(self.bytes);
+    }
+};
+
+/// Read `path` for parsing (see `mmap_from`). A missing file is `error.FileNotFound`.
+pub fn readText(gpa: std.mem.Allocator, io: std.Io, path: []const u8) !FileText {
+    const cwd = std.Io.Dir.cwd();
+    if (@import("builtin").os.tag != .windows) {
+        const file = try cwd.openFile(io, path, .{});
+        defer file.close(io);
+        const size = try file.length(io);
+        if (size >= mmap_from and size <= max_file_size) {
+            if (std.posix.mmap(null, @intCast(size), .{ .READ = true }, .{ .TYPE = .PRIVATE }, file.handle, 0)) |m| {
+                // the parallel parser reads it from many places: ask for readahead now
+                std.posix.madvise(m.ptr, m.len, std.posix.MADV.WILLNEED) catch {};
+                return .{ .bytes = m, .mapped = true };
+            } else |_| {}
+        }
+    }
+    return .{ .bytes = try cwd.readFileAlloc(io, path, gpa, .limited(max_file_size)) };
+}
+
 /// Structures with at least this many atoms are shown before their bonds are inferred
 /// (the interactive `open`): the cartoon needs no bonds, sticks of ligands come a moment later.
 pub const defer_bonds_from: usize = 200_000;
@@ -131,6 +166,11 @@ pub fn parseTextWith(gpa: std.mem.Allocator, io: std.Io, name: []const u8, forma
 /// As `parseTextWith`; with `deferred`, a structure of `defer_bonds_from` atoms or more is returned
 /// without inferred bonds and `deferred` holds the snapshot for `bonds.inferFrom`.
 pub fn parseTextDeferring(gpa: std.mem.Allocator, io: std.Io, name: []const u8, format: Format, text: []const u8, timing: *Timing, progress: ?*Progress, deferred: ?*DeferredBonds) !*Structure {
+    return parseTextFull(gpa, io, name, format, text, timing, progress, deferred, false);
+}
+
+/// `mapped`: `text` comes from `readText` as a file mapping (the mmCIF parser drops decoded pages).
+fn parseTextFull(gpa: std.mem.Allocator, io: std.Io, name: []const u8, format: Format, text: []const u8, timing: *Timing, progress: ?*Progress, deferred: ?*DeferredBonds, mapped: bool) !*Structure {
     const s = try gpa.create(Structure);
     errdefer gpa.destroy(s);
     s.* = Structure.init(gpa);
@@ -139,7 +179,7 @@ pub fn parseTextDeferring(gpa: std.mem.Allocator, io: std.Io, name: []const u8, 
     if (progress) |p| p.set(.parse, 0, text.len);
     switch (format) {
         .pdb => try pdb.parseWith(gpa, s, text, progress),
-        .mmcif => try mmcif.parseWith(gpa, s, text, progress),
+        .mmcif => try mmcif.parseMapped(gpa, s, text, progress, mapped),
         .sdf => try sdf.parse(gpa, s, text),
         .mol2 => try mol2.parse(gpa, s, text),
         .session => return error.NotAStructure,
@@ -175,22 +215,21 @@ pub fn openWith(gpa: std.mem.Allocator, io: std.Io, spec: []const u8, cache_dir:
 pub fn openDeferring(gpa: std.mem.Allocator, io: std.Io, spec: []const u8, cache_dir: []const u8, timing: *Timing, progress: ?*Progress, deferred: ?*DeferredBonds) !*Structure {
     const t0 = nowMs(io);
     if (progress) |p| p.set(.read, 0, 0);
-    var text: []u8 = undefined;
     var name: []const u8 = spec;
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     var path: []const u8 = spec;
-    const cwd = std.Io.Dir.cwd();
-    text = cwd.readFileAlloc(io, spec, gpa, .limited(max_file_size)) catch |e| blk: {
+    const file_text: FileText = readText(gpa, io, spec) catch |e| blk: {
         if (e != error.FileNotFound or !looksLikePdbId(spec)) return e;
         path = try fetch.cachedPath(&path_buf, cache_dir, spec);
         name = spec;
-        break :blk try fetch.pdbEntry(gpa, io, spec, path);
+        break :blk .{ .bytes = try fetch.pdbEntry(gpa, io, spec, path) };
     };
-    defer gpa.free(text);
+    defer file_text.deinit(gpa);
+    const text = file_text.bytes;
     timing.read_ms = nowMs(io) - t0;
     const base = std.fs.path.basename(name);
     const format = detectFormat(path, text);
-    const s = try parseTextDeferring(gpa, io, base, format, text, timing, progress, deferred);
+    const s = try parseTextFull(gpa, io, base, format, text, timing, progress, deferred, file_text.mapped);
     s.source = try s.allocator().dupe(u8, path);
     return s;
 }

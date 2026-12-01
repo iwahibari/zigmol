@@ -262,6 +262,9 @@ const Chunk = struct {
     start: usize = 0,
     keys: []Key = &.{},
     err: ?anyerror = null,
+    /// The text is a private file mapping: drop this chunk's pages once decoded (they are
+    /// never read again), so the file does not stay resident on top of the atom arrays.
+    drop_pages: bool = false,
 
     const Key = struct { chain: [4]u8, name: [6]u8, seq: i32, ins: u8 };
 
@@ -336,13 +339,20 @@ const Chunk = struct {
         }
         if (i != c.start + c.kept) return error.ParseMismatch;
         if (c.progress) |p| p.add(c.text.len - last_pos);
+        if (c.drop_pages and @import("builtin").os.tag != .windows) {
+            // only whole pages inside this chunk: the neighbours may still read the shared edge pages
+            const page = std.heap.pageSize();
+            const lo = std.mem.alignForward(usize, @intFromPtr(c.text.ptr), page);
+            const hi = std.mem.alignBackward(usize, @intFromPtr(c.text.ptr) + c.text.len, page);
+            if (hi > lo) std.posix.madvise(@ptrFromInt(lo), hi - lo, std.posix.MADV.DONTNEED) catch {};
+        }
     }
 };
 
 /// Decode the atom_site rows on all cores. Returns false when the file is not eligible (small,
 /// multi-line text fields, several models, rows spanning lines); the caller then takes the
 /// sequential path. On true the structure's atoms, chains and residues are complete.
-fn parseAtomsParallel(gpa: std.mem.Allocator, s: *Structure, text: []const u8, values_start: usize, cols: *const AtomSiteCols, region_end: usize, progress: ?*@import("loader.zig").Progress, force: bool) !bool {
+fn parseAtomsParallel(gpa: std.mem.Allocator, s: *Structure, text: []const u8, values_start: usize, cols: *const AtomSiteCols, region_end: usize, progress: ?*@import("loader.zig").Progress, force: bool, mapped: bool) !bool {
     const region = text[values_start..region_end];
     if (!force and region.len < parallel_min_bytes) return false;
     if (std.mem.indexOf(u8, region, "\n;") != null) return false; // multi-line text fields
@@ -382,6 +392,7 @@ fn parseAtomsParallel(gpa: std.mem.Allocator, s: *Structure, text: []const u8, v
     for (chunks, 0..) |*c, k| {
         c.s = s;
         c.keys = keys;
+        c.drop_pages = mapped;
         handles[k] = std.Thread.spawn(.{}, Chunk.fill, .{c}) catch null;
     }
     for (chunks, 0..) |*c, k| if (handles[k]) |h| h.join() else c.fill();
@@ -424,12 +435,17 @@ fn locateAtomSite(text: []const u8, progress: ?*@import("loader.zig").Progress) 
 }
 
 pub fn parseWith(gpa: std.mem.Allocator, s: *Structure, text: []const u8, progress: ?*@import("loader.zig").Progress) !void {
+    return parseMapped(gpa, s, text, progress, false);
+}
+
+/// `mapped`: `text` is a private file mapping whose decoded pages may be dropped (loader.FileText).
+pub fn parseMapped(gpa: std.mem.Allocator, s: *Structure, text: []const u8, progress: ?*@import("loader.zig").Progress, mapped: bool) !void {
     const loc = try locateAtomSite(text, progress);
     const cols = loc.cols;
     const values_start = loc.values_start;
     const region_end = loopEnd(text, values_start);
 
-    if (try parseAtomsParallel(gpa, s, text, values_start, &cols, region_end, progress, false)) {
+    if (try parseAtomsParallel(gpa, s, text, values_start, &cols, region_end, progress, false, mapped)) {
         try applySsRanges(gpa, s, text, values_start, region_end);
         return;
     }
@@ -757,7 +773,7 @@ test "parallel atom decoding matches the sequential parser" {
     var b = Structure.init(gpa);
     defer b.deinit();
     const loc = try locateAtomSite(text, null);
-    try std.testing.expect(try parseAtomsParallel(gpa, &b, text, loc.values_start, &loc.cols, loopEnd(text, loc.values_start), null, true));
+    try std.testing.expect(try parseAtomsParallel(gpa, &b, text, loc.values_start, &loc.cols, loopEnd(text, loc.values_start), null, true, false));
     try std.testing.expectEqual(a.atomCount(), b.atomCount());
     try std.testing.expectEqual(a.residues.len, b.residues.len);
     try std.testing.expectEqual(a.chains.len, b.chains.len);
