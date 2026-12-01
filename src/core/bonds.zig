@@ -74,65 +74,41 @@ pub fn inferFrom(gpa: std.mem.Allocator, c: []const f32, elem: []const u8, exist
         fill[ci] += 1;
     }
 
+    // The neighbour search runs on all cores over atom ranges; each range yields candidate
+    // pairs in the same order the single-threaded loop would, so the sequential merge below
+    // (the one-bond-per-hydrogen rule) gives the same result.
+    const grid: Grid = .{ .c = c, .elem = elem, .cell_of = cell_of, .cell_start = cell_start, .sorted = sorted, .dims = dims };
+    const cpus = std.Thread.getCpuCount() catch 1;
+    const threads: usize = if (n < parallel_from) 1 else @min(@min(cpus, 16), n / 8192);
+    const parts = try gpa.alloc(Part, threads);
+    defer gpa.free(parts);
+    for (parts, 0..) |*part, k| part.* = .{ .grid = &grid, .from = k * n / threads, .to = if (k + 1 == threads) n else (k + 1) * n / threads, .gpa = gpa, .progress = if (k == 0) progress else null };
+    defer for (parts) |*part| part.found.deinit(gpa);
+    if (threads == 1) parts[0].run() else {
+        const handles = try gpa.alloc(?std.Thread, threads);
+        defer gpa.free(handles);
+        for (parts, 0..) |*part, k| handles[k] = std.Thread.spawn(.{}, Part.run, .{part}) catch null;
+        for (parts, 0..) |*part, k| if (handles[k]) |h| h.join() else part.run();
+    }
+    for (parts) |*part| if (part.err) |e| return e;
+
     var bonds: std.ArrayList(Bond) = .empty;
     defer bonds.deinit(gpa);
     try bonds.ensureTotalCapacity(gpa, n + n / 8);
     const h_bonded = try gpa.alloc(bool, n);
     defer gpa.free(h_bonded);
     @memset(h_bonded, false);
-
-    const radii = elem;
-    for (0..n) |ia| {
-        if (ia % 16384 == 0) if (progress) |p| p.set(.bonds, ia, n);
-        const i: u32 = @intCast(ia);
-        const ei = radii[i];
-        const ri = elements.covalentRadius(ei);
-        const px = c[3 * ia];
-        const py = c[3 * ia + 1];
-        const pz = c[3 * ia + 2];
-        const ci = cell_of[i];
-        const cz = ci / (dims[0] * dims[1]);
-        const cy = (ci / dims[0]) % dims[1];
-        const cx = ci % dims[0];
-        var dz: i32 = -1;
-        while (dz <= 1) : (dz += 1) {
-            const z = @as(i32, @intCast(cz)) + dz;
-            if (z < 0 or z >= dims[2]) continue;
-            var dy: i32 = -1;
-            while (dy <= 1) : (dy += 1) {
-                const y = @as(i32, @intCast(cy)) + dy;
-                if (y < 0 or y >= dims[1]) continue;
-                var dx: i32 = -1;
-                while (dx <= 1) : (dx += 1) {
-                    const x = @as(i32, @intCast(cx)) + dx;
-                    if (x < 0 or x >= dims[0]) continue;
-                    const cj: usize = @as(usize, @intCast(x)) + dims[0] * (@as(usize, @intCast(y)) + dims[1] * @as(usize, @intCast(z)));
-                    for (sorted[cell_start[cj]..cell_start[cj + 1]]) |j| {
-                        if (j <= i) continue;
-                        const ej = radii[j];
-                        if (ei == 1 and ej == 1) continue;
-                        const ddx = c[3 * j] - px;
-                        const ddy = c[3 * j + 1] - py;
-                        const ddz = c[3 * j + 2] - pz;
-                        const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
-                        const lim = ri + elements.covalentRadius(ej) + tolerance;
-                        if (d2 > lim * lim or d2 < 0.16) continue;
-                        if (ei == 1) {
-                            if (h_bonded[i]) continue;
-                            h_bonded[i] = true;
-                        }
-                        if (ej == 1) {
-                            if (h_bonded[j]) continue;
-                            h_bonded[j] = true;
-                        }
-                        // water molecules only bond internally (O-H); never O-O
-                        if (ei == 8 and ej == 8) continue;
-                        try bonds.append(gpa, .{ .a = i, .b = j });
-                    }
-                }
-            }
+    for (parts) |*part| for (part.found.items) |bd| {
+        if (elem[bd.a] == 1) {
+            if (h_bonded[bd.a]) continue;
+            h_bonded[bd.a] = true;
         }
-    }
+        if (elem[bd.b] == 1) {
+            if (h_bonded[bd.b]) continue;
+            h_bonded[bd.b] = true;
+        }
+        try bonds.append(gpa, bd);
+    };
 
     // Merge with bonds from the file (CONECT etc.).
     if (existing.len > 0) {
@@ -149,6 +125,87 @@ pub fn inferFrom(gpa: std.mem.Allocator, c: []const f32, elem: []const u8, exist
     }
     return try bonds.toOwnedSlice(gpa);
 }
+
+/// Structures with at least this many atoms search on several threads.
+const parallel_from: usize = 50_000;
+
+const Grid = struct {
+    c: []const f32,
+    elem: []const u8,
+    cell_of: []const u32,
+    cell_start: []const u32,
+    sorted: []const u32,
+    dims: [3]u32,
+};
+
+/// One atom range of the neighbour search (a worker thread). `found` holds the candidate
+/// pairs (i < j, distance and element filters applied) in loop order.
+const Part = struct {
+    grid: *const Grid,
+    from: usize,
+    to: usize,
+    gpa: std.mem.Allocator,
+    progress: ?*@import("../io/loader.zig").Progress,
+    found: std.ArrayList(Bond) = .empty,
+    err: ?anyerror = null,
+
+    fn run(part: *Part) void {
+        part.scan() catch |e| {
+            part.err = e;
+        };
+    }
+
+    fn scan(part: *Part) !void {
+        const g = part.grid;
+        const c = g.c;
+        const dims = g.dims;
+        const n = part.to - part.from;
+        try part.found.ensureTotalCapacity(part.gpa, n + n / 8);
+        for (part.from..part.to) |ia| {
+            if (ia % 16384 == 0) if (part.progress) |p| p.set(.bonds, ia - part.from, n);
+            const i: u32 = @intCast(ia);
+            const ei = g.elem[i];
+            const ri = elements.covalentRadius(ei);
+            const px = c[3 * ia];
+            const py = c[3 * ia + 1];
+            const pz = c[3 * ia + 2];
+            const ci = g.cell_of[i];
+            const cz = ci / (dims[0] * dims[1]);
+            const cy = (ci / dims[0]) % dims[1];
+            const cx = ci % dims[0];
+            var dz: i32 = -1;
+            while (dz <= 1) : (dz += 1) {
+                const z = @as(i32, @intCast(cz)) + dz;
+                if (z < 0 or z >= dims[2]) continue;
+                var dy: i32 = -1;
+                while (dy <= 1) : (dy += 1) {
+                    const y = @as(i32, @intCast(cy)) + dy;
+                    if (y < 0 or y >= dims[1]) continue;
+                    var dx: i32 = -1;
+                    while (dx <= 1) : (dx += 1) {
+                        const x = @as(i32, @intCast(cx)) + dx;
+                        if (x < 0 or x >= dims[0]) continue;
+                        const cj: usize = @as(usize, @intCast(x)) + dims[0] * (@as(usize, @intCast(y)) + dims[1] * @as(usize, @intCast(z)));
+                        for (g.sorted[g.cell_start[cj]..g.cell_start[cj + 1]]) |j| {
+                            if (j <= i) continue;
+                            const ej = g.elem[j];
+                            if (ei == 1 and ej == 1) continue;
+                            // water molecules only bond internally (O-H); never O-O
+                            if (ei == 8 and ej == 8) continue;
+                            const ddx = c[3 * j] - px;
+                            const ddy = c[3 * j + 1] - py;
+                            const ddz = c[3 * j + 2] - pz;
+                            const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+                            const lim = ri + elements.covalentRadius(ej) + tolerance;
+                            if (d2 > lim * lim or d2 < 0.16) continue;
+                            try part.found.append(part.gpa, .{ .a = i, .b = j });
+                        }
+                    }
+                }
+            }
+        }
+    }
+};
 
 fn key(b: Bond) u64 {
     const lo: u64 = @min(b.a, b.b);
