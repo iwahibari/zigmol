@@ -22,6 +22,35 @@ pub const Timing = struct {
 
 pub const max_file_size: usize = 4 << 30;
 
+/// Structures with at least this many atoms are shown before their bonds are inferred
+/// (the interactive `open`): the cartoon needs no bonds, sticks of ligands come a moment later.
+pub const defer_bonds_from: usize = 200_000;
+
+/// What the bond search needs, copied out of the structure so a worker can run `bonds.inferFrom`
+/// after the structure has been handed to the scene (gpa-owned; `deinit` frees it).
+pub const DeferredBonds = struct {
+    pending: bool = false,
+    coords: []f32 = &.{},
+    elements: []u8 = &.{},
+    existing: []structure.Bond = &.{},
+
+    fn take(self: *DeferredBonds, gpa: std.mem.Allocator, s: *const Structure) !void {
+        self.coords = try gpa.dupe(f32, s.coords());
+        errdefer gpa.free(self.coords);
+        self.elements = try gpa.dupe(u8, s.atom_element);
+        errdefer gpa.free(self.elements);
+        self.existing = try gpa.dupe(structure.Bond, s.bonds);
+        self.pending = true;
+    }
+
+    pub fn deinit(self: *DeferredBonds, gpa: std.mem.Allocator) void {
+        gpa.free(self.coords);
+        gpa.free(self.elements);
+        gpa.free(self.existing);
+        self.* = .{};
+    }
+};
+
 pub fn detectFormat(path: []const u8, text: []const u8) Format {
     const ext = std.fs.path.extension(path);
     if (std.ascii.eqlIgnoreCase(ext, ".cif") or std.ascii.eqlIgnoreCase(ext, ".mmcif")) return .mmcif;
@@ -42,7 +71,7 @@ pub fn looksLikePdbId(s: []const u8) bool {
     return true;
 }
 
-fn nowMs(io: std.Io) f64 {
+pub fn nowMs(io: std.Io) f64 {
     return @as(f64, @floatFromInt(std.Io.Timestamp.now(io, .awake).nanoseconds)) / 1e6;
 }
 
@@ -91,6 +120,12 @@ pub fn parseText(gpa: std.mem.Allocator, io: std.Io, name: []const u8, format: F
 }
 
 pub fn parseTextWith(gpa: std.mem.Allocator, io: std.Io, name: []const u8, format: Format, text: []const u8, timing: *Timing, progress: ?*Progress) !*Structure {
+    return parseTextDeferring(gpa, io, name, format, text, timing, progress, null);
+}
+
+/// As `parseTextWith`; with `deferred`, a structure of `defer_bonds_from` atoms or more is returned
+/// without inferred bonds and `deferred` holds the snapshot for `bonds.inferFrom`.
+pub fn parseTextDeferring(gpa: std.mem.Allocator, io: std.Io, name: []const u8, format: Format, text: []const u8, timing: *Timing, progress: ?*Progress, deferred: ?*DeferredBonds) !*Structure {
     const s = try gpa.create(Structure);
     errdefer gpa.destroy(s);
     s.* = Structure.init(gpa);
@@ -107,7 +142,9 @@ pub fn parseTextWith(gpa: std.mem.Allocator, io: std.Io, name: []const u8, forma
     const t1 = nowMs(io);
     // small-molecule formats carry their own bond block
     if (progress) |p| p.set(.bonds, 0, s.atomCount());
-    if (format != .sdf and format != .mol2) try bonds.inferWith(gpa, s, progress);
+    if (format != .sdf and format != .mol2) {
+        if (deferred != null and s.atomCount() >= defer_bonds_from) try deferred.?.take(gpa, s) else try bonds.inferWith(gpa, s, progress);
+    }
     // secondary structure from the file wins; otherwise a DSSP-like assignment
     if (progress) |p| p.set(.ss, 0, 1);
     ss.assign(gpa, s) catch |e| log.warn("secondary structure assignment failed: {s}", .{@errorName(e)});
@@ -126,6 +163,11 @@ pub fn open(gpa: std.mem.Allocator, io: std.Io, spec: []const u8, cache_dir: []c
 }
 
 pub fn openWith(gpa: std.mem.Allocator, io: std.Io, spec: []const u8, cache_dir: []const u8, timing: *Timing, progress: ?*Progress) !*Structure {
+    return openDeferring(gpa, io, spec, cache_dir, timing, progress, null);
+}
+
+/// As `openWith`, optionally deferring the bond search (see `parseTextDeferring`).
+pub fn openDeferring(gpa: std.mem.Allocator, io: std.Io, spec: []const u8, cache_dir: []const u8, timing: *Timing, progress: ?*Progress, deferred: ?*DeferredBonds) !*Structure {
     const t0 = nowMs(io);
     if (progress) |p| p.set(.read, 0, 0);
     var text: []u8 = undefined;
@@ -143,7 +185,7 @@ pub fn openWith(gpa: std.mem.Allocator, io: std.Io, spec: []const u8, cache_dir:
     timing.read_ms = nowMs(io) - t0;
     const base = std.fs.path.basename(name);
     const format = detectFormat(path, text);
-    const s = try parseTextWith(gpa, io, base, format, text, timing, progress);
+    const s = try parseTextDeferring(gpa, io, base, format, text, timing, progress, deferred);
     s.source = try s.allocator().dupe(u8, path);
     return s;
 }

@@ -26,6 +26,7 @@ const scene_mod = @import("core/scene.zig");
 const Scene = scene_mod.Scene;
 const structure = @import("core/structure.zig");
 const loader = @import("io/loader.zig");
+const bonds_mod = @import("core/bonds.zig");
 const math = @import("render/math.zig");
 const Engine = @import("cmd/engine.zig").Engine;
 const SessionState = @import("cmd/engine.zig").SessionState;
@@ -115,17 +116,34 @@ fn residueSelected(m: *const structure.Structure, r: *const structure.Residue) b
 pub const LoadJob = struct {
     path: []u8,
     thread: ?std.Thread = null,
+    /// The structure is parsed (shown from here on); for a big structure its bonds may still be
+    /// in the making (`done` false), see loader.defer_bonds_from.
+    ready: std.atomic.Value(bool) = .init(false),
     done: std.atomic.Value(bool) = .init(false),
     result: ?*structure.Structure = null,
     err: ?anyerror = null,
     timing: loader.Timing = .{},
     progress: loader.Progress = .{},
+    /// Snapshot the worker owns while inferring bonds after `ready`.
+    deferred: loader.DeferredBonds = .{},
+    /// Bonds inferred after `ready` (gpa), to be moved into the shown structure.
+    bonds: ?[]structure.Bond = null,
+    /// Set by collectLoads: the structure was handed to this scene (pointer only, for the bonds).
+    shown: ?*structure.Structure = null,
+    deferred_atoms: usize = 0,
 
     fn run(j: *LoadJob, gpa: std.mem.Allocator, io: std.Io, cache_dir: []const u8) void {
-        j.result = loader.openWith(gpa, io, j.path, cache_dir, &j.timing, &j.progress) catch |e| blk: {
+        j.result = loader.openDeferring(gpa, io, j.path, cache_dir, &j.timing, &j.progress, &j.deferred) catch |e| blk: {
             j.err = e;
             break :blk null;
         };
+        j.ready.store(true, .release);
+        if (j.deferred.pending) {
+            const t0 = loader.nowMs(io);
+            j.bonds = bonds_mod.inferFrom(gpa, j.deferred.coords, j.deferred.elements, j.deferred.existing, null) catch null;
+            j.timing.bonds_ms = loader.nowMs(io) - t0;
+            j.deferred.deinit(gpa);
+        }
         j.done.store(true, .release);
     }
 };
@@ -582,6 +600,7 @@ pub const App = struct {
             r.deinit();
             self.gpa.destroy(r);
         }
+        if (j.bonds) |b| self.gpa.free(b);
         self.gpa.free(j.path);
         self.gpa.destroy(j);
     }
@@ -620,16 +639,44 @@ pub const App = struct {
             var i: usize = 0;
             while (i < sess.loads.items.len) {
                 const j = sess.loads.items[i];
-                if (!j.done.load(.acquire)) {
+                const done = j.done.load(.acquire);
+                if (!done and (!j.ready.load(.acquire) or j.shown != null)) {
                     any_pending = true;
                     i += 1;
                     continue;
                 }
-                _ = sess.loads.orderedRemove(i);
-                if (j.thread) |t| t.join();
-                j.thread = null;
+                if (done) {
+                    _ = sess.loads.orderedRemove(i);
+                    if (j.thread) |t| t.join();
+                    j.thread = null;
+                } else i += 1; // ready: show it now, the bonds follow when `done`
+                if (j.shown) |st| {
+                    // phase 2 of a deferred load: the bonds arrive for a structure already on screen
+                    j.shown = null;
+                    if (j.bonds) |b| {
+                        j.bonds = null;
+                        defer self.gpa.free(b);
+                        const scene = if (si == self.active) self.scene else &sess.scene;
+                        for (scene.models.items, 0..) |m, mi| if (m == st and m.atomCount() == j.deferred_atoms) {
+                            st.bonds = st.allocator().dupe(structure.Bond, b) catch &.{};
+                            scene.dirty.geometry = true;
+                            if (si == self.active) {
+                                self.engine.s.last_timing.bonds_ms = j.timing.bonds_ms;
+                                self.engine.needs_redraw = true;
+                            }
+                            log.info("#{d} {s}: {d} bonds (inferred in the background, {d:.0} ms)", .{ mi + 1, st.name, st.bonds.len, j.timing.bonds_ms });
+                            break;
+                        };
+                    }
+                    self.destroyLoad(j);
+                    continue;
+                }
                 if (j.result) |st| {
                     j.result = null;
+                    if (!done) {
+                        j.shown = st;
+                        j.deferred_atoms = st.atomCount();
+                    }
                     const active = si == self.active;
                     const scene = if (active) self.scene else &sess.scene;
                     const index = scene.addModel(st) catch |err| {
@@ -639,7 +686,7 @@ pub const App = struct {
                         self.destroyLoad(j);
                         continue;
                     };
-                    log.info("open {s}: read {d:.0} ms, parse {d:.0} ms, bonds {d:.0} ms", .{ j.path, j.timing.read_ms, j.timing.parse_ms, j.timing.bonds_ms });
+                    if (done) log.info("open {s}: read {d:.0} ms, parse {d:.0} ms, bonds {d:.0} ms", .{ j.path, j.timing.read_ms, j.timing.parse_ms, j.timing.bonds_ms }) else log.info("open {s}: read {d:.0} ms, parse {d:.0} ms; bonds are being inferred in the background", .{ j.path, j.timing.read_ms, j.timing.parse_ms });
                     log.info("#{d} {s}: {d} atoms, {d} residues, {d} chains, {d} bonds, {d} frame(s)", .{ index + 1, st.name, st.atomCount(), st.residues.len, st.chains.len, st.bonds.len, st.frameCount() });
                     if (active) {
                         const e = &self.engine;
@@ -662,7 +709,7 @@ pub const App = struct {
                 } else {
                     log.err("cannot open '{s}': {s}", .{ j.path, @errorName(j.err orelse error.Unknown) });
                 }
-                self.destroyLoad(j);
+                if (done) self.destroyLoad(j); // else the job lives on until its bonds arrive
             }
         }
         var k: usize = 0;

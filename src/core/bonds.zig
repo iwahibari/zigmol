@@ -18,10 +18,23 @@ pub fn infer(gpa: std.mem.Allocator, s: *Structure) !void {
 
 /// `progress` (when given) follows the per-atom neighbour search.
 pub fn inferWith(gpa: std.mem.Allocator, s: *Structure, progress: ?*@import("../io/loader.zig").Progress) !void {
-    const n = s.atomCount();
-    if (n == 0) return;
-    const c = s.coords();
-    const b = s.bounds();
+    if (s.atomCount() == 0) return;
+    const found = try inferFrom(gpa, s.coords(), s.atom_element, s.bonds, progress);
+    defer gpa.free(found);
+    s.bonds = try s.allocator().dupe(Bond, found);
+}
+
+/// The search itself, on plain arrays (a snapshot a worker thread may own while the structure
+/// is already shown): `coords` is the frame (3 floats per atom), `existing` the bonds from the
+/// file to merge (CONECT). Returns gpa-owned bonds.
+pub fn inferFrom(gpa: std.mem.Allocator, c: []const f32, elem: []const u8, existing: []const Bond, progress: ?*@import("../io/loader.zig").Progress) ![]Bond {
+    const n = elem.len;
+    if (n == 0) return try gpa.alloc(Bond, 0);
+    var b: struct { min: [3]f32, max: [3]f32 } = .{ .min = .{ std.math.inf(f32), std.math.inf(f32), std.math.inf(f32) }, .max = .{ -std.math.inf(f32), -std.math.inf(f32), -std.math.inf(f32) } };
+    for (0..n) |i| inline for (0..3) |k| {
+        b.min[k] = @min(b.min[k], c[3 * i + k]);
+        b.max[k] = @max(b.max[k], c[3 * i + k]);
+    };
     // cell = the longest bond; coarsen for sparse placeholder coordinates (9999.999 Å) so the
     // grid never outgrows the atom count
     var cell: f32 = max_bond_len;
@@ -68,7 +81,7 @@ pub fn inferWith(gpa: std.mem.Allocator, s: *Structure, progress: ?*@import("../
     defer gpa.free(h_bonded);
     @memset(h_bonded, false);
 
-    const radii = s.atom_element;
+    const radii = elem;
     for (0..n) |ia| {
         if (ia % 16384 == 0) if (progress) |p| p.set(.bonds, ia, n);
         const i: u32 = @intCast(ia);
@@ -122,7 +135,6 @@ pub fn inferWith(gpa: std.mem.Allocator, s: *Structure, progress: ?*@import("../
     }
 
     // Merge with bonds from the file (CONECT etc.).
-    const existing = s.bonds;
     if (existing.len > 0) {
         var seen: std.AutoHashMapUnmanaged(u64, void) = .empty;
         defer seen.deinit(gpa);
@@ -135,7 +147,7 @@ pub fn inferWith(gpa: std.mem.Allocator, s: *Structure, progress: ?*@import("../
             try bonds.append(gpa, .{ .a = @min(bd.a, bd.b), .b = @max(bd.a, bd.b) });
         }
     }
-    s.bonds = try s.allocator().dupe(Bond, bonds.items);
+    return try bonds.toOwnedSlice(gpa);
 }
 
 fn key(b: Bond) u64 {

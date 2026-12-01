@@ -41,7 +41,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   スレッドで loader.open を走らせ、collectLoads が完了時にモデルを足す（タブに「名前 …」、ビューに
   layout.drawLoading の進捗バー。loader.Progress をパーサ（pdb/mmcif の 2 パス）・bonds.inferWith・ss が更新し、
   段階の重み read 5 / parse 65 / bonds 25 / ss 5 % で 1 本の割合にする。読み出し中など割合が無い間は掃引）。
-  起動時のファイルも対話起動（--frames / --cmd / --screenshot なし）なら同じ経路で裏読みする。`open a; show b` の
+  起動時のファイルも対話起動（--frames / --cmd / --screenshot なし）なら同じ経路で裏読みする。20 万原子以上
+  （loader.defer_bonds_from）は結合推定を待たずに表示し（LoadJob.ready）、ワーカーが座標と元素のスナップショット
+  （loader.DeferredBonds）から bonds.inferFrom で求めた結合を collectLoads が後から差し込む（LoadJob.shown、
+  dirty.geometry）。閉じられていたらポインタが一致せず捨てる。`open a; show b` の
   ように複数文のとき、スクリプト、LLM/MCP、ヘッドレス、テスト用の起動は従来どおり同期。閉じたタブの読み込み中ジョブは app.orphan_loads で完了を待って捨てる。
 - セッション: save x.zms / open x.zms（src/io/session.zig、JSON + RLE）。terminal タブ: src/terminal/（pty / vt / terminal）。
   端末内から `zigmol open <file>` で起動中のウィンドウに開かせる（IPC）。
