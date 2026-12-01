@@ -58,7 +58,7 @@ pub fn build(b: *std.Build) void {
     // ---- build-time options visible to the program
     const opts = b.addOptions();
     opts.addOption(bool, "imgui_demo", with_demo);
-    opts.addOption([]const u8, "version", "0.5.2"); // keep in step with build.zig.zon (packaging/release.sh reads that)
+    opts.addOption([]const u8, "version", "0.5.3"); // keep in step with build.zig.zon (packaging/release.sh reads that)
 
     // ---- main executable
     const assets_mod = b.createModule(.{ .root_source_file = b.path("assets/assets.zig"), .target = target, .optimize = optimize });
@@ -233,6 +233,11 @@ fn buildGlfw(
                     "win32_thread.c", "win32_time.c",     "win32_window.c", "wgl_context.c",
                 }),
                 .flags = &.{ "-std=c99", "-D_GLFW_WIN32", "-DUNICODE", "-D_UNICODE", "-fno-sanitize=undefined" },
+            });
+            // zigmol's custom frame (OS-driven move/resize, snap, shadow without an OS title bar)
+            mod.addCSourceFiles(.{
+                .files = &.{"src/platform/win32_frame.c"},
+                .flags = &.{ "-std=c11", "-DUNICODE", "-D_UNICODE", "-fno-sanitize=undefined" },
             });
         },
         else => unreachable,
@@ -422,6 +427,7 @@ fn linkWgpu(mod: *std.Build.Module, wgpu: *std.Build.Dependency, os: std.Target.
                 "gdi32",   "shell32", "uuid",
             }) |lib| mod.linkSystemLibrary(lib, .{});
             mod.linkSystemLibrary("comdlg32", .{}); // native file dialog
+            mod.linkSystemLibrary("dwmapi", .{}); // custom frame keeps the DWM shadow
         },
         else => unreachable,
     }

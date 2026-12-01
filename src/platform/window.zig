@@ -31,6 +31,11 @@ extern fn zm_glfw_wl_ime_preedit(buf: [*]u8, cap: c_int) c_int;
 extern "user32" fn ReleaseCapture() callconv(.winapi) c_int;
 extern "user32" fn SendMessageW(hwnd: ?*anyopaque, msg: c_uint, wparam: usize, lparam: isize) callconv(.winapi) isize;
 extern "user32" fn PostMessageW(hwnd: ?*anyopaque, msg: c_uint, wparam: usize, lparam: isize) callconv(.winapi) c_int;
+// src/platform/win32_frame.c (Windows build only): standard window styles with our own header
+extern fn zm_win32_frame_install(hwnd: ?*anyopaque, custom: c_int) c_int;
+extern fn zm_win32_frame_set_custom(custom: c_int) void;
+extern fn zm_win32_frame_custom() c_int;
+extern fn zm_win32_frame_set_caption(x0: c_int, x1: c_int, h: c_int, border: c_int) void;
 const WM_NCLBUTTONDOWN: c_uint = 0x00A1;
 const WM_LBUTTONUP: c_uint = 0x0202;
 const HTCAPTION: usize = 2;
@@ -68,7 +73,10 @@ pub const Window = struct {
 
         c.glfwWindowHint(c.GLFW_CLIENT_API, c.GLFW_NO_API);
         c.glfwWindowHint(c.GLFW_SCALE_TO_MONITOR, c.GLFW_TRUE);
-        c.glfwWindowHint(c.GLFW_DECORATED, if (opts.decorated) c.GLFW_TRUE else c.GLFW_FALSE);
+        // Windows keeps the standard frame styles (snap, shadow, system menu) and removes the
+        // OS title bar through win32_frame.c instead of an undecorated (WS_POPUP) window
+        const is_windows = @import("builtin").os.tag == .windows;
+        c.glfwWindowHint(c.GLFW_DECORATED, if (opts.decorated or is_windows) c.GLFW_TRUE else c.GLFW_FALSE);
         // the app id / WM_CLASS the desktop matches against zigmol.desktop (--install-desktop)
         c.glfwWindowHintString(c.GLFW_WAYLAND_APP_ID, "zigmol");
         c.glfwWindowHintString(c.GLFW_X11_CLASS_NAME, "zigmol");
@@ -87,16 +95,26 @@ pub const Window = struct {
             var img: c.GLFWimage = .{ .width = 64, .height = 64, .pixels = @constCast(rgba.ptr) };
             c.glfwSetWindowIcon(handle, 1, &img);
         }
+        if (is_windows) {
+            if (zm_win32_frame_install(glfwGetWin32Window(handle), if (opts.decorated) 0 else 1) == 0) log.warn("window: could not install the custom frame", .{});
+        }
         return .{ .handle = handle };
+    }
+
+    /// Windows: where the header's drag strip is this frame (client px) and the resize band.
+    pub fn setCaption(_: *Window, x0: i32, x1: i32, h: i32, border: i32) void {
+        if (@import("builtin").os.tag == .windows) zm_win32_frame_set_caption(x0, x1, h, border);
     }
 
     // ---- window controls for the undecorated (mock-style) window
 
     pub fn setDecorated(self: *Window, on: bool) void {
+        if (@import("builtin").os.tag == .windows) return zm_win32_frame_set_custom(if (on) 0 else 1);
         c.glfwSetWindowAttrib(self.handle, c.GLFW_DECORATED, if (on) c.GLFW_TRUE else c.GLFW_FALSE);
     }
 
     pub fn isDecorated(self: *const Window) bool {
+        if (@import("builtin").os.tag == .windows) return zm_win32_frame_custom() == 0;
         return c.glfwGetWindowAttrib(self.handle, c.GLFW_DECORATED) == c.GLFW_TRUE;
     }
 

@@ -327,6 +327,9 @@ pub const App = struct {
         if (!opts.headless) {
             self.window.installCallbacks(); // before ImGui, which chains to these
             const scale = self.window.contentScale();
+            const wsz = self.window.size();
+            const fbs = self.window.framebufferSize();
+            log.info("window: content scale {d:.2} (ui_scale setting {d:.2}), window {d}x{d}, framebuffer {d}x{d}", .{ scale, self.settings.getFloat("appearance.ui_scale"), wsz[0], wsz[1], fbs[0], fbs[1] });
             self.ui = try Ui.init(&self.window, &self.gpu, scale);
         }
         errdefer if (!opts.headless) self.ui.deinit();
@@ -1529,6 +1532,7 @@ pub const App = struct {
             .mcp_connections = if (self.ipc_server) |srv| srv.connections.load(.monotonic) else null,
         };
         layout.draw(&ctx);
+        if (ctx.caption) |cp| self.window.setCaption(@intFromFloat(cp.x0), @intFromFloat(cp.x1), @intFromFloat(cp.h), @intFromFloat(6 * ctx.scale)) else self.window.setCaption(0, 0, 0, @intFromFloat(6 * ctx.scale));
         self.applyWindowControls(&ctx);
         if (ctx.restart_terminal) self.restartTerminal();
         if (ctx.keep_awake) self.pending_frames = @max(self.pending_frames, 1);

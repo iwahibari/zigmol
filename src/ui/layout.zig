@@ -150,6 +150,9 @@ pub const Context = struct {
     window_cmd: enum { none, iconify, maximize, close } = .none,
     /// Output: drag of the header's empty area this frame (framebuffer px), to move the window.
     window_drag: ?w.Vec2 = null,
+    /// Out: the header's drag strip (framebuffer px) for Windows, which routes clicks there
+    /// to the OS move (WM_NCHITTEST → HTCAPTION, see platform/win32_frame.c).
+    caption: ?struct { x0: f32, x1: f32, h: f32 } = null,
     /// Output: edge resize: which edges (bit 0 left, 1 right, 2 top, 3 bottom) and the mouse delta.
     window_resize: ?struct { edges: u4, delta: w.Vec2 } = null,
     /// Output: a title drag / edge resize began this frame (compositor-driven on Wayland).
@@ -452,6 +455,7 @@ fn drawWindowControls(ctx: *Context, x_after_menus: f32, W: f32, h: f32) void {
     // drag area between the menus and the buttons
     const drag_w = @max(0, x - x_after_menus - 8 * s);
     if (drag_w > 0) {
+        ctx.caption = .{ .x0 = x_after_menus + 4 * s, .x1 = x_after_menus + 4 * s + drag_w, .h = h };
         c.igSetCursorScreenPos(w.v2(x_after_menus + 4 * s, 0));
         _ = c.igInvisibleButton("##titlebar-drag", w.v2(drag_w, h), 0);
         if (c.igIsItemHovered(0) and c.igIsMouseDoubleClicked_Nil(0)) {
