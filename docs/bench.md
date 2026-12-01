@@ -1,5 +1,28 @@
 # ベンチマーク
 
+## 起動・読み込み・メモリの改善（2026-12-01）
+
+同じ機械（i7-1260P、Iris Xe、ReleaseFast、1280×800）。比較レポート（PyMOL / VMD / ChimeraX との比較）のあとに
+入れた 5 つの変更の前後。
+
+| 項目 | 前 | 後 | 変更 |
+|---|---|---|---|
+| 起動（空ウィンドウ、実時間） | 0.44 s | 0.23 s | Wayland の libdecor（GTK プラグイン）を window.decorations が on のときだけ読み込む |
+| 空の RSS | 135 MB | 94 MB | 同上（GTK が載らない） |
+| 3J3Q parse（242 MB mmCIF） | 2,070 ms | 440 ms | atom_site の行を 16 スレッドで復号（mmcif.parseAtomsParallel） |
+| 3J3Q bonds | 901 ms | 216 ms | 近傍探索を原子範囲で並列化（bonds.inferFrom、結果は逐次と同一） |
+| 3J3Q read | 173 ms | 0 ms | 1 MB 以上は mmap（loader.readText）。復号済みのページは MADV_DONTNEED で捨てる |
+| 3J3Q 読み込み→最初の描画（--bench、同期） | 3,247 ms | 744 ms | |
+| 3J3Q 対話的 open で表示されるまで | 3.2 s | 0.70 s（結合は 0.32 s 後） | 20 万原子以上は結合推定を待たずに表示（LoadJob.ready） |
+| 3J3Q ピーク RSS | 567 MB | 432 MB | mmap＋ページ破棄。ファイルの本文がヒープに乗らない |
+| 1AON 読み込み→最初の描画 | 214 ms | 183 ms | |
+
+結果の同一性: 1CRN / 4HHB / 1AON / 3J3Q（cif と pdb）で原子数・残基数・結合数・SASA・水素結合・接触の数が変更前と一致。
+単体テストに「並列復号と逐次パーサの一致」（5F2B で全原子・残基・鎖を比較）を追加。
+
+まだ手を付けていないもの: CJK フォントの遅延読み込み（起動 −50 ms）、後処理パイプラインの初回使用時作成（−30〜50 ms）、
+標準残基のテンプレートによる結合（bonds をさらに 1/3 程度）、原子あたりのバイト数削減（serial の破棄、f16 の occupancy / b-factor）。
+
 ## M7 トラジェクトリ再生（2026-11-30）
 
 - `zig build bench` に 1AON の再生（`--bench-frames 100`: 合成 100 フレームを 60 fps で再生しながら描画）を足した。

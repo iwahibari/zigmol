@@ -37,6 +37,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   src/render/geometry.zig（mol_renderer と共用、wgpu 非依存）、計測・欠損の破線は overlay.addMeasures / addGaps（app と共用）、
   cartoon は cartoon.Options.fromView、surface は同期的に surface.build。色は scene.displayColors（選択のティント込み）。
   ページの JS は WebGL2 で同じインポスター（球・円柱）と照明式を持つ。効果・プラグイン描画は含まない。確認は CI の m6.log。
+- 読み込みの高速化: 1 MB 以上のファイルは mmap（loader.readText / FileText、Windows は読み込み）。mmCIF の atom_site は
+  4 MB 以上・1 行 1 原子・単一モデルなら全コアで復号（mmcif.parseAtomsParallel: 行境界で分割、pass A で行数、pass B で
+  原子配列へ直接書き、Builder.groupAtom で鎖・残基をまとめる。前提が崩れたら従来の逐次パス）。結合推定は 5 万原子以上で
+  原子範囲を並列に探索し（bonds.Part）、候補を逐次の順でマージするので結果は逐次と同じ。性能の数値は docs/bench.md。
 - 対話的な `open <file>`（GUI・ステータスバーからの単独の文）は engine.pending_opens に積まれ、app.startLoads が
   スレッドで loader.open を走らせ、collectLoads が完了時にモデルを足す（タブに「名前 …」、ビューに
   layout.drawLoading の進捗バー。loader.Progress をパーサ（pdb/mmcif の 2 パス）・bonds.inferWith・ss が更新し、
