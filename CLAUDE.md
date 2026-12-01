@@ -122,6 +122,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - ウィンドウは既定で OS 装飾なし（GLFW_DECORATED false、setting window.decorations）。Wayland の libdecor（GTK プラグインが
   起動の 4 割を食う）は window.decorations が on のときだけ読み込む（app.zig の Window.init 呼び出し）。ヘッダー右端の窓ボタン・
   ドラッグ移動・縁のリサイズは layout.zig が Context に出力し、app.applyWindowControls が GLFW に適用する。
+  移動は Wayland が xdg_toplevel.move、Windows が WM_NCLBUTTONDOWN/HTCAPTION（OS のモーダルループ。終わったら
+  WM_LBUTTONUP を post して GLFW のボタン状態を戻す）、X11 は自前。自前の移動・リサイズは押した時点のカーソルの
+  スクリーン座標を基準に計算する（毎フレームの差分だと窓が動いた分だけ次の差分がずれて震える）。
 - 日本語入力（IME）: Wayland では GLFW に IME 対応がないため、src/platform/glfw_wl.c が zwp_text_input_v3 を自前で
   話す（プロトコル表は手書き、wayland-scanner 不要）。確定文字列は GLFW の char コールバックへ、変換中の文字列は
   layout.drawPreedit がキャレット位置に描く（ImGui の Platform_SetImeDataFn で位置を受ける）。

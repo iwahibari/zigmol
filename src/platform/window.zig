@@ -27,6 +27,13 @@ extern fn zm_glfw_wl_resize(window: ?*c.GLFWwindow, edges: c_int) c_int;
 extern fn zm_glfw_wl_ime_init(window: ?*c.GLFWwindow, debug_log: c_int) c_int;
 extern fn zm_glfw_wl_ime_update(want: c_int, x: c_int, y: c_int, w: c_int, h: c_int) void;
 extern fn zm_glfw_wl_ime_preedit(buf: [*]u8, cap: c_int) c_int;
+// Windows: the OS moves the window itself (the modal move loop a real title bar starts).
+extern "user32" fn ReleaseCapture() callconv(.winapi) c_int;
+extern "user32" fn SendMessageW(hwnd: ?*anyopaque, msg: c_uint, wparam: usize, lparam: isize) callconv(.winapi) isize;
+extern "user32" fn PostMessageW(hwnd: ?*anyopaque, msg: c_uint, wparam: usize, lparam: isize) callconv(.winapi) c_int;
+const WM_NCLBUTTONDOWN: c_uint = 0x00A1;
+const WM_LBUTTONUP: c_uint = 0x0202;
+const HTCAPTION: usize = 2;
 
 pub const Error = error{ GlfwInit, WindowCreate, NativeHandle };
 
@@ -132,6 +139,16 @@ pub const Window = struct {
         c.glfwSetWindowSize(self.handle, @max(w, 320), @max(h, 240));
     }
 
+    /// Cursor in screen coordinates (the units of `pos` / `size`), for the manual window move
+    /// and resize: deriving them from this never feeds back into the next mouse delta.
+    pub fn cursorScreenPos(self: *const Window) [2]f64 {
+        var x: f64 = 0;
+        var y: f64 = 0;
+        c.glfwGetCursorPos(self.handle, &x, &y);
+        const p = self.pos();
+        return .{ x + @as(f64, @floatFromInt(p[0])), y + @as(f64, @floatFromInt(p[1])) };
+    }
+
     pub fn isWayland() bool {
         return c.glfwGetPlatform() == c.GLFW_PLATFORM_WAYLAND;
     }
@@ -159,6 +176,17 @@ pub const Window = struct {
     /// Wayland: hand the current pointer drag to the compositor as a window move.
     /// Returns false where that is not available (then the caller moves the window itself).
     pub fn beginNativeMove(self: *Window) bool {
+        if (@import("builtin").os.tag == .windows) {
+            // Moving the window ourselves from per-frame mouse deltas makes it shake (each move
+            // shifts the next delta); hand the drag to the OS like a real title bar would.
+            const hwnd = glfwGetWin32Window(self.handle) orelse return false;
+            _ = ReleaseCapture();
+            _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0); // returns when the drag ends
+            // the modal loop swallowed the button-up: give GLFW (and so the UI) one, or the
+            // header thinks the button is still down and starts the next drag at once
+            _ = PostMessageW(hwnd, WM_LBUTTONUP, 0, 0);
+            return true;
+        }
         if (@import("builtin").os.tag != .linux or !isWayland()) return false;
         return zm_glfw_wl_move(self.handle) != 0;
     }

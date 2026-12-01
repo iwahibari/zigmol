@@ -20,8 +20,8 @@ English: [README.md](README.md)
 
 [Releases](https://github.com/iwahibari/zigmol/releases) からダウンロードします。
 
-- **Ubuntu / Debian**: `sudo apt install ./zigmol_0.5.1_amd64.deb`（Dock・ファイルマネージャにも登録されます。アンインストールは `sudo apt remove zigmol`）
-- **Windows**: `zigmol-0.5.1-setup.exe` を実行します。署名していないため初回に SmartScreen の警告が出ます。「詳細情報」→「実行」で進めてください。
+- **Ubuntu / Debian**: `sudo apt install ./zigmol_0.5.2_amd64.deb`（Dock・ファイルマネージャにも登録されます。アンインストールは `sudo apt remove zigmol`）
+- **Windows**: `zigmol-0.5.2-setup.exe` を実行します。署名していないため初回に SmartScreen の警告が出ます。「詳細情報」→「実行」で進めてください。
 
 パッケージは `sh packaging/release.sh` で作れます（Linux 上で両方。Windows 用は NSIS の `makensis` が必要）。
 

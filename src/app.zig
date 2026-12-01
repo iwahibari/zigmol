@@ -225,6 +225,10 @@ pub const App = struct {
     lerp_buf: std.ArrayList(f32) = .empty,
     /// Loads whose tab was closed while the thread was still parsing; reaped when they finish.
     orphan_loads: std.ArrayList(*LoadJob) = .empty,
+    /// Anchors of the manual (non-compositor) window move / resize: the new geometry is derived
+    /// from the cursor's screen position relative to the press, never from per-frame deltas.
+    drag_anchor: ?struct { cursor: [2]f64, pos: [2]i32 } = null,
+    resize_anchor: ?struct { cursor: [2]f64, pos: [2]i32, size: [2]i32 } = null,
     ipc_server: ?*ipc.Server = null,
     /// Empty environment used when the caller passed none.
     empty_env: std.process.Environ.Map,
@@ -1060,12 +1064,10 @@ pub const App = struct {
             .close => self.window.requestClose(),
         }
         if (ctx.window_cmd != .none) self.window_state_checked_at = 0;
+        if (ctx.window_drag == null and !ctx.window_drag_start) self.drag_anchor = null;
+        if (ctx.window_resize == null and ctx.window_resize_start == null) self.resize_anchor = null;
         if (ctx.window_drag == null and ctx.window_resize == null and ctx.window_drag_start == false and ctx.window_resize_start == null) return;
-        // mouse deltas are framebuffer pixels; window geometry is in screen coordinates
-        const fb = self.window.framebufferSize();
         const ws = self.window.size();
-        const kx: f32 = if (fb[0] > 0) @as(f32, @floatFromInt(ws[0])) / @as(f32, @floatFromInt(fb[0])) else 1;
-        const ky: f32 = if (fb[1] > 0) @as(f32, @floatFromInt(ws[1])) / @as(f32, @floatFromInt(fb[1])) else 1;
         if (ctx.window_drag_start) {
             // dragging the header of a maximized window restores it and moves it (as other apps do);
             // Wayland compositors do that themselves inside xdg_toplevel.move
@@ -1075,44 +1077,54 @@ pub const App = struct {
                 self.window_state_checked_at = 0;
             }
             if (self.window.beginNativeMove()) {
-                self.state.title_drag = false; // the compositor owns the drag from here
+                self.state.title_drag = false; // the compositor / OS owns the drag from here
                 return;
             }
+            self.drag_anchor = .{ .cursor = self.window.cursorScreenPos(), .pos = self.window.pos() };
         }
         if (ctx.window_resize_start) |edges| {
             if (self.window.beginNativeResize(edges)) {
                 self.state.resize_edges = 0;
                 return;
             }
+            self.resize_anchor = .{ .cursor = self.window.cursorScreenPos(), .pos = self.window.pos(), .size = ws };
         }
-        if (ctx.window_drag) |d| if (!Window.isWayland()) {
-            const p = self.window.pos();
-            self.window.setPos(p[0] + @as(i32, @intFromFloat(d.x * kx)), p[1] + @as(i32, @intFromFloat(d.y * ky)));
+        if (ctx.window_drag != null) if (self.drag_anchor) |a| {
+            const cur = self.window.cursorScreenPos();
+            self.window.setPos(a.pos[0] + @as(i32, @intFromFloat(cur[0] - a.cursor[0])), a.pos[1] + @as(i32, @intFromFloat(cur[1] - a.cursor[1])));
         };
-        if (ctx.window_resize) |r| {
-            const p = self.window.pos();
-            const dx: i32 = @intFromFloat(r.delta.x * kx);
-            const dy: i32 = @intFromFloat(r.delta.y * ky);
-            var nw = ws[0];
-            var nh = ws[1];
-            var nx = p[0];
-            var ny = p[1];
+        if (ctx.window_resize) |r| if (self.resize_anchor) |a| {
+            const cur = self.window.cursorScreenPos();
+            const dx: i32 = @intFromFloat(cur[0] - a.cursor[0]);
+            const dy: i32 = @intFromFloat(cur[1] - a.cursor[1]);
+            var nw = a.size[0];
+            var nh = a.size[1];
+            var nx = a.pos[0];
+            var ny = a.pos[1];
             if (r.edges & 2 != 0) nw += dx;
             if (r.edges & 8 != 0) nh += dy;
-            if (r.edges & 1 != 0 and !Window.isWayland()) {
+            if (r.edges & 1 != 0) {
                 nw -= dx;
                 nx += dx;
             }
-            if (r.edges & 4 != 0 and !Window.isWayland()) {
+            if (r.edges & 4 != 0) {
                 nh -= dy;
                 ny += dy;
             }
-            if (nw != ws[0] or nh != ws[1]) {
-                self.window.setSize(nw, nh);
-                if (nx != p[0] or ny != p[1]) self.window.setPos(nx, ny);
+            // the minimum size must not drift the anchored edge
+            if (nw < 320) {
+                if (r.edges & 1 != 0) nx -= 320 - nw;
+                nw = 320;
             }
+            if (nh < 240) {
+                if (r.edges & 4 != 0) ny -= 240 - nh;
+                nh = 240;
+            }
+            const p = self.window.pos();
+            if (nw != ws[0] or nh != ws[1]) self.window.setSize(nw, nh);
+            if (nx != p[0] or ny != p[1]) self.window.setPos(nx, ny);
             self.pending_frames = @max(self.pending_frames, 2);
-        }
+        };
     }
 
     /// Shell from setting terminal.shell, else the OS default; cwd = folder of the last opened file, else HOME.
