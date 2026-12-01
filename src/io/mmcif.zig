@@ -177,43 +177,268 @@ pub fn parse(gpa: std.mem.Allocator, s: *Structure, text: []const u8) !void {
 }
 
 /// `progress` (when given) is advanced over both passes (0..2·text.len).
-pub fn parseWith(gpa: std.mem.Allocator, s: *Structure, text: []const u8, progress: ?*@import("loader.zig").Progress) !void {
-    // Pass 1: locate the atom_site loop, read its column order, count rows per model.
-    var cols: AtomSiteCols = .{};
-    var values_start: usize = 0;
-    var toks: usize = 0;
-    {
-        var t = Tokenizer{ .text = text };
-        var found = false;
+/// One decoded atom_site row (slices point into the file text).
+const RowFields = struct {
+    name: []const u8,
+    res_name: []const u8,
+    chain: []const u8,
+    seq: i32,
+    ins: u8,
+    element: u8,
+    serial: u32,
+    x: f32,
+    y: f32,
+    z: f32,
+    occupancy: f32,
+    bfactor: f32,
+    hetero: bool,
+};
+
+fn getCol(r: *const [max_columns][]const u8, idx: ?usize) []const u8 {
+    const i = idx orelse return "";
+    return if (i < max_columns) r[i] else "";
+}
+
+/// Decode a complete row (auth_* names win over label_* when present).
+fn rowFields(cols: *const AtomSiteCols, row: *const [max_columns][]const u8) !RowFields {
+    const x = parseF(getCol(row, cols.x)) orelse return error.InvalidCoordinate;
+    const y = parseF(getCol(row, cols.y)) orelse return error.InvalidCoordinate;
+    const z = parseF(getCol(row, cols.z)) orelse return error.InvalidCoordinate;
+    const name = if (cols.auth_atom_id != null and !missing(getCol(row, cols.auth_atom_id))) getCol(row, cols.auth_atom_id) else getCol(row, cols.label_atom_id);
+    const res_name = if (cols.auth_comp_id != null and !missing(getCol(row, cols.auth_comp_id))) getCol(row, cols.auth_comp_id) else getCol(row, cols.label_comp_id);
+    const chain = if (cols.auth_asym_id != null and !missing(getCol(row, cols.auth_asym_id))) getCol(row, cols.auth_asym_id) else getCol(row, cols.label_asym_id);
+    const seq = parseI(getCol(row, cols.auth_seq_id)) orelse parseI(getCol(row, cols.label_seq_id)) orelse 0;
+    const ins_raw = getCol(row, cols.ins_code);
+    var element = elements.fromSymbol(getCol(row, cols.type_symbol));
+    if (element == 0) element = elements.guessFromAtomName(name, structure.isStandardResidue(res_name));
+    return .{
+        .name = name,
+        .res_name = res_name,
+        .chain = chain,
+        .seq = seq,
+        .ins = if (missing(ins_raw)) 0 else ins_raw[0],
+        .element = element,
+        .serial = @intCast(@max(parseI(getCol(row, cols.id)) orelse 0, 0)),
+        .x = x,
+        .y = y,
+        .z = z,
+        .occupancy = parseF(getCol(row, cols.occupancy)) orelse 1.0,
+        .bfactor = parseF(getCol(row, cols.bfactor)) orelse 0.0,
+        .hetero = std.mem.eql(u8, getCol(row, cols.group), "HETATM"),
+    };
+}
+
+/// End of the atom_site values: the first line after `from` that starts a tag, a loop, a
+/// data block or the `#` terminator (wwPDB files end every loop with a `#` line).
+fn loopEnd(text: []const u8, from: usize) usize {
+    var pos = from;
+    while (pos < text.len) {
+        const nl = std.mem.indexOfScalarPos(u8, text, pos, '\n') orelse return text.len;
+        const line_start = nl + 1;
+        if (line_start >= text.len) return text.len;
+        const c = text[line_start];
+        if (c == '#' or c == '_' or std.mem.startsWith(u8, text[line_start..], "loop_") or std.mem.startsWith(u8, text[line_start..], "data_") or std.mem.startsWith(u8, text[line_start..], "stop_") or std.mem.startsWith(u8, text[line_start..], "save_")) return line_start;
+        pos = line_start;
+    }
+    return text.len;
+}
+
+/// Files this big get the atom_site rows decoded on all cores (one row per line, single model).
+const parallel_min_bytes: usize = 4 << 20;
+
+/// One slice of the atom_site rows for a worker thread: pass A counts, pass B fills.
+const Chunk = struct {
+    text: []const u8,
+    cols: *const AtomSiteCols,
+    progress: ?*@import("loader.zig").Progress,
+    // pass A
+    rows: usize = 0,
+    kept: usize = 0,
+    tokens: usize = 0,
+    model: []const u8 = "",
+    model_uniform: bool = true,
+    // pass B
+    s: *Structure = undefined,
+    start: usize = 0,
+    keys: []Key = &.{},
+    err: ?anyerror = null,
+
+    const Key = struct { chain: [4]u8, name: [6]u8, seq: i32, ins: u8 };
+
+    fn count(c: *Chunk) void {
+        var t = Tokenizer{ .text = c.text };
+        var col: usize = 0;
+        var keep = true;
+        var first = true;
+        var last_pos: usize = 0;
         while (t.next()) |tok| {
-            toks += 1;
-            if (toks % 8192 == 0) if (progress) |p| p.set(.parse, t.pos, 2 * text.len);
-            if (tok.kind != .loop) continue;
-            // collect tags of this loop
-            var idx: usize = 0;
-            var is_atom_site = false;
-            while (t.peekKind() == .tag) {
-                const tag = t.next().?;
-                if (std.mem.startsWith(u8, tag.text, "_atom_site.")) {
-                    is_atom_site = true;
-                    cols.assign(tag.text, idx);
-                }
-                idx += 1;
+            if (tok.kind != .value) break;
+            c.tokens += 1;
+            if (c.cols.label_alt_id != null and col == c.cols.label_alt_id.?) keep = keepAlt(tok.text);
+            if (c.cols.model_num != null and col == c.cols.model_num.?) {
+                if (first) c.model = tok.text else if (!std.mem.eql(u8, c.model, tok.text)) c.model_uniform = false;
             }
-            if (is_atom_site) {
-                cols.count = idx;
-                values_start = t.pos;
-                found = true;
-                break;
+            col += 1;
+            if (col == c.cols.count) {
+                c.rows += 1;
+                if (keep) c.kept += 1;
+                col = 0;
+                keep = true;
+                first = false;
+                if (c.rows % 4096 == 0) {
+                    if (c.progress) |p| p.add(t.pos - last_pos);
+                    last_pos = t.pos;
+                }
             }
         }
-        if (!found or cols.x == null or cols.y == null or cols.z == null) return error.NoAtoms;
+        if (c.progress) |p| p.add(c.text.len - last_pos);
+    }
+
+    fn fill(c: *Chunk) void {
+        c.fillInner() catch |e| {
+            c.err = e;
+        };
+    }
+
+    fn fillInner(c: *Chunk) !void {
+        var t = Tokenizer{ .text = c.text };
+        var row: [max_columns][]const u8 = undefined;
+        var col: usize = 0;
+        var i = c.start;
+        const s = c.s;
+        const coords = s.frames[0];
+        var last_pos: usize = 0;
+        while (t.next()) |tok| {
+            if (tok.kind != .value) break;
+            if (col < row.len) row[col] = tok.text;
+            col += 1;
+            if (col < c.cols.count) continue;
+            col = 0;
+            if (c.cols.label_alt_id != null and !keepAlt(getCol(&row, c.cols.label_alt_id))) continue;
+            const f = try rowFields(c.cols, &row);
+            if (i >= c.start + c.kept) return error.TooManyAtoms;
+            inline for (.{ f.x, f.y, f.z }) |v| if (!std.math.isFinite(v) or @abs(v) > structure.max_coordinate) return error.InvalidCoordinate;
+            s.atom_name[i] = structure.fixed(4, f.name);
+            s.atom_element[i] = f.element;
+            s.atom_serial[i] = f.serial;
+            s.atom_bfactor[i] = f.bfactor;
+            s.atom_occupancy[i] = f.occupancy;
+            s.atom_hetero[i] = f.hetero;
+            coords[3 * i] = f.x;
+            coords[3 * i + 1] = f.y;
+            coords[3 * i + 2] = f.z;
+            c.keys[i] = .{ .chain = structure.fixed(4, f.chain), .name = structure.fixed(6, f.res_name), .seq = f.seq, .ins = f.ins };
+            i += 1;
+            if ((i - c.start) % 4096 == 0) {
+                if (c.progress) |p| p.add(t.pos - last_pos);
+                last_pos = t.pos;
+            }
+        }
+        if (i != c.start + c.kept) return error.ParseMismatch;
+        if (c.progress) |p| p.add(c.text.len - last_pos);
+    }
+};
+
+/// Decode the atom_site rows on all cores. Returns false when the file is not eligible (small,
+/// multi-line text fields, several models, rows spanning lines); the caller then takes the
+/// sequential path. On true the structure's atoms, chains and residues are complete.
+fn parseAtomsParallel(gpa: std.mem.Allocator, s: *Structure, text: []const u8, values_start: usize, cols: *const AtomSiteCols, region_end: usize, progress: ?*@import("loader.zig").Progress, force: bool) !bool {
+    const region = text[values_start..region_end];
+    if (!force and region.len < parallel_min_bytes) return false;
+    if (std.mem.indexOf(u8, region, "\n;") != null) return false; // multi-line text fields
+    const cpus = std.Thread.getCpuCount() catch 1;
+    const threads: usize = if (force) 3 else @min(@min(cpus, 16), region.len / (1 << 20));
+    if (threads < 2) return false;
+
+    const chunks = try gpa.alloc(Chunk, threads);
+    defer gpa.free(chunks);
+    var pos: usize = 0;
+    for (chunks, 0..) |*c, k| {
+        var end = if (k + 1 == threads) region.len else @min(region.len, (k + 1) * (region.len / threads));
+        if (end < region.len) end = (std.mem.indexOfScalarPos(u8, region, end, '\n') orelse region.len - 1) + 1;
+        c.* = .{ .text = region[pos..end], .cols = cols, .progress = progress };
+        pos = end;
+    }
+    if (progress) |p| p.set(.parse, 0, 2 * region.len);
+
+    // pass A: count rows per chunk (and check the single-model / one-row-per-line assumptions)
+    const handles = try gpa.alloc(?std.Thread, threads);
+    defer gpa.free(handles);
+    for (chunks, 0..) |*c, k| handles[k] = std.Thread.spawn(.{}, Chunk.count, .{c}) catch null;
+    for (chunks, 0..) |*c, k| if (handles[k]) |h| h.join() else c.count();
+    var n: usize = 0;
+    for (chunks) |*c| {
+        if (c.tokens % cols.count != 0 or !c.model_uniform) return false;
+        if (c.model.len > 0 and chunks[0].model.len > 0 and !std.mem.eql(u8, c.model, chunks[0].model)) return false;
+        c.start = n;
+        n += c.kept;
+    }
+    if (n == 0) return error.NoAtoms;
+
+    // pass B: decode rows straight into the atom arrays, plus the residue keys for grouping
+    try s.allocAtoms(n, 1);
+    const keys = try gpa.alloc(Chunk.Key, n);
+    defer gpa.free(keys);
+    for (chunks, 0..) |*c, k| {
+        c.s = s;
+        c.keys = keys;
+        handles[k] = std.Thread.spawn(.{}, Chunk.fill, .{c}) catch null;
+    }
+    for (chunks, 0..) |*c, k| if (handles[k]) |h| h.join() else c.fill();
+    for (chunks) |*c| if (c.err) |e| return e;
+
+    var b = structure.Builder.init(gpa, s);
+    defer b.deinit();
+    for (keys, 0..) |key, i| try b.groupAtom(i, key.chain, key.name, key.seq, key.ins);
+    try b.finish();
+    return true;
+}
+
+/// Pass 1: the atom_site loop's column order and where its values start.
+fn locateAtomSite(text: []const u8, progress: ?*@import("loader.zig").Progress) !struct { cols: AtomSiteCols, values_start: usize } {
+    var cols: AtomSiteCols = .{};
+    var toks: usize = 0;
+    var t = Tokenizer{ .text = text };
+    while (t.next()) |tok| {
+        toks += 1;
+        if (toks % 8192 == 0) if (progress) |p| p.set(.parse, t.pos, 2 * text.len);
+        if (tok.kind != .loop) continue;
+        // collect tags of this loop
+        var idx: usize = 0;
+        var is_atom_site = false;
+        while (t.peekKind() == .tag) {
+            const tag = t.next().?;
+            if (std.mem.startsWith(u8, tag.text, "_atom_site.")) {
+                is_atom_site = true;
+                cols.assign(tag.text, idx);
+            }
+            idx += 1;
+        }
+        if (is_atom_site) {
+            cols.count = idx;
+            if (cols.x == null or cols.y == null or cols.z == null) return error.NoAtoms;
+            return .{ .cols = cols, .values_start = t.pos };
+        }
+    }
+    return error.NoAtoms;
+}
+
+pub fn parseWith(gpa: std.mem.Allocator, s: *Structure, text: []const u8, progress: ?*@import("loader.zig").Progress) !void {
+    const loc = try locateAtomSite(text, progress);
+    const cols = loc.cols;
+    const values_start = loc.values_start;
+    const region_end = loopEnd(text, values_start);
+
+    if (try parseAtomsParallel(gpa, s, text, values_start, &cols, region_end, progress, false)) {
+        try applySsRanges(gpa, s, text, values_start, region_end);
+        return;
     }
 
     // Count rows (values until next tag/loop/data), and how many are in the first model.
     var row_count: usize = 0;
     var first_model_rows: usize = 0;
     var model_count: usize = 0;
+    var toks: usize = 0;
     {
         var t = Tokenizer{ .text = text, .pos = values_start };
         var col: usize = 0;
@@ -267,12 +492,7 @@ pub fn parseWith(gpa: std.mem.Allocator, s: *Structure, text: []const u8, progre
             if (col < cols.count) continue;
             col = 0;
             // --- complete row
-            const get = struct {
-                fn f(r: *const [max_columns][]const u8, idx: ?usize) []const u8 {
-                    const i = idx orelse return "";
-                    return if (i < max_columns) r[i] else "";
-                }
-            }.f;
+            const get = getCol;
             if (cols.label_alt_id != null and !keepAlt(get(&row, cols.label_alt_id))) continue;
             const model = get(&row, cols.model_num);
             if (cols.model_num != null) {
@@ -286,50 +506,45 @@ pub fn parseWith(gpa: std.mem.Allocator, s: *Structure, text: []const u8, progre
                     cur_model = model;
                 }
             }
-            const x = parseF(get(&row, cols.x)) orelse return error.InvalidCoordinate;
-            const y = parseF(get(&row, cols.y)) orelse return error.InvalidCoordinate;
-            const z = parseF(get(&row, cols.z)) orelse return error.InvalidCoordinate;
             if (frame > 0) {
+                const x = parseF(get(&row, cols.x)) orelse return error.InvalidCoordinate;
+                const y = parseF(get(&row, cols.y)) orelse return error.InvalidCoordinate;
+                const z = parseF(get(&row, cols.z)) orelse return error.InvalidCoordinate;
                 if (frame < s.frames.len and frame_atom < first_model_rows) {
                     b.setFrameCoord(frame, frame_atom, x, y, z);
                     frame_atom += 1;
                 } else frames_valid = false;
                 continue;
             }
-            const name = if (cols.auth_atom_id != null and !missing(get(&row, cols.auth_atom_id))) get(&row, cols.auth_atom_id) else get(&row, cols.label_atom_id);
-            const res_name = if (cols.auth_comp_id != null and !missing(get(&row, cols.auth_comp_id))) get(&row, cols.auth_comp_id) else get(&row, cols.label_comp_id);
-            const chain = if (cols.auth_asym_id != null and !missing(get(&row, cols.auth_asym_id))) get(&row, cols.auth_asym_id) else get(&row, cols.label_asym_id);
-            const seq = parseI(get(&row, cols.auth_seq_id)) orelse parseI(get(&row, cols.label_seq_id)) orelse 0;
-            const ins_raw = get(&row, cols.ins_code);
-            const ins: u8 = if (missing(ins_raw)) 0 else ins_raw[0];
-            var element = elements.fromSymbol(get(&row, cols.type_symbol));
-            if (element == 0) element = elements.guessFromAtomName(name, structure.isStandardResidue(res_name));
-            const serial: u32 = @intCast(@max(parseI(get(&row, cols.id)) orelse 0, 0));
-            const group = get(&row, cols.group);
+            const f = try rowFields(&cols, &row);
             try b.addAtom(.{
-                .name = name,
-                .element = element,
-                .serial = serial,
-                .chain = chain,
-                .res_name = res_name,
-                .res_seq = seq,
-                .ins_code = ins,
-                .x = x,
-                .y = y,
-                .z = z,
-                .occupancy = parseF(get(&row, cols.occupancy)) orelse 1.0,
-                .bfactor = parseF(get(&row, cols.bfactor)) orelse 0.0,
-                .hetero = std.mem.eql(u8, group, "HETATM"),
+                .name = f.name,
+                .element = f.element,
+                .serial = f.serial,
+                .chain = f.chain,
+                .res_name = f.res_name,
+                .res_seq = f.seq,
+                .ins_code = f.ins,
+                .x = f.x,
+                .y = f.y,
+                .z = f.z,
+                .occupancy = f.occupancy,
+                .bfactor = f.bfactor,
+                .hetero = f.hetero,
             });
         }
         try b.finish();
         if (!frames_valid or (s.frames.len > 1 and frame_atom != first_model_rows and frame_atom != 0)) s.frames = s.frames[0..1];
     }
+    try applySsRanges(gpa, s, text, values_start, region_end);
+}
 
-    // Secondary structure from struct_conf (helices) and struct_sheet_range (strands).
+/// Secondary structure from struct_conf (helices) and struct_sheet_range (strands). The scan
+/// skips the atom_site values (`skip_from..skip_to`), which are most of a big file.
+fn applySsRanges(gpa: std.mem.Allocator, s: *Structure, text: []const u8, skip_from: usize, skip_to: usize) !void {
     var ss: std.ArrayList(SsRange) = .empty;
     defer ss.deinit(gpa);
-    try readSsRanges(gpa, text, &ss);
+    try readSsRanges(gpa, text, &ss, skip_from, skip_to);
     for (ss.items) |r| {
         for (s.chains) |ch| {
             if (!std.mem.eql(u8, &ch.id, &r.chain)) continue;
@@ -365,13 +580,15 @@ fn countModels(text: []const u8, values_start: usize, cols: AtomSiteCols) usize 
 
 /// Read a loop (or single-row key/value block) for one category into rows,
 /// calling `onRow(tags, values)`. Generic helper for the small categories.
-fn readCategory(gpa: std.mem.Allocator, text: []const u8, category: []const u8, ctx: anytype, comptime onRow: fn (@TypeOf(ctx), []const []const u8, []const []const u8) anyerror!void) !void {
+fn readCategory(gpa: std.mem.Allocator, text: []const u8, category: []const u8, skip_from: usize, skip_to: usize, ctx: anytype, comptime onRow: fn (@TypeOf(ctx), []const []const u8, []const []const u8) anyerror!void) !void {
     var t = Tokenizer{ .text = text };
     var tags: std.ArrayList([]const u8) = .empty;
     defer tags.deinit(gpa);
     var vals: std.ArrayList([]const u8) = .empty;
     defer vals.deinit(gpa);
-    while (t.next()) |tok| {
+    while (true) {
+        if (skip_to > skip_from and t.pos >= skip_from and t.pos < skip_to) t.pos = skip_to;
+        const tok = t.next() orelse break;
         switch (tok.kind) {
             .loop => {
                 tags.clearRetainingCapacity();
@@ -426,10 +643,10 @@ fn colValue(tags: []const []const u8, vals: []const []const u8, name: []const u8
     return "";
 }
 
-fn readSsRanges(gpa: std.mem.Allocator, text: []const u8, out: *std.ArrayList(SsRange)) !void {
+fn readSsRanges(gpa: std.mem.Allocator, text: []const u8, out: *std.ArrayList(SsRange), skip_from: usize, skip_to: usize) !void {
     const Ctx = struct { gpa: std.mem.Allocator, out: *std.ArrayList(SsRange) };
     const ctx: Ctx = .{ .gpa = gpa, .out = out };
-    try readCategory(gpa, text, "_struct_conf.", ctx, struct {
+    try readCategory(gpa, text, "_struct_conf.", skip_from, skip_to, ctx, struct {
         fn f(c: Ctx, tags: []const []const u8, vals: []const []const u8) anyerror!void {
             const kind = colValue(tags, vals, "conf_type_id");
             if (!std.mem.startsWith(u8, kind, "HELX")) return;
@@ -439,7 +656,7 @@ fn readSsRanges(gpa: std.mem.Allocator, text: []const u8, out: *std.ArrayList(Ss
             try c.out.append(c.gpa, .{ .chain = structure.fixed(4, chain), .start = start, .end = end, .kind = .helix });
         }
     }.f);
-    try readCategory(gpa, text, "_struct_sheet_range.", ctx, struct {
+    try readCategory(gpa, text, "_struct_sheet_range.", skip_from, skip_to, ctx, struct {
         fn f(c: Ctx, tags: []const []const u8, vals: []const []const u8) anyerror!void {
             const chain = colValue(tags, vals, "beg_auth_asym_id");
             const start = parseI(colValue(tags, vals, "beg_auth_seq_id")) orelse return;
@@ -529,6 +746,45 @@ test "parse minimal mmcif" {
     try std.testing.expect(s.atom_hetero[3]);
     try std.testing.expectEqual(structure.SecondaryStructure.helix, s.residues[1].ss);
     try std.testing.expectEqual(@as(i32, 101), s.residues[2].seq);
+}
+
+test "parallel atom decoding matches the sequential parser" {
+    const gpa = std.testing.allocator;
+    const text = @import("fixtures").f2b_cif;
+    var a = Structure.init(gpa);
+    defer a.deinit();
+    try parse(gpa, &a, text);
+    var b = Structure.init(gpa);
+    defer b.deinit();
+    const loc = try locateAtomSite(text, null);
+    try std.testing.expect(try parseAtomsParallel(gpa, &b, text, loc.values_start, &loc.cols, loopEnd(text, loc.values_start), null, true));
+    try std.testing.expectEqual(a.atomCount(), b.atomCount());
+    try std.testing.expectEqual(a.residues.len, b.residues.len);
+    try std.testing.expectEqual(a.chains.len, b.chains.len);
+    for (0..a.atomCount()) |i| {
+        try std.testing.expectEqualSlices(u8, &a.atom_name[i], &b.atom_name[i]);
+        try std.testing.expectEqual(a.atom_element[i], b.atom_element[i]);
+        try std.testing.expectEqual(a.atom_residue[i], b.atom_residue[i]);
+        try std.testing.expectEqual(a.atom_serial[i], b.atom_serial[i]);
+        try std.testing.expectEqual(a.atom_hetero[i], b.atom_hetero[i]);
+        try std.testing.expectEqual(a.atom_bfactor[i], b.atom_bfactor[i]);
+        try std.testing.expectEqual(a.atom_occupancy[i], b.atom_occupancy[i]);
+        inline for (0..3) |k| try std.testing.expectEqual(a.frames[0][3 * i + k], b.frames[0][3 * i + k]);
+    }
+    for (a.residues, b.residues) |ra, rb| {
+        try std.testing.expectEqualSlices(u8, &ra.name, &rb.name);
+        try std.testing.expectEqual(ra.seq, rb.seq);
+        try std.testing.expectEqual(ra.ins_code, rb.ins_code);
+        try std.testing.expectEqual(ra.chain, rb.chain);
+        try std.testing.expectEqual(ra.atom_start, rb.atom_start);
+        try std.testing.expectEqual(ra.atom_count, rb.atom_count);
+        try std.testing.expectEqual(ra.is_standard, rb.is_standard);
+    }
+    for (a.chains, b.chains) |ca, cb| {
+        try std.testing.expectEqualSlices(u8, &ca.id, &cb.id);
+        try std.testing.expectEqual(ca.residue_start, cb.residue_start);
+        try std.testing.expectEqual(ca.residue_count, cb.residue_count);
+    }
 }
 
 test "parse 1crn and 5f2b fixtures" {

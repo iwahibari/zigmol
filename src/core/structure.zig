@@ -355,6 +355,36 @@ pub const Builder = struct {
         b.atom_index += 1;
     }
 
+    /// Chain/residue bookkeeping for atom `i` whose per-atom fields a parallel parser has already
+    /// written (name, element, serial, coordinates, ...): only `atom_residue` is set here.
+    pub fn groupAtom(b: *Builder, i: usize, chain_key: [4]u8, res_name: [6]u8, res_seq: i32, ins_code: u8) !void {
+        const s = b.s;
+        if (i >= s.atomCount()) return error.TooManyAtoms;
+        if (b.cur_chain == null or !std.mem.eql(u8, &chain_key, &b.chain_key)) {
+            try b.chains.append(b.gpa, .{ .id = chain_key, .residue_start = @intCast(b.residues.items.len), .residue_count = 0 });
+            b.cur_chain = b.chains.items.len - 1;
+            b.chain_key = chain_key;
+            b.cur_residue = null;
+        }
+        if (b.cur_residue == null or res_seq != b.residue_key.seq or ins_code != b.residue_key.ins or !std.mem.eql(u8, &res_name, &b.residue_key.name)) {
+            try b.residues.append(b.gpa, .{
+                .name = res_name,
+                .seq = res_seq,
+                .ins_code = ins_code,
+                .chain = @intCast(b.cur_chain.?),
+                .atom_start = @intCast(i),
+                .atom_count = 0,
+                .is_standard = isStandardResidue(std.mem.sliceTo(&res_name, 0)),
+            });
+            b.cur_residue = b.residues.items.len - 1;
+            b.residue_key = .{ .seq = res_seq, .ins = ins_code, .name = res_name };
+            b.chains.items[b.cur_chain.?].residue_count += 1;
+        }
+        b.residues.items[b.cur_residue.?].atom_count += 1;
+        s.atom_residue[i] = @intCast(b.cur_residue.?);
+        b.atom_index = i + 1;
+    }
+
     /// Set coordinates of atom `i` in a later frame.
     pub fn setFrameCoord(b: *Builder, frame: usize, i: usize, x: f32, y: f32, z: f32) void {
         const c = b.s.frames[frame];

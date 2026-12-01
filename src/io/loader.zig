@@ -92,6 +92,11 @@ pub const Progress = struct {
         p.stage.store(@backingInt(stage), .release);
     }
 
+    /// Worker threads of one stage add their share (after `set(stage, 0, total)`).
+    pub fn add(p: *Progress, delta: u64) void {
+        _ = p.done.fetchAdd(delta, .monotonic);
+    }
+
     pub fn stageName(p: *const Progress) []const u8 {
         return switch (@as(Stage, @fromBackingInt(@intCast(p.stage.load(.acquire))))) {
             .read => "reading",
