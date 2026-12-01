@@ -97,6 +97,15 @@ void zm_win32_frame_set_custom(int custom) {
 
 int zm_win32_frame_custom(void) { return g_custom; }
 
+/* The window's DPI scale (1.25 at 125 %), straight from Windows: GLFW's monitor-based value
+ * has come back 1.0 on some machines. */
+float zm_win32_dpi_scale(void* hwnd) {
+    HWND h = (HWND)hwnd;
+    UINT dpi = h ? GetDpiForWindow(h) : 0;
+    if (dpi == 0) dpi = GetDpiForSystem();
+    return dpi > 0 ? (float)dpi / 96.0f : 1.0f;
+}
+
 /* Where the header's drag strip is this frame (client px), and the resize band width. */
 void zm_win32_frame_set_caption(int x0, int x1, int h, int border) {
     g_cap_x0 = x0;

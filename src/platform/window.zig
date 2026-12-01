@@ -36,6 +36,7 @@ extern fn zm_win32_frame_install(hwnd: ?*anyopaque, custom: c_int) c_int;
 extern fn zm_win32_frame_set_custom(custom: c_int) void;
 extern fn zm_win32_frame_custom() c_int;
 extern fn zm_win32_frame_set_caption(x0: c_int, x1: c_int, h: c_int, border: c_int) void;
+extern fn zm_win32_dpi_scale(hwnd: ?*anyopaque) f32;
 const WM_NCLBUTTONDOWN: c_uint = 0x00A1;
 const WM_LBUTTONUP: c_uint = 0x0202;
 const HTCAPTION: usize = 2;
@@ -262,6 +263,11 @@ pub const Window = struct {
         var sx: f32 = 1;
         var sy: f32 = 1;
         c.glfwGetWindowContentScale(self.handle, &sx, &sy);
+        if (@import("builtin").os.tag == .windows) {
+            // ask Windows directly as well: the larger answer is the real monitor scale
+            const dpi = zm_win32_dpi_scale(glfwGetWin32Window(self.handle));
+            if (dpi > sx) sx = dpi;
+        }
         return if (sx > 0) sx else 1;
     }
 

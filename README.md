@@ -24,9 +24,9 @@ commands and from an LLM chat, all of which go through one command layer.
 
 Download from [Releases](https://github.com/iwahibari/zigmol/releases).
 
-- **Ubuntu / Debian**: `sudo apt install ./zigmol_0.5.3_amd64.deb`. This also registers zigmol with
+- **Ubuntu / Debian**: `sudo apt install ./zigmol_0.5.4_amd64.deb`. This also registers zigmol with
   the dock and the file manager. Remove with `sudo apt remove zigmol`.
-- **Windows**: run `zigmol-0.5.3-setup.exe`. The installer is not code-signed, so SmartScreen warns
+- **Windows**: run `zigmol-0.5.4-setup.exe`. The installer is not code-signed, so SmartScreen warns
   on first launch; choose "More info" then "Run anyway".
 
 Both packages are built with `sh packaging/release.sh` (on Linux; the Windows installer needs NSIS's
