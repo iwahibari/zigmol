@@ -6,12 +6,13 @@ A light, fast molecular structure viewer written in Zig.
 
 ## Concept
 
-- **One command layer.** The GUI, the command line, the in-app chat and the MCP server all issue
-  the same commands, so anything you can click can be scripted, undone and driven by an AI agent.
-- **Fast and small.** Starts in under a second, opens a 2.4-million-atom capsid in about a second,
-  and the installers are about 5 MB.
-- **Good pictures.** Cartoons, surfaces, ambient occlusion, shadows, outlines and a glow for the
-  part you want to point at, from a window or headless.
+1. **A structure viewer for AI.** Agents (Claude Code, an MCP client, a script) drive it the same
+   way a person does: one command layer behind the GUI, the chat and the MCP server, a headless
+   mode for figures and movies, and a guide written for agents. Humans get the same viewer.
+2. **Fast and low on memory.** Starts in under a second, opens a 2.4-million-atom capsid in about
+   a second, idles under 100 MB, and the installers are about 5 MB.
+3. **Beautiful rendering.** Cartoons, surfaces, ambient occlusion, shadows, outlines and a glow
+   for the part you want to point at.
 
 ## Features
 
