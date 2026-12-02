@@ -140,6 +140,14 @@ const Parser = struct {
         return if (p.i + off < p.text.len) p.text[p.i + off] else 0;
     }
 
+    /// At '#': the token is exactly 3, 6 or 8 hex digits followed by a non-word character.
+    fn looksLikeHexColor(p: *const Parser) bool {
+        var n: usize = 0;
+        while (std.ascii.isHex(p.peekAt(1 + n))) n += 1;
+        if (n != 3 and n != 6 and n != 8) return false;
+        return !isWordChar(p.peekAt(1 + n));
+    }
+
     fn fail(p: *Parser, pos: usize, comptime fmt: []const u8, args: anytype) ParseError {
         p.diag.set(pos, fmt, args);
         return error.Syntax;
@@ -227,8 +235,10 @@ const Parser = struct {
     fn parseTerm(p: *Parser) ParseError!?u32 {
         const ch = p.peek();
         if (ch == '#' or ch == '/' or ch == ':' or ch == '@') {
-            // `#ffaa00` is a color, not a model: a model list must start with a digit.
+            // `#ffaa00` / `#7b74f0` is a color, not a model: a model list must start with a digit
+            // and must not be a 3-, 6- or 8-digit hex word.
             if (ch == '#' and !std.ascii.isDigit(p.peekAt(1))) return null;
+            if (ch == '#' and p.looksLikeHexColor()) return null;
             if (p.peekAt(1) == '<') return null;
             return try p.parseHier();
         }
@@ -718,6 +728,20 @@ fn evalText(arena: std.mem.Allocator, models: []const *Structure, text: []const 
     const p = try parse(arena, text, &diag);
     try std.testing.expect(p.root != null);
     return evaluate(arena, models, p);
+}
+
+test "hex colors starting with a digit are not model ids" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var diag: Diag = .{};
+    const r = try parse(arena, "#7b74f0", &diag);
+    try std.testing.expect(r.root == null);
+    try std.testing.expectEqual(@as(usize, 0), r.consumed);
+    const r2 = try parse(arena, "#12/A", &diag);
+    try std.testing.expect(r2.root != null);
+    const r3 = try parse(arena, "#1 red", &diag);
+    try std.testing.expect(r3.root != null);
 }
 
 test "parse consumes only the specifier prefix" {

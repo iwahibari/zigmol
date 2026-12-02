@@ -88,6 +88,8 @@ camera keyframe add; view ligand; camera keyframe add
 movie fly.apng keyframes frames 90
 ```
 
+A full explainer movie (five shots, captions, concatenation) is in docs/examples/6eid_movie.sh.
+
 Small molecule: `open pubchem:aspirin` (3-D SDF from PubChem) then `show ballstick; color byelement`.
 
 ## Habits that save turns
