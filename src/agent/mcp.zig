@@ -111,8 +111,8 @@ pub fn handle(gpa: std.mem.Allocator, line: []const u8, caller: Caller) !?[]u8 {
         try js.objectField("text");
         try js.write(resp.text);
         try js.endObject();
-        // capture_view: also attach the image so the model can look at it
-        if (resp.ok and std.mem.eql(u8, name_v.string, "capture_view")) {
+        // capture_view (and render_to_file with thumbnail): attach the image so the model can look at it
+        if (resp.ok and std.mem.indexOf(u8, resp.text, "\"png_base64\"") != null) {
             if (std.json.parseFromSliceLeaky(std.json.Value, arena, resp.text, .{})) |rv| {
                 if (rv == .object) if (rv.object.get("png_base64")) |b64| if (b64 == .string) {
                     try js.beginObject();

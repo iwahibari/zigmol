@@ -291,6 +291,26 @@ pub const TranscriptLine = struct {
     text: []const u8,
 };
 
+/// One executed statement, whatever issued it (GUI, command line, chat, MCP, plugin): the
+/// session's journal, read by agents (get_log) and exported as a script (`save x.zmc`).
+pub const JournalEntry = struct {
+    source: log.Source,
+    text: []u8,
+    ok: bool,
+    count: usize = 0,
+    /// Reverted by a later `undo` (the export skips it; `redo` clears the flag again).
+    undone: bool = false,
+
+    /// Commands that recreate scene state when replayed. Queries, history, file output and
+    /// process control are left out of exported scripts.
+    pub fn replayable(text: []const u8) bool {
+        const name = text[0 .. std.mem.indexOfAny(u8, text, " \t") orelse text.len];
+        const skip = [_][]const u8{ "undo", "redo", "help", "save", "movie", "run", "quit", "chat", "plugin", "tab", "setting", "play", "measure" };
+        for (skip) |k| if (std.mem.eql(u8, name, k)) return false;
+        return true;
+    }
+};
+
 /// Per-command state handed to command implementations.
 pub const Context = struct {
     engine: *Engine,
@@ -435,6 +455,8 @@ pub const SessionState = struct {
     recording: bool = false,
     preview_entry: ?UndoEntry = null,
     transcript: std.ArrayList(TranscriptLine) = .empty,
+    /// Every statement run in this session (see JournalEntry), oldest first, at most 4000.
+    journal: std.ArrayList(JournalEntry) = .empty,
     /// Timing of the last `open` (for the HUD/bench).
     last_timing: loader.Timing = .{},
     /// Last preset applied (quick bar highlight).
@@ -542,6 +564,8 @@ pub const SessionState = struct {
         if (self.preview_entry) |*p| p.deinit(gpa);
         for (self.transcript.items) |x| gpa.free(x.text);
         self.transcript.deinit(gpa);
+        for (self.journal.items) |x| gpa.free(x.text);
+        self.journal.deinit(gpa);
         self.pending.deinit(gpa);
         self.clearResults(gpa);
         self.pages.deinit(gpa);
@@ -776,6 +800,14 @@ pub const Engine = struct {
                 outcome = o;
                 continue;
             }
+            // `open x.zmc`: a saved command script is replayed like `run`
+            if (std.mem.startsWith(u8, text, "open ") and std.ascii.endsWithIgnoreCase(std.mem.trimEnd(u8, text, " \t\""), ".zmc")) {
+                const o = self.runScript(source, std.mem.trim(u8, text[4..], " \t\""));
+                if (!o.ok) return o;
+                outcome = o;
+                continue;
+            }
+            const undo_before = self.s.redo_stack.items.len;
             const res = self.execute(source, text) catch |e| {
                 const msg = switch (e) {
                     error.CommandFailed => self.err_text,
@@ -784,8 +816,11 @@ pub const Engine = struct {
                 outcome = .{ .ok = false, .message = msg, .err_pos = if (self.err_pos) |p| p + stmt.pos else null };
                 log.err("{s}", .{msg});
                 if (source == .cmd) self.addTranscript(.err, msg);
+                self.addJournal(source, text, false, 0);
                 return outcome;
             };
+            self.addJournal(source, text, true, res.count);
+            self.journalUndo(text, undo_before);
             outcome.count = res.count;
             outcome.message = res.message;
             if (res.message.len > 0 and source == .cmd) self.addTranscript(.output, res.message);
@@ -1131,6 +1166,55 @@ pub const Engine = struct {
         self.s.transcript.append(self.gpa, .{ .kind = kind, .text = dup }) catch self.gpa.free(dup);
     }
 
+    fn addJournal(self: *Engine, source: log.Source, text: []const u8, ok: bool, count: usize) void {
+        // `run <file>` journals the lines of the script, not the statement itself
+        if (std.mem.startsWith(u8, text, "run ") or std.mem.eql(u8, text, "run")) return;
+        const dup = self.gpa.dupe(u8, text) catch return;
+        if (self.s.journal.items.len >= 4000) self.gpa.free(self.s.journal.orderedRemove(0).text);
+        self.s.journal.append(self.gpa, .{ .source = source, .text = dup, .ok = ok, .count = count }) catch self.gpa.free(dup);
+    }
+
+    /// After `undo` / `redo` ran: flag (or unflag) as many journal entries as commands were
+    /// reverted, newest first, so an exported script matches what is on screen.
+    fn journalUndo(self: *Engine, text: []const u8, redo_before: usize) void {
+        const redo_now = self.s.redo_stack.items.len;
+        const items = self.s.journal.items;
+        if (std.mem.startsWith(u8, text, "undo") and redo_now > redo_before) {
+            var n = redo_now - redo_before;
+            var i = items.len;
+            while (i > 0 and n > 0) {
+                i -= 1;
+                const e = &items[i];
+                if (!e.ok or e.undone or !JournalEntry.replayable(e.text)) continue;
+                e.undone = true;
+                n -= 1;
+            }
+        } else if (std.mem.startsWith(u8, text, "redo") and redo_before > redo_now) {
+            var n = redo_before - redo_now;
+            var i: usize = 0;
+            // the oldest undone entries come back first
+            while (i < items.len and n > 0) : (i += 1) {
+                if (items[i].undone) {
+                    items[i].undone = false;
+                    n -= 1;
+                }
+            }
+        }
+    }
+
+    /// The session as a script: every successful, not undone, replayable command, oldest first.
+    /// Camera commands are kept too; callers may append an exact `camera …` line.
+    pub fn writeScript(self: *const Engine, w: *std.Io.Writer) !usize {
+        var n: usize = 0;
+        for (self.s.journal.items) |e| {
+            if (!e.ok or e.undone or !JournalEntry.replayable(e.text)) continue;
+            try w.writeAll(e.text);
+            try w.writeByte('\n');
+            n += 1;
+        }
+        return n;
+    }
+
     /// Add a line to the transcript from outside (e.g. completion candidates).
     pub fn note(self: *Engine, text: []const u8) void {
         self.addTranscript(.output, text);
@@ -1465,4 +1549,28 @@ test "script comments keep model ids and hex colors" {
     try std.testing.expectEqualStrings("", Engine.stripComment("# a whole line"));
     try std.testing.expectEqualStrings("label sel \"a # b\"", Engine.stripComment("  label sel \"a # b\" # text"));
     try std.testing.expectEqualStrings("preset 2", Engine.stripComment("preset 2 #"));
+}
+
+test "the journal records every source, honours undo and exports a script" {
+    const gpa = std.testing.allocator;
+    const env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    _ = env.engine.run(.gui, "color red");
+    _ = env.engine.run(.chat, "color :1-5 blue; help");
+    _ = env.engine.run(.cmd, "color bogus");
+    _ = env.engine.run(.cmd, "undo");
+    const j = env.engine.s.journal.items;
+    try std.testing.expectEqual(@as(usize, 5), j.len);
+    try std.testing.expectEqual(log.Source.gui, j[0].source);
+    try std.testing.expect(j[0].ok and !j[0].undone);
+    try std.testing.expect(j[1].undone); // "color :1-5 blue" was undone
+    try std.testing.expect(!j[3].ok); // "color bogus"
+    try std.testing.expectEqualStrings("undo", j[4].text);
+    var aw: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer aw.deinit();
+    const n = try env.engine.writeScript(&aw.writer);
+    try std.testing.expectEqual(@as(usize, 1), n);
+    try std.testing.expectEqualStrings("color red\n", aw.written());
+    _ = env.engine.run(.cmd, "redo");
+    try std.testing.expect(!env.engine.s.journal.items[1].undone);
 }

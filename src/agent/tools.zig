@@ -2,7 +2,10 @@
 //! One table holds name, description and JSON schema; `call` executes a tool
 //! against the live scene. Calls must run on the main thread (see bridge.zig).
 const std = @import("std");
-const Engine = @import("../cmd/engine.zig").Engine;
+const engine_mod = @import("../cmd/engine.zig");
+const Engine = engine_mod.Engine;
+const commands = @import("../cmd/commands.zig");
+const elements = @import("../core/elements.zig");
 const Scene = @import("../core/scene.zig").Scene;
 const spec = @import("../cmd/spec.zig");
 const structure = @import("../core/structure.zig");
@@ -64,9 +67,9 @@ pub const all = [_]Tool{
     },
     .{
         .name = "render_to_file",
-        .description = "Render the current view to a PNG file on disk at any size (use this for figures; capture_view is only for looking). The file is not overwritten unless `overwrite` is true.",
+        .description = "Render the current view to a PNG file on disk at any size (use this for figures; capture_view is only for looking). The file is not overwritten unless `overwrite` is true. With `thumbnail` true a small copy of the written image is returned inline so you can check it without another call.",
         .schema =
-        \\{"type":"object","properties":{"path":{"type":"string","description":"output file (.png, or .ppm)"},"width":{"type":"integer","description":"pixels (default 1600)"},"height":{"type":"integer","description":"pixels (default: keeps the view's aspect)"},"transparent":{"type":"boolean","description":"transparent background"},"supersample":{"type":"integer","description":"1-4: render larger and downsample (default 2)"},"overwrite":{"type":"boolean","description":"replace an existing file"}},"required":["path"]}
+        \\{"type":"object","properties":{"path":{"type":"string","description":"output file (.png, or .ppm)"},"thumbnail":{"type":"boolean","description":"also return a 400 px wide preview of the file"},"width":{"type":"integer","description":"pixels (default 1600)"},"height":{"type":"integer","description":"pixels (default: keeps the view's aspect)"},"transparent":{"type":"boolean","description":"transparent background"},"supersample":{"type":"integer","description":"1-4: render larger and downsample (default 2)"},"overwrite":{"type":"boolean","description":"replace an existing file"}},"required":["path"]}
         ,
         .read_only = false,
     },
@@ -97,6 +100,21 @@ pub const all = [_]Tool{
         .name = "describe_model",
         .description = "Chains of a model with their sequence (one-letter), secondary structure string (H helix, E strand, blank coil), residue numbering, ligands and ions; plus frames and B-factor range.",
         .schema = "{\"type\":\"object\",\"properties\":{\"model\":{\"type\":\"string\",\"description\":\"model id such as \\\"#1\\\" (default: the first model)\"}}}",
+    },
+    .{
+        .name = "get_log",
+        .description = "The commands run in the active tab so far, oldest first, from every source (gui = the person clicked or dragged, cmd = typed, chat/mcp = an agent, plugin), with success, atom count and whether a later undo reverted them. Call it to learn what the person did in the window before you act.",
+        .schema = "{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"newest N entries (default 100)\"}}}",
+    },
+    .{
+        .name = "export_script",
+        .description = "The commands that rebuild the current scene as a script (successful, not undone commands in order, then the exact `camera` line). Save it as a .zmc file and replay with `open file.zmc` or `zigmol --headless --script file.zmc`; `save figure.zmc` writes the same text from inside zigmol.",
+        .schema = "{\"type\":\"object\",\"properties\":{}}",
+    },
+    .{
+        .name = "get_atoms",
+        .description = "Atoms matched by a specifier with their chain, residue, name, element, coordinates (Å), B-factor and occupancy, so you can measure, pick the closest residue or place a camera numerically. Limited to `limit` atoms (default 500); use @CA to get one atom per residue.",
+        .schema = "{\"type\":\"object\",\"properties\":{\"spec\":{\"type\":\"string\",\"description\":\"atom specifier, e.g. \\\"ligand\\\", \\\"/A:40-60@CA\\\"\"},\"limit\":{\"type\":\"integer\"}},\"required\":[\"spec\"]}",
     },
     .{
         .name = "get_command_help",
@@ -207,30 +225,13 @@ pub fn call(host: Host, gpa: std.mem.Allocator, name: []const u8, args_json: []c
         const text: []const u8 = if (std.mem.eql(u8, name, "query")) (if (obj.get("spec")) |sp| (if (sp == .string) sp.string else "") else "") else "sel";
         if (text.len == 0) return errorResult(gpa, "missing 'spec'");
         const models = host.scene.models.items;
-        var diag: spec.Diag = .{};
-        const parsed = spec.parse(arena, text, &diag) catch |e| switch (e) {
-            error.Syntax => {
+        const set = switch (try parseSet(gpa, arena, models, text)) {
+            .set => |st| st,
+            .failure => |r| {
                 aw.deinit();
-                const msg = try std.fmt.allocPrint(gpa, "{s} (at column {d})", .{ diag.msg, diag.pos + 1 });
-                defer gpa.free(msg);
-                return errorResult(gpa, msg);
+                return r;
             },
-            error.OutOfMemory => return error.OutOfMemory,
         };
-        if (parsed.root == null or parsed.consumed < std.mem.trimEnd(u8, text, " ").len) {
-            aw.deinit();
-            const bad = std.mem.trim(u8, text[parsed.consumed..], " ");
-            const first = bad[0 .. std.mem.indexOfScalar(u8, bad, ' ') orelse bad.len];
-            if (spec.suggestKeyword(first)) |sug| {
-                const msg = try std.fmt.allocPrint(gpa, "unknown keyword '{s}' — did you mean '{s}'?", .{ first, sug });
-                defer gpa.free(msg);
-                return errorResult(gpa, msg);
-            }
-            const msg = try std.fmt.allocPrint(gpa, "not an atom specifier: '{s}'", .{bad});
-            defer gpa.free(msg);
-            return errorResult(gpa, msg);
-        }
-        const set = try spec.evaluate(arena, models, parsed);
         writeResidues(&js, models, set, limit) catch return error.OutOfMemory;
         return .{ .json = try aw.toOwnedSlice() };
     }
@@ -296,7 +297,82 @@ pub fn call(host: Host, gpa: std.mem.Allocator, name: []const u8, args_json: []c
             js.objectField("height") catch return error.OutOfMemory;
             js.write(h) catch return error.OutOfMemory;
         }
+        var thumb: ?[]u8 = null;
+        if (obj.get("thumbnail")) |t| if (t == .bool and t.bool) if (host.capture) |cap| {
+            // a quick preview at the same aspect, 400 px wide
+            const th: u32 = if (h > 0) @max(1, 400 * h / w) else 300;
+            if (cap(host.capture_ctx, gpa, 400, th)) |img| {
+                defer gpa.free(img.rgba);
+                if (png.encode(gpa, img)) |bytes| {
+                    thumb = bytes;
+                    const enc = std.base64.standard.Encoder;
+                    const b64 = try gpa.alloc(u8, enc.calcSize(bytes.len));
+                    defer gpa.free(b64);
+                    _ = enc.encode(b64, bytes);
+                    js.objectField("png_base64") catch return error.OutOfMemory;
+                    js.write(b64) catch return error.OutOfMemory;
+                } else |_| {}
+            } else |_| {}
+        };
         js.endObject() catch return error.OutOfMemory;
+        return .{ .json = try aw.toOwnedSlice(), .image = thumb };
+    }
+    if (std.mem.eql(u8, name, "get_log")) {
+        const limit: usize = if (obj.get("limit")) |l| (if (l == .integer and l.integer > 0) @intCast(l.integer) else 100) else 100;
+        const items = host.engine.s.journal.items;
+        const first = if (items.len > limit) items.len - limit else 0;
+        js.beginObject() catch return error.OutOfMemory;
+        js.objectField("total") catch return error.OutOfMemory;
+        js.write(items.len) catch return error.OutOfMemory;
+        js.objectField("entries") catch return error.OutOfMemory;
+        js.beginArray() catch return error.OutOfMemory;
+        for (items[first..]) |e| {
+            js.beginObject() catch return error.OutOfMemory;
+            js.objectField("source") catch return error.OutOfMemory;
+            js.write(@tagName(e.source)) catch return error.OutOfMemory;
+            js.objectField("command") catch return error.OutOfMemory;
+            js.write(e.text) catch return error.OutOfMemory;
+            js.objectField("ok") catch return error.OutOfMemory;
+            js.write(e.ok) catch return error.OutOfMemory;
+            if (e.count > 0) {
+                js.objectField("count") catch return error.OutOfMemory;
+                js.write(e.count) catch return error.OutOfMemory;
+            }
+            if (e.undone) {
+                js.objectField("undone") catch return error.OutOfMemory;
+                js.write(true) catch return error.OutOfMemory;
+            }
+            js.endObject() catch return error.OutOfMemory;
+        }
+        js.endArray() catch return error.OutOfMemory;
+        js.endObject() catch return error.OutOfMemory;
+        return .{ .json = try aw.toOwnedSlice() };
+    }
+    if (std.mem.eql(u8, name, "export_script")) {
+        var text: std.Io.Writer.Allocating = .init(arena);
+        var ctx: engine_mod.Context = .{ .engine = host.engine, .arena = arena, .source = host.source };
+        const n = commands.writeScript(&ctx, &text.writer) catch return error.OutOfMemory;
+        js.beginObject() catch return error.OutOfMemory;
+        js.objectField("commands") catch return error.OutOfMemory;
+        js.write(n) catch return error.OutOfMemory;
+        js.objectField("script") catch return error.OutOfMemory;
+        js.write(text.written()) catch return error.OutOfMemory;
+        js.endObject() catch return error.OutOfMemory;
+        return .{ .json = try aw.toOwnedSlice() };
+    }
+    if (std.mem.eql(u8, name, "get_atoms")) {
+        const limit: usize = if (obj.get("limit")) |l| (if (l == .integer and l.integer > 0) @intCast(l.integer) else 500) else 500;
+        const text: []const u8 = if (obj.get("spec")) |sp| (if (sp == .string) sp.string else "") else "";
+        if (text.len == 0) return errorResult(gpa, "missing 'spec'");
+        const models = host.scene.models.items;
+        const set = switch (try parseSet(gpa, arena, models, text)) {
+            .set => |st| st,
+            .failure => |r| {
+                aw.deinit();
+                return r;
+            },
+        };
+        writeAtoms(&js, models, set, limit) catch return error.OutOfMemory;
         return .{ .json = try aw.toOwnedSlice() };
     }
     if (std.mem.eql(u8, name, "get_view")) {
@@ -402,6 +478,87 @@ pub fn call(host: Host, gpa: std.mem.Allocator, name: []const u8, args_json: []c
     const msg = try std.fmt.allocPrint(gpa, "unknown tool '{s}'", .{name});
     defer gpa.free(msg);
     return errorResult(gpa, msg);
+}
+
+/// Parse and evaluate an atom specifier for a tool; syntax problems come back as an error Result
+/// (with the "did you mean" suggestion the command line gives).
+fn parseSet(gpa: std.mem.Allocator, arena: std.mem.Allocator, models: []const *structure.Structure, text: []const u8) std.mem.Allocator.Error!union(enum) { set: spec.Set, failure: Result } {
+    var diag: spec.Diag = .{};
+    const parsed = spec.parse(arena, text, &diag) catch |e| switch (e) {
+        error.Syntax => {
+            const msg = try std.fmt.allocPrint(gpa, "{s} (at column {d})", .{ diag.msg, diag.pos + 1 });
+            defer gpa.free(msg);
+            return .{ .failure = try errorResult(gpa, msg) };
+        },
+        error.OutOfMemory => return error.OutOfMemory,
+    };
+    if (parsed.root == null or parsed.consumed < std.mem.trimEnd(u8, text, " ").len) {
+        const bad = std.mem.trim(u8, text[parsed.consumed..], " ");
+        const first = bad[0 .. std.mem.indexOfScalar(u8, bad, ' ') orelse bad.len];
+        if (spec.suggestKeyword(first)) |sug| {
+            const msg = try std.fmt.allocPrint(gpa, "unknown keyword '{s}' — did you mean '{s}'?", .{ first, sug });
+            defer gpa.free(msg);
+            return .{ .failure = try errorResult(gpa, msg) };
+        }
+        const msg = try std.fmt.allocPrint(gpa, "not an atom specifier: '{s}'", .{bad});
+        defer gpa.free(msg);
+        return .{ .failure = try errorResult(gpa, msg) };
+    }
+    return .{ .set = try spec.evaluate(arena, models, parsed) };
+}
+
+/// get_atoms: one object per atom with the fields an agent needs to reason numerically.
+fn writeAtoms(js: *std.json.Stringify, models: []const *structure.Structure, set: spec.Set, limit: usize) !void {
+    try js.beginObject();
+    try js.objectField("atoms");
+    try js.write(set.count());
+    try js.objectField("listed");
+    try js.beginArray();
+    var listed: usize = 0;
+    var truncated = false;
+    outer: for (models, 0..) |m, mi| {
+        const xyz = m.coords();
+        var it = set.masks[mi].iterator(.{});
+        while (it.next()) |i| {
+            if (listed >= limit) {
+                truncated = true;
+                break :outer;
+            }
+            listed += 1;
+            const r = m.residueOfAtom(i);
+            var buf: [96]u8 = undefined;
+            try js.beginObject();
+            try js.objectField("spec");
+            try js.write(spec.atomSpec(&buf, mi, m, i));
+            try js.objectField("chain");
+            try js.write(m.chainOfAtom(i).name());
+            try js.objectField("residue");
+            try js.write(r.compId());
+            try js.objectField("seq");
+            try js.write(r.seq);
+            try js.objectField("name");
+            try js.write(m.atomName(i));
+            try js.objectField("element");
+            try js.write(elements.info(m.atom_element[i]).symbol);
+            try js.objectField("xyz");
+            try js.write([3]f32{ xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2] });
+            try js.objectField("bfactor");
+            try js.write(@as(f32, @floatCast(m.atom_bfactor[i])));
+            try js.objectField("occupancy");
+            try js.write(@as(f32, @floatCast(m.atom_occupancy[i])));
+            if (m.atom_hetero[i]) {
+                try js.objectField("hetero");
+                try js.write(true);
+            }
+            try js.endObject();
+        }
+    }
+    try js.endArray();
+    if (truncated) {
+        try js.objectField("truncated");
+        try js.write(true);
+    }
+    try js.endObject();
 }
 
 fn errorResult(gpa: std.mem.Allocator, msg: []const u8) std.mem.Allocator.Error!Result {
@@ -846,6 +1003,22 @@ test "tools run against a headless engine" {
     defer guard.deinit(gpa);
     try std.testing.expect(std.mem.indexOf(u8, guard.json, "confirmation required") != null);
     try std.testing.expectEqual(@as(usize, 1), scene.models.items.len);
+
+    var atoms = try call(host, gpa, "get_atoms", "{\"spec\":\":1@CA\"}");
+    defer atoms.deinit(gpa);
+    try std.testing.expect(std.mem.indexOf(u8, atoms.json, "\"spec\":\"#1/A:1@CA\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, atoms.json, "\"element\":\"C\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, atoms.json, "\"xyz\":[") != null);
+
+    var lg = try call(host, gpa, "get_log", "{\"limit\":2}");
+    defer lg.deinit(gpa);
+    try std.testing.expect(std.mem.indexOf(u8, lg.json, "\"command\":\"colr x\",\"ok\":false") != null);
+    try std.testing.expect(std.mem.indexOf(u8, lg.json, "\"source\":\"chat\"") != null);
+
+    var ex = try call(host, gpa, "export_script", "{}");
+    defer ex.deinit(gpa);
+    try std.testing.expect(std.mem.indexOf(u8, ex.json, "select :1-5\\ncolor sel red\\ncamera target") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ex.json, "colr x") == null);
 
     var help = try call(host, gpa, "get_command_help", "{\"command\":\"color\"}");
     defer help.deinit(gpa);

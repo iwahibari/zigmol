@@ -25,8 +25,8 @@ pub const all = [_]Command{
     .{
         .name = "open",
         .summary = "Open a structure file (PDB / mmCIF / SDF / MOL2), or fetch one: a PDB id (RCSB, or pdbe:ID), an AlphaFold model (AF-P69905-F1 or af:P69905), or a PubChem compound (pubchem:aspirin, pubchem:2244) as a new model",
-        .usage = "open <file|PDB id|pdbe:ID|AF-ACC-F1|af:ACC|pubchem:NAME|CID>",
-        .args = &.{.{ .name = "file", .kind = .path, .desc = "path, 4-character PDB id, pdbe:ID, AlphaFold accession (AF-…-F1 / af:…) or pubchem:name|cid; downloads are cached in ~/.cache/zigmol/pdb" }},
+        .usage = "open <file|PDB id|pdbe:ID|AF-ACC-F1|af:ACC|pubchem:NAME|CID|session.zms|script.zmc>",
+        .args = &.{.{ .name = "file", .kind = .path, .desc = "path, 4-character PDB id, pdbe:ID, AlphaFold accession (AF-…-F1 / af:…) or pubchem:name|cid; downloads are cached in ~/.cache/zigmol/pdb. A .zms session or a .zmc script (saved with `save`) is replayed" }},
         .examples = &.{ "open 1crn", "open ./model.cif", "open af:P69905", "open pubchem:aspirin" },
         .undoable = false,
         .run = cmdOpen,
@@ -201,16 +201,16 @@ pub const all = [_]Command{
     },
     .{
         .name = "save",
-        .summary = "Save the 3D view as an image (.png or .ppm) at any size, as an interactive web page (.html), or the session (.zms)",
-        .usage = "save <file.png|.html|.zms> [width W] [height H] [transparent] [supersample N]",
+        .summary = "Save the 3D view as an image (.png or .ppm) at any size, as an interactive web page (.html), the session (.zms), or the commands that built the scene as a script (.zmc)",
+        .usage = "save <file.png|.html|.zms|.zmc> [width W] [height H] [transparent] [supersample N]",
         .args = &.{
-            .{ .name = "file", .kind = .path, .desc = "output path (.png, .ppm, .html or .zms)" },
+            .{ .name = "file", .kind = .path, .desc = "output path (.png, .ppm, .html, .zms, or .zmc = replayable command script with the exact camera at the end)" },
             .{ .name = "width", .kind = .number, .optional = true, .desc = "image width in pixels (default: the view's size)" },
             .{ .name = "height", .kind = .number, .optional = true, .desc = "image height (default: keeps the view's aspect)" },
             .{ .name = "transparent", .kind = .choice, .optional = true, .choices = &.{"transparent"}, .desc = "transparent background (PNG)" },
             .{ .name = "supersample", .kind = .number, .optional = true, .desc = "render at N× and downsample (1-4, default 1)" },
         },
-        .examples = &.{ "save figure.png width 3000 transparent", "save view.png supersample 2", "save view.html" },
+        .examples = &.{ "save figure.png width 3000 transparent", "save view.png supersample 2", "save view.html", "save figure.zmc" },
         .undoable = false,
         .run = cmdSave,
     },
@@ -1312,6 +1312,13 @@ fn cmdSave(ctx: *Context, args: *Args) RunError!Result {
         std.Io.Dir.cwd().writeFile(ctx.engine.io, .{ .sub_path = file.text, .data = aw.written() }) catch |e| return ctx.fail(file.pos, "cannot write '{s}': {s}", .{ file.text, @errorName(e) });
         return ctx.ok(0, "saved page {s} ({d} KB: {d} spheres, {d} sticks, {d} triangles, {d} labels)", .{ file.text, aw.written().len / 1024, stats.spheres, stats.sticks, stats.mesh_tris, stats.labels });
     }
+    if (std.ascii.eqlIgnoreCase(ext, ".zmc")) {
+        try ctx.rejectExtra(args);
+        var aw: std.Io.Writer.Allocating = .init(ctx.arena);
+        const n = writeScript(ctx, &aw.writer) catch return error.OutOfMemory;
+        std.Io.Dir.cwd().writeFile(ctx.engine.io, .{ .sub_path = file.text, .data = aw.written() }) catch |e| return ctx.fail(file.pos, "cannot write '{s}': {s}", .{ file.text, @errorName(e) });
+        return ctx.ok(0, "saved script {s} ({d} commands; replay with `open {s}` or --script)", .{ file.text, n, file.text });
+    }
     if (std.ascii.eqlIgnoreCase(ext, ".zms")) {
         try ctx.rejectExtra(args);
         try ctx.requireModels();
@@ -1342,6 +1349,21 @@ fn cmdSave(ctx: *Context, args: *Args) RunError!Result {
     try ctx.requireModels();
     try ctx.engine.pending_saves.append(ctx.engine.gpa, req);
     return ctx.ok(0, "rendering {s}…", .{file.text});
+}
+
+/// The session as a replayable script: a header, the journal (successful, not undone,
+/// replayable commands), then the exact camera so the view matches whatever window size
+/// produced it. Shared by `save x.zmc` and the export_script tool.
+pub fn writeScript(ctx: *Context, w: *std.Io.Writer) !usize {
+    const eng = ctx.engine;
+    try w.writeAll("# zigmol script (replay: zigmol --headless --script this_file, or `open this_file`)\n");
+    const n = try eng.writeScript(w);
+    if (eng.scene.models.items.len > 0) {
+        const cam = eng.scene.camera;
+        try w.print("camera target {d:.3} {d:.3} {d:.3} distance {d:.3} rotation {d:.5} {d:.5} {d:.5} {d:.5} fov {d:.2}\n", .{ cam.target[0], cam.target[1], cam.target[2], cam.distance, cam.rot.x, cam.rot.y, cam.rot.z, cam.rot.w, std.math.radiansToDegrees(cam.fov_y) });
+        if (cam.ortho) try w.writeAll("set projection orthographic\n");
+    }
+    return n;
 }
 
 fn cmdUndo(ctx: *Context, args: *Args) RunError!Result {
