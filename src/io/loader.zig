@@ -100,10 +100,7 @@ pub fn detectFormat(path: []const u8, text: []const u8) Format {
 
 /// Looks like a 4-character PDB id (digit followed by 3 alphanumerics).
 pub fn looksLikePdbId(s: []const u8) bool {
-    if (s.len != 4) return false;
-    if (!std.ascii.isDigit(s[0])) return false;
-    for (s[1..]) |ch| if (!std.ascii.isAlphanumeric(ch)) return false;
-    return true;
+    return fetch.looksLikePdbId(s);
 }
 
 pub fn nowMs(io: std.Io) f64 {
@@ -218,11 +215,13 @@ pub fn openDeferring(gpa: std.mem.Allocator, io: std.Io, spec: []const u8, cache
     var name: []const u8 = spec;
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     var path: []const u8 = spec;
+    var remote_buf: [160]u8 = undefined;
     const file_text: FileText = readText(gpa, io, spec) catch |e| blk: {
-        if (e != error.FileNotFound or !looksLikePdbId(spec)) return e;
-        path = try fetch.cachedPath(&path_buf, cache_dir, spec);
-        name = spec;
-        break :blk .{ .bytes = try fetch.pdbEntry(gpa, io, spec, path) };
+        if (e != error.FileNotFound) return e;
+        const remote = fetch.parseRemote(&remote_buf, spec) orelse return e;
+        path = try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ cache_dir, remote.file });
+        name = remote.file;
+        break :blk .{ .bytes = try fetch.remoteEntry(gpa, io, remote, path) };
     };
     defer file_text.deinit(gpa);
     const text = file_text.bytes;

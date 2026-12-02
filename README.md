@@ -8,7 +8,8 @@ commands and from an LLM chat, all of which go through one command layer.
 
 ## Features
 
-- Opens PDB / mmCIF / SDF / MOL2, or fetches a PDB ID from RCSB (`zigmol 4hhb`)
+- Opens PDB / mmCIF / SDF / MOL2, or fetches: a PDB ID from RCSB or PDBe (`zigmol 4hhb`,
+  `open pdbe:4hhb`), an AlphaFold model (`open af:P69905`), a PubChem compound (`open pubchem:aspirin`)
 - cartoon, sticks, spheres, ballstick, lines and surface representations (surfaces can be
   transparent), color schemes, labels, effects (ambient occlusion, outlines, shadows, depth cueing)
 - Selection-centred workflow: `select` then `color` / `show` / `label`, with the sequence panel and
@@ -98,6 +99,7 @@ list_tabs and get_command_help.
 - [docs/plugins.md](docs/plugins.md): writing plugins
 - [docs/bench.md](docs/bench.md): benchmarks
 - [docs/ROADMAP.md](docs/ROADMAP.md): roadmap (Japanese)
+- [AGENTS.md](AGENTS.md): recipes for AI agents (tools, specifiers, figure and movie recipes)
 - [CLAUDE.md](CLAUDE.md): development conventions
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): licenses of the dependencies
 

@@ -28,8 +28,8 @@ M8 以降のマイルストーン（docs/SPEC.md §11）に割り当てる。
 | A2 | ツールが 6 個しかない | **済（2026-12-02）**: render_to_file、get_measurements、get_view / set_view（`camera` コマンド）、list_tabs、describe_model を追加（12 ツール） | — | M8 |
 | A3 | 動画がトラジェクトリ再生だけ | **済（2026-12-02）**: `movie` に turntable / rock / keyframes（`camera keyframe add`、slerp＋ease）と frames N、.gif / .apng の自前エンコーダ。表示切替のフェードは見送り（表現の切替は `movie` を分けて並べる） | — | M9 |
 | A4 | バッチ実行の作法が弱い | **済（2026-12-02）**: `--headless`、`--script <file|->`、`--json`、失敗時は終了コード 1 | — | M8 |
-| A5 | エージェント向け文書がない | docs/commands.md は人間向け | AGENTS.md（または SKILL.md）に典型的な図のレシピ集（結合部位、B-factor 着色、重ね合わせ、配列差） | M9 |
-| A6 | 取得元が RCSB だけ | src/io/fetch.zig | AlphaFold DB、PDBe、PubChem（SDF）、取得物のローカルキャッシュ | M9 |
+| A5 | エージェント向け文書がない | **済（2026-12-02）**: AGENTS.md（セットアップ、ツール表、指定子、結合部位 / pLDDT / 重ね合わせ / 半透明 surface / 核酸 / 動画のレシピ、ターンを減らす習慣） | — | M9 |
+| A6 | 取得元が RCSB だけ | **済（2026-12-02）**: `open pdbe:ID` / `open af:ACC`・`AF-ACC-F1`（API で最新版の cif URL を解決）/ `open pubchem:name|cid`（3-D SDF）。すべて ~/.cache/zigmol/pdb にキャッシュ（fetch.parseRemote / remoteEntry） | — | M9 |
 | A7 | 人間側の仕上げ | Windows の文字が小さい、カスタム枠は実機未確認 | 既定フォントを 15 px 相当へ、Windows の文字拡大率を反映、ショートカット一覧 | M8 |
 
 ## ② 高速・低メモリで残っているもの

@@ -46,6 +46,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   4 MB 以上・1 行 1 原子・単一モデルなら全コアで復号（mmcif.parseAtomsParallel: 行境界で分割、pass A で行数、pass B で
   原子配列へ直接書き、Builder.groupAtom で鎖・残基をまとめる。前提が崩れたら従来の逐次パス）。結合推定は 5 万原子以上で
   原子範囲を並列に探索し（bonds.Part）、候補を逐次の順でマージするので結果は逐次と同じ。性能の数値は docs/bench.md。
+- `open` の取得元（src/io/fetch.zig parseRemote / remoteEntry）: 4 文字 ID は RCSB、`pdbe:ID` は PDBe の updated cif、
+  `af:ACC` / `AF-ACC-F1` は AlphaFold DB（/api/prediction で cifUrl を引く。ファイル名は af-acc-f1.cif で schemes.isAlphaFoldModel が
+  pLDDT 配色に使う）、`pubchem:name|cid` は PubChem の 3-D SDF。キャッシュは cache_dir（~/.cache/zigmol/pdb）。
 - 対話的な `open <file>`（GUI・ステータスバーからの単独の文）は engine.pending_opens に積まれ、app.startLoads が
   スレッドで loader.open を走らせ、collectLoads が完了時にモデルを足す（タブに「名前 …」、ビューに
   layout.drawLoading の進捗バー。loader.Progress をパーサ（pdb/mmcif の 2 パス）・bonds.inferWith・ss が更新し、

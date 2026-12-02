@@ -1,0 +1,100 @@
+# zigmol for AI agents
+
+How to drive zigmol from Claude Code, another agent, or a script. The same commands work in
+the GUI's command field, so a recipe an agent found can be pasted by a person and vice versa.
+
+## Set up
+
+```sh
+claude mcp add zigmol -- zigmol mcp --headless      # Claude Code: tools without a window
+zigmol mcp --headless                              # any MCP client, stdio JSON-RPC
+zigmol 4hhb --headless --cmd "…" --render out.png  # one-shot figure, no MCP needed
+```
+
+`zigmol mcp` (without `--headless`) relays to a running zigmol window, so the person sees what
+the agent does; without a window it serves from its own process. Headless runs start from the
+figure look: white background, outline, ambient occlusion, shadows, quality high.
+
+## Tools
+
+| Tool | Use it for |
+| --- | --- |
+| `run_commands` | Everything that changes the scene (`open`, `select`, `show`, `color`, `view`, `set`, `movie`, …). Returns ok / atom count / message per command. `save`, `close`, `quit` need `confirm: true` after asking the user. |
+| `get_scene` | What is open: chains, ligands, representations, selection size. Call it first. |
+| `describe_model` | Sequence and secondary structure per chain, ligands, numbering, B-factor range. |
+| `query` | Residues matched by a specifier (check a selection before acting on it). |
+| `get_measurements` | Distances / angles / hydrogen bonds drawn in the view and the analysis tables as rows. |
+| `get_view` / `set_view` | Camera as numbers (target, distance, rotation, fov). `get_view.command` is a `camera …` line that reproduces the view exactly. |
+| `render_to_file` | The figure itself: PNG at any size, transparent background, supersampling. Refuses to overwrite unless `overwrite: true`. |
+| `capture_view` | A small PNG returned inline so you can look at the result before rendering. |
+| `list_tabs` | Tabs are independent sessions; commands act on the active one (`tab <n>`). |
+| `get_command_help` | Exact syntax of any command (the registry is the source of truth). |
+
+## Specifiers
+
+`#1` model, `/A` chain, `:10-50` residues, `@CA` atoms; keywords `protein ligand solvent ions
+helix strand nucleic sel`; operators `&` `|` `~`; zones `ligand :< 5` (residues within 5 Å).
+Examples: `/A:10-50@CA`, `ligand & ~solvent`, `(ligand :< 5) & protein`.
+
+## Recipes
+
+Binding site figure:
+
+```
+open 4hhb
+preset 2                               # cartoon context, ligand + residues within 5 Å as sticks
+hide solvent
+color protein lightgray; color ligand byelement
+label ligand residues
+view ligand
+```
+then `render_to_file {"path": "site.png", "width": 1600, "transparent": true}`.
+
+Confidence (AlphaFold) or B-factor:
+
+```
+open af:P69905                         # AlphaFold model by UniProt accession
+color plddt                            # or: color bfactor
+set lighting soft
+```
+
+Superposition:
+
+```
+open 1crn; open 1crn            # or two different entries
+align #2 #1                      # Cα RMSD in the message and the analysis table
+color #1 cornflowerblue; color #2 salmon
+```
+
+Surface with a ligand inside:
+
+```
+open 4hhb; hide solvent
+show protein surface; transparency protein 60
+show ligand sticks; color ligand byelement
+view ligand
+```
+
+Nucleic acids: `open 1bna` draws base slabs automatically; `color bychain` separates the strands.
+
+Trajectory movie or a camera animation:
+
+```
+open topology.pdb; open run.xtc
+movie run.mp4 from 1 to 300 step 3 fps 30 width 1280        # needs ffmpeg
+movie turn.gif turntable frames 72                          # GIF / APNG need no external tool
+camera keyframe add; view ligand; camera keyframe add
+movie fly.apng keyframes frames 90
+```
+
+Small molecule: `open pubchem:aspirin` (3-D SDF from PubChem) then `show ballstick; color byelement`.
+
+## Habits that save turns
+
+- Start with `get_scene`; after a change, `capture_view` at 400×300 to check, `render_to_file`
+  only when it looks right.
+- Prefer `preset 1-4` and one or two `color` / `show` commands over many small steps.
+- Keep the `camera …` line from `get_view` in your notes so a figure can be regenerated.
+- A command that fails returns a suggestion ("did you mean …"); fix and retry.
+- Everything an agent runs is in the log and undoable in one step per turn (`undo`).
+- `--headless --json` gives one JSON line per command and exit status 1 on failure, for scripts.

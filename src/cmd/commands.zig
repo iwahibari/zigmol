@@ -24,10 +24,10 @@ const log = @import("../log.zig");
 pub const all = [_]Command{
     .{
         .name = "open",
-        .summary = "Open a structure file (PDB / mmCIF) or fetch a PDB id from RCSB as a new model",
-        .usage = "open <file|PDB id>",
-        .args = &.{.{ .name = "file", .kind = .path, .desc = "path or 4-character PDB id" }},
-        .examples = &.{ "open 1crn", "open ./model.cif" },
+        .summary = "Open a structure file (PDB / mmCIF / SDF / MOL2), or fetch one: a PDB id (RCSB, or pdbe:ID), an AlphaFold model (AF-P69905-F1 or af:P69905), or a PubChem compound (pubchem:aspirin, pubchem:2244) as a new model",
+        .usage = "open <file|PDB id|pdbe:ID|AF-ACC-F1|af:ACC|pubchem:NAME|CID>",
+        .args = &.{.{ .name = "file", .kind = .path, .desc = "path, 4-character PDB id, pdbe:ID, AlphaFold accession (AF-…-F1 / af:…) or pubchem:name|cid; downloads are cached in ~/.cache/zigmol/pdb" }},
+        .examples = &.{ "open 1crn", "open ./model.cif", "open af:P69905", "open pubchem:aspirin" },
         .undoable = false,
         .run = cmdOpen,
     },

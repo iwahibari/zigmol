@@ -10,7 +10,7 @@
 
 | コマンド | 書式 | 働き | Undo |
 | --- | --- | --- | --- |
-| `open` | `open <file|PDB id>` | Open a structure file (PDB / mmCIF) or fetch a PDB id from RCSB as a new model | — |
+| `open` | `open <file|PDB id|pdbe:ID|AF-ACC-F1|af:ACC|pubchem:NAME|CID>` | Open a structure file (PDB / mmCIF / SDF / MOL2), or fetch one: a PDB id (RCSB, or pdbe:ID), an AlphaFold model (AF-P69905-F1 or af:P69905), or a PubChem compound (pubchem:aspirin, pubchem:2244) as a new model | — |
 | `close` | `close [spec]` | Close models (all when no specifier is given) | — |
 | `select` | `select [add|subtract|clear] [spec]` | Replace, extend, reduce or clear the selection shared by the 3D view, the sequence panel and `sel` | ○ |
 | `show` | `show [spec] [sticks|spheres|ballstick|lines|cartoon|surface]` | Show atoms in a representation | ○ |
@@ -47,19 +47,21 @@
 
 ### open
 
-`open <file|PDB id>`
+`open <file|PDB id|pdbe:ID|AF-ACC-F1|af:ACC|pubchem:NAME|CID>`
 
-Open a structure file (PDB / mmCIF) or fetch a PDB id from RCSB as a new model
+Open a structure file (PDB / mmCIF / SDF / MOL2), or fetch one: a PDB id (RCSB, or pdbe:ID), an AlphaFold model (AF-P69905-F1 or af:P69905), or a PubChem compound (pubchem:aspirin, pubchem:2244) as a new model
 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
-| `file` | path | path or 4-character PDB id |
+| `file` | path | path, 4-character PDB id, pdbe:ID, AlphaFold accession (AF-…-F1 / af:…) or pubchem:name|cid; downloads are cached in ~/.cache/zigmol/pdb |
 
 例:
 
 ```
 open 1crn
 open ./model.cif
+open af:P69905
+open pubchem:aspirin
 ```
 
 ### close

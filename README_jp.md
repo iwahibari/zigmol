@@ -87,6 +87,7 @@ get_view / set_view（数値でのカメラ指定。`camera` コマンドでも�
 - [docs/plugins.md](docs/plugins.md): プラグインの作り方
 - [docs/bench.md](docs/bench.md): ベンチマーク
 - [docs/ROADMAP.md](docs/ROADMAP.md): ロードマップ
+- [AGENTS.md](AGENTS.md): AI エージェント向けの手引き（ツール、指定子、図と動画のレシピ。英語）
 - [CLAUDE.md](CLAUDE.md): 開発の約束事
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): 依存ライブラリのライセンス
 
