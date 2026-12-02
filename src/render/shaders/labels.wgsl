@@ -1,5 +1,5 @@
-// zigmol labels: screen-space text quads anchored to atoms, rendered from a
-// signed-distance-field atlas so they stay crisp at any zoom (SPEC §7 ラベル).
+// zigmol labels: screen-space text quads anchored to atoms, drawn from a coverage atlas
+// rasterized at the display size, one texel per pixel (SPEC §7 ラベル).
 
 struct LabelUniforms {
     view: mat4x4<f32>,
@@ -7,7 +7,7 @@ struct LabelUniforms {
     viewport: vec4<f32>,  // w, h, 1/w, 1/h
     color: vec4<f32>,     // text color
     halo: vec4<f32>,      // halo color; a = halo strength
-    params: vec4<f32>,    // x = view-space offset toward the camera (Å), y = sdf edge softness,
+    params: vec4<f32>,    // x = view-space offset toward the camera (Å), y = unused,
                           // z = 1: screen mode (anchor.xy is NDC, drawn in front of everything)
 };
 
@@ -65,31 +65,26 @@ fn fs_label(in: VOut) -> @location(0) vec4<f32> {
         let b = packed - r * 65536.0 - g * 256.0;
         return vec4<f32>(srgb_to_linear(vec3<f32>(r, g, b) / 255.0), 1.0);
     }
-    let d = textureSample(atlas, samp, in.uv).r;
-    // fwidth(d) is the field's change per screen pixel, so edge width, boldness and the halo
-    // reach are set in pixels and look the same at any text size:
-    // a 0.7 px anti-aliasing ramp, strokes fattened by 0.2 px, a halo 1.2 px outside the outline
-    let px = max(fwidth(d), 1e-4);
-    let w = clamp(px * 0.35, u.params.y, 0.3);
-    // JetBrains Mono's stems are 1.2 px at label size: fatten by 0.4 px per side so strokes
-    // cover whole pixels instead of reading as a grey, broken line (a medium weight)
-    let edge = 0.5 - px * 0.4;
-    let hedge = edge - px * 1.2;
-    // strokes are about a pixel wide at label size: average four taps inside the pixel so a
-    // stroke that falls between sample points still counts (one tap gives speckled text)
-    let dx = dpdx(in.uv) * 0.25;
-    let dy = dpdy(in.uv) * 0.25;
-    let d0 = textureSample(atlas, samp, in.uv - dx - dy).r;
-    let d1 = textureSample(atlas, samp, in.uv + dx - dy).r;
-    let d2 = textureSample(atlas, samp, in.uv - dx + dy).r;
-    let d3 = textureSample(atlas, samp, in.uv + dx + dy).r;
-    let glyph = (smoothstep(edge - w, edge + w, d0) + smoothstep(edge - w, edge + w, d1)
-               + smoothstep(edge - w, edge + w, d2) + smoothstep(edge - w, edge + w, d3)) * 0.25;
-    let halo = (smoothstep(hedge - w, hedge + w, d0) + smoothstep(hedge - w, hedge + w, d1)
-              + smoothstep(hedge - w, hedge + w, d2) + smoothstep(hedge - w, hedge + w, d3)) * 0.25 * u.halo.a;
-    // blending happens in linear light, which makes thin dark-on-light text look lighter than
-    // it is; a mild gamma on the coverage restores the weight (what text renderers call font gamma)
-    let glyph_g = pow(glyph, 0.8);
+    // the atlas is built at the display size and the quads are pixel-snapped, so each pixel
+    // reads one texel of anti-aliased coverage: the text is as crisp as the UI's. The halo is
+    // the strongest coverage within about a pixel (8 neighboring texels), drawn in the
+    // background color behind the glyph so labels stay readable over the structure
+    let t = 1.0 / vec2<f32>(textureDimensions(atlas));
+    let cov = textureSample(atlas, samp, in.uv).r;
+    let l = textureSample(atlas, samp, in.uv + vec2<f32>(-t.x, 0.0)).r;
+    let r = textureSample(atlas, samp, in.uv + vec2<f32>(t.x, 0.0)).r;
+    let up = textureSample(atlas, samp, in.uv + vec2<f32>(0.0, -t.y)).r;
+    let dn = textureSample(atlas, samp, in.uv + vec2<f32>(0.0, t.y)).r;
+    let d0 = textureSample(atlas, samp, in.uv + vec2<f32>(-t.x, -t.y)).r;
+    let d1 = textureSample(atlas, samp, in.uv + vec2<f32>(t.x, -t.y)).r;
+    let d2 = textureSample(atlas, samp, in.uv + vec2<f32>(-t.x, t.y)).r;
+    let d3 = textureSample(atlas, samp, in.uv + vec2<f32>(t.x, t.y)).r;
+    // unhinted stems at label size straddle two pixel columns at ~60 % coverage each: a
+    // contrast lift makes them read as solid strokes instead of grey pairs (a medium weight)
+    let glyph_g = clamp(cov * 1.45 - 0.05, 0.0, 1.0);
+    // halo: a dilated, slightly blurred copy of the coverage in the background color
+    let spread = clamp(cov * 1.5 + 0.8 * (l + r + up + dn) + 0.45 * (d0 + d1 + d2 + d3), 0.0, 1.0);
+    let halo = spread * u.halo.a;
     let alpha = max(glyph_g, halo);
     if (alpha < 0.01) { discard; }
     let col = mix(srgb_to_linear(u.halo.rgb), srgb_to_linear(u.color.rgb), glyph_g / max(alpha, 1e-3));

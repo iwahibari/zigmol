@@ -140,12 +140,12 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   丸い縁に頂点を集める。既定は残基あたり 16 サンプル × 断面 32 頂点（2,000 残基超から段階的に落とす、Options.forResidueCount）。
   核酸は C4'（無ければ P）を通る筒に、塩基ごとの板（cartoon.addBaseSlab: 環原子の平面法線、骨格点から環の遠端＋0.2 Å、
   幅は環の 75%、厚さ Options.ladder_thickness、頂点の atom は C1'）を足す。Options.ladders で切れる。フィクスチャは 1BNA。
-- ラベルの SDF アトラス（JetBrains Mono、32 px、距離レンジ 4 px）は Labels.init がスレッドで作り、最初のラベル／描画で ensureAtlas が
-  待ってテクスチャとバインドグループを作る（起動の最初のフレームが 230 → 90 ms）。表示サイズ（18 px、2x で 36 px）に近い
-  解像度で作るのは、細い線（32 px で 2.2 px）を点サンプルで拾い損ねないため。labels.wgsl はエッジ幅・太らせ（0.4 px/側）・
-  ハロー（1.2 px）を fwidth で画面ピクセル基準にし、ピクセル内 4 点の平均でカバレッジを出し、3D ラベルのアンカーを整数ピクセルに
-  スナップする（回転中のちらつき防止）。HUD の文字も整数ピクセルに置く。スーパーサンプル保存は app.scale_mul で
-  ラベルを ss 倍で組み直す（renderImage）。ミップマップは線のピークを下げるので使わない。
+- ラベルのグリフアトラス（Inter、表示サイズ＝18 px × UI スケールの整数 px、余白 2 px の被覆ビットマップ。sdf_font.zig / .c の
+  名前は歴史的なもので距離場ではない）は Labels.init がスレッドで作り、最初のラベル／描画で ensureAtlas(px) が待ってテクスチャを
+  作る。サイズが変わる（表示スケール、supersample 保存は app.scale_mul）と作り直す。1 テクセル＝1 画素で、3D ラベルのアンカーは
+  整数ピクセルにスナップ（vs_label）、グリフの送りも整数に丸めるので UI の文字と同じ鮮明さになる。labels.wgsl は被覆に
+  コントラストの持ち上げ（ヒントなしの縦線が 2 列の 60 % に割れるのを実線に見せる）と、近傍 8 テクセルを広げた背景色のハローを
+  掛ける。距離場（stb の SDF は 18 px で輪郭に斑点が出る）やミップマップは使わない。
 - 凡例とスケールバー（`set legend on` / `set scalebar on`、ViewSettings.legend / scale_bar）: labels.drawHud が同じラベル
   パイプラインの画面モード（uniform params.z = 1、anchor が NDC）で色帯・枠・文字を描く。無地の四角は uv.y = −1 で
   uv.x に rgb を詰める。凡例の内容は scene.legend（schemes.apply が返す LegendInfo、最後の勾配配色）。スケールバーの px/Å は
@@ -225,7 +225,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   各プラグインは専用ワーカースレッドで動き、ホスト関数は bridge.runOnMain でメインスレッドに橋渡ししてからシーンに触る。
   プラグインのコマンドは engine.addDynamic で登録され、undo の対象外。ホスト API を増やしたら sdk/zig, sdk/c, docs/plugins.md も更新する。
 - GPU呼び出しは src/render の中だけ。他モジュールからwgpuを直接呼ばない。
-  描画の流れ: mol_renderer（ジオメトリ → G バッファ）→ post（AO・影・輪郭線・深度キュー・合成・FXAA）→ labels（SDF 文字）。
+  描画の流れ: mol_renderer（ジオメトリ → G バッファ）→ post（AO・影・輪郭線・深度キュー・合成・FXAA）→ labels（文字）。
   新しい表示要素は G バッファ（色＋法線＋深度）に描けば後処理が自動で効く。
   色は線形光で計算する: 原子色は sRGB のバイト、シェーダが srgb_to_linear で線形にして照明し、G バッファと final は
   RGBA8UnormSrgb（書き込みで自動エンコード、読み出しで自動デコード）。present はスワップチェーンが UNORM なら

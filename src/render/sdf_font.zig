@@ -1,8 +1,8 @@
-//! Signed-distance-field glyph atlas for codepoints 32..255 (ASCII + Latin-1,
-//! so labels can show Å and °), built at runtime from
-//! the embedded JetBrains Mono (SPEC §7 "ラベル: SDFフォントアトラス").
-//! Rasterization is done by stb_truetype in `sdf_font.c`; this module owns the
-//! pixel buffer and exposes the glyph table to the GPU label renderer.
+//! Glyph atlas for codepoints 32..255 (ASCII + Latin-1, so labels can show Å and °), built at
+//! runtime from the embedded Inter (a proportional sans is far more legible than a monospace at
+//! label sizes). It is a plain anti-aliased coverage bitmap at the size the labels are shown at,
+//! not a distance field: see sdf_font.c. Rasterization is done by stb_truetype there; this
+//! module owns the pixel buffer and exposes the glyph table to the GPU label renderer.
 const std = @import("std");
 const assets = @import("assets");
 
@@ -38,7 +38,7 @@ extern fn zm_sdf_atlas_build(
 pub const Atlas = struct {
     width: u32,
     height: u32,
-    /// gpa-owned, width*height bytes; 128 = on the outline, >128 inside.
+    /// gpa-owned, width*height bytes; coverage, 255 = fully inside a stroke.
     pixels: []u8,
     /// index = codepoint - 32
     glyphs: [glyph_count]Glyph,
@@ -71,17 +71,15 @@ pub const Atlas = struct {
     }
 };
 
-/// Distance range in atlas pixels on each side of the outline. JetBrains Mono's strokes are
-/// about 2.2 px wide at 32 px, so a wide range would leave the field only a few steps above
-/// the edge value inside a stroke; 4 px gives 32 steps per pixel and still reaches 2 screen
-/// px of halo at 18 px text.
-pub const default_padding: c_int = 4;
+/// Empty pixels kept around every glyph bitmap: the shader grows the halo by sampling
+/// neighboring texels, so the margin must cover its reach (1.5 px).
+pub const default_padding: c_int = 2;
 const atlas_sizes = [_]u32{ 256, 512, 1024 };
 
-/// Build from the embedded JetBrains Mono at `px_height` (e.g. 32) with `default_padding`,
+/// Build from the embedded Inter at `px_height` (the size labels are shown at) with `default_padding`,
 /// trying atlas sizes 256, 512, 1024 until the C builder succeeds.
 pub fn build(gpa: std.mem.Allocator, px_height: f32) !Atlas {
-    const ttf = assets.font_jetbrains_mono;
+    const ttf = assets.font_inter;
     for (atlas_sizes) |size| {
         const pixels = try gpa.alloc(u8, @as(usize, size) * size);
         errdefer gpa.free(pixels);
@@ -118,7 +116,7 @@ pub fn build(gpa: std.mem.Allocator, px_height: f32) !Atlas {
     return error.AtlasTooSmall;
 }
 
-test "sdf atlas: JetBrains Mono at 48 px" {
+test "glyph atlas: Inter at 48 px" {
     const gpa = std.testing.allocator;
     var atlas = try build(gpa, 48);
     defer atlas.deinit(gpa);
@@ -128,7 +126,7 @@ test "sdf atlas: JetBrains Mono at 48 px" {
     try std.testing.expect(atlas.ascent > 0);
     try std.testing.expect(atlas.descent < 0);
 
-    // 'A' has a non-empty box that is partially inside (>128) the outline.
+    // 'A' has a non-empty box that is partially covered (>128).
     const a = atlas.glyph('A');
     try std.testing.expect(a.x1 > a.x0 and a.y1 > a.y0);
     var inside: usize = 0;
@@ -156,13 +154,13 @@ test "sdf atlas: JetBrains Mono at 48 px" {
     try std.testing.expect(atlas.glyph(0xC5).x1 > atlas.glyph(0xC5).x0);
     try std.testing.expect(atlas.glyph(0xB0).x1 > atlas.glyph(0xB0).x0);
 
-    // All boxes lie inside the atlas, and JetBrains Mono is monospaced.
+    // All boxes lie inside the atlas; Inter is proportional ('i' narrower than 'M').
     const w: c_int = @intCast(atlas.width);
     const h: c_int = @intCast(atlas.height);
-    const adv = atlas.glyphs[0].advance;
     for (atlas.glyphs) |g| {
         try std.testing.expect(g.x0 >= 0 and g.y0 >= 0 and g.x1 <= w and g.y1 <= h);
         try std.testing.expect(g.x0 <= g.x1 and g.y0 <= g.y1);
-        try std.testing.expectApproxEqAbs(adv, g.advance, 1e-4);
     }
+    try std.testing.expect(atlas.glyph('i').advance < atlas.glyph('M').advance);
 }
+

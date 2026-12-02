@@ -349,7 +349,7 @@ pub const App = struct {
         self.post = try Post.init(gpa, &self.gpu);
         errdefer self.post.deinit();
         const t_labels = loader.nowMs(io);
-        self.labels = try Labels.init(gpa, &self.gpu);
+        self.labels = try Labels.init(gpa, &self.gpu, if (opts.headless) 1.0 else self.uiScale());
         errdefer self.labels.deinit();
         log.info("gpu: pipelines in {d:.0} ms (molecules {d:.0}, post {d:.0}, labels {d:.0})", .{ loader.nowMs(io) - t_pipes, t_post - t_pipes, t_labels - t_post, loader.nowMs(io) - t_labels });
 

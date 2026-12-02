@@ -15,10 +15,14 @@ const post = @import("post.zig");
 
 const shader_src = @embedFile("shaders/labels.wgsl");
 
-/// Atlas is rasterized at this size; labels are scaled to `Style.px_height` on screen.
-/// Close to the sizes labels are shown at (18 px, 36 px on 2x displays): a distance field
-/// point-sampled far below its own resolution misses strokes thinner than a pixel.
-const atlas_px: f32 = 32;
+/// The atlas is rasterized at the size labels are shown at (`Style.px_height` × UI scale,
+/// whole pixels) and rebuilt when that size changes (display scale, supersampled saves): one
+/// texel per screen pixel, so a pixel-snapped label samples the field exactly at texel centers
+/// and comes out as crisp as UI text. A field sampled far below its own resolution misses
+/// strokes thinner than a pixel; one sampled above it is blurry.
+fn atlasSizeFor(px_height: f32, scale: f32) f32 {
+    return @max(8, @round(px_height * scale));
+}
 
 pub const Style = struct {
     /// Label height in logical pixels (times the UI scale).
@@ -69,6 +73,8 @@ pub const Labels = struct {
     /// Heap slot the builder thread writes into (Labels itself is returned by value from init).
     atlas_slot: ?*AtlasSlot = null,
     atlas_ready: bool = false,
+    /// Pixel size the atlas was (or is being) built at.
+    atlas_px: f32 = 18,
     texture: c.WGPUTexture = null,
     texture_view: c.WGPUTextureView = null,
     sampler: c.WGPUSampler,
@@ -89,7 +95,9 @@ pub const Labels = struct {
     free: ModelLabels = .{},
     style: Style = .{},
 
-    pub fn init(gpa: std.mem.Allocator, gpu: *Gpu) !Labels {
+    /// `scale` = UI scale (px per logical px) of the window, so the atlas thread builds the size
+    /// the first labels will use.
+    pub fn init(gpa: std.mem.Allocator, gpu: *Gpu, scale: f32) !Labels {
         const dev = gpu.device;
         const sampler = c.wgpuDeviceCreateSampler(dev, &.{
             .label = gpu_mod.str("sdf sampler"),
@@ -170,33 +178,58 @@ pub const Labels = struct {
             .layout = layout,
             .pipeline_layout = pipeline_layout,
         };
+        self.atlas_px = atlasSizeFor(self.style.px_height, scale);
         const slot = try gpa.create(AtlasSlot);
-        slot.* = .{};
+        slot.* = .{ .px = self.atlas_px };
         self.atlas_slot = slot;
         self.atlas_thread = std.Thread.spawn(.{}, buildAtlasThread, .{ gpa, slot }) catch null;
-        if (self.atlas_thread == null) slot.result = sdf_font.build(gpa, atlas_px);
+        if (self.atlas_thread == null) slot.result = sdf_font.build(gpa, slot.px);
         return self;
     }
 
-    const AtlasSlot = struct { result: ?anyerror!sdf_font.Atlas = null };
+    const AtlasSlot = struct { px: f32, result: ?anyerror!sdf_font.Atlas = null };
 
     fn buildAtlasThread(gpa: std.mem.Allocator, slot: *AtlasSlot) void {
-        slot.result = sdf_font.build(gpa, atlas_px);
+        slot.result = sdf_font.build(gpa, slot.px);
     }
 
-    /// Wait for the atlas and create its texture and bind group (first use).
-    fn ensureAtlas(self: *Labels) !void {
-        if (self.atlas_ready) return;
+    fn releaseAtlasGpu(self: *Labels) void {
+        if (self.hud_bind_group != null) c.wgpuBindGroupRelease(self.hud_bind_group);
+        if (self.bind_group != null) c.wgpuBindGroupRelease(self.bind_group);
+        if (self.texture_view != null) c.wgpuTextureViewRelease(self.texture_view);
+        if (self.texture != null) c.wgpuTextureRelease(self.texture);
+        self.hud_bind_group = null;
+        self.bind_group = null;
+        self.texture_view = null;
+        self.texture = null;
+    }
+
+    /// Make sure an atlas of `px` pixels is on the GPU: joins the start-up thread, or rebuilds
+    /// when the size changed (another display scale, a supersampled save).
+    fn ensureAtlas(self: *Labels, px: f32) !void {
+        if (self.atlas_ready and self.atlas_px == px) return;
         if (self.atlas_thread) |t| {
             t.join();
             self.atlas_thread = null;
         }
-        const slot = self.atlas_slot orelse return error.NoAtlas;
-        const result = slot.result orelse return error.NoAtlas;
-        slot.result = null;
-        self.gpa.destroy(slot);
-        self.atlas_slot = null;
-        self.atlas = try result;
+        if (self.atlas_slot) |slot| {
+            const result = slot.result orelse return error.NoAtlas;
+            slot.result = null;
+            self.gpa.destroy(slot);
+            self.atlas_slot = null;
+            var built = try result;
+            if (built.px_height != px) {
+                built.deinit(self.gpa);
+                built = try sdf_font.build(self.gpa, px);
+            }
+            self.atlas = built;
+        } else {
+            if (self.atlas_ready) self.atlas.deinit(self.gpa);
+            self.atlas_ready = false;
+            self.atlas = try sdf_font.build(self.gpa, px);
+        }
+        self.releaseAtlasGpu();
+        self.atlas_px = px;
         errdefer self.atlas.deinit(self.gpa);
         const atlas = &self.atlas;
         const dev = self.gpu.device;
@@ -287,8 +320,8 @@ pub const Labels = struct {
 
     /// Append the quads of one text anchored at `p` (offset in logical px, scaled).
     fn appendText(self: *Labels, verts: *std.ArrayList(Vertex), idx: *std.ArrayList(u32), p: [3]f32, text: []const u8, scale: f32, centered: bool) !void {
-        try self.ensureAtlas();
-        const k = self.style.px_height * scale / atlas_px;
+        try self.ensureAtlas(atlasSizeFor(self.style.px_height, scale));
+        const k: f32 = 1; // the atlas is built at the display size
         const Pen = struct {
             labels: *Labels,
             verts: *std.ArrayList(Vertex),
@@ -325,14 +358,14 @@ pub const Labels = struct {
                     });
                     try pen.idx.appendSlice(self2.gpa, &.{ base, base + 2, base + 1, base, base + 3, base + 2 });
                 }
-                pen.x += g.advance * pen.k;
+                pen.x = @round(pen.x + g.advance * pen.k); // glyph boxes stay texel-aligned
             }
         };
-        var pen: Pen = .{ .labels = self, .verts = verts, .idx = idx, .p = p, .k = k, .x = self.style.offset[0] * scale, .y = self.style.offset[1] * scale };
+        var pen: Pen = .{ .labels = self, .verts = verts, .idx = idx, .p = p, .k = k, .x = @round(self.style.offset[0] * scale), .y = @round(self.style.offset[1] * scale) };
         if (centered) {
             try self.atlas.eachGlyph(text, &pen, Pen.measure);
-            pen.x = -pen.width / 2;
-            pen.y = self.style.px_height * scale * 0.6;
+            pen.x = @round(-pen.width / 2);
+            pen.y = @round(self.style.px_height * scale * 0.6);
         }
         try self.atlas.eachGlyph(text, &pen, Pen.emit);
     }
@@ -390,7 +423,7 @@ pub const Labels = struct {
     /// Draw into an overlay pass (final color + scene depth). `light_bg` picks dark text.
     pub fn draw(self: *Labels, pass: c.WGPURenderPassEncoder, camera: *const Camera, proj: math.Mat4, width: u32, height: u32, bg: [3]f32) void {
         if (!self.anyLabels()) return;
-        self.ensureAtlas() catch return;
+        self.ensureAtlas(self.atlas_px) catch return;
         const lum = 0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2];
         const light = lum > 0.5;
         const u: Uniforms = .{
@@ -431,7 +464,7 @@ pub const Labels = struct {
 
     /// Text in pixels (origin bottom-left of the text, y up).
     fn appendScreenText(self: *Labels, x_in: f32, y_in: f32, text: []const u8, k: f32, width: f32, height: f32) !void {
-        try self.ensureAtlas();
+        try self.ensureAtlas(self.atlas_px);
         // whole-pixel baseline: small text is crisper when its stems land on pixel columns
         const x = @round(x_in);
         const y = @round(y_in);
@@ -467,7 +500,7 @@ pub const Labels = struct {
                     });
                     try self2.hud_idx.appendSlice(self2.gpa, &.{ base, base + 2, base + 1, base, base + 3, base + 2 });
                 }
-                pen.x += g.advance * pen.k;
+                pen.x = @round(pen.x + g.advance * pen.k); // glyph boxes stay texel-aligned
             }
         };
         var pen: Pen = .{ .labels = self, .anchor = .{ ax, ay, 0 }, .k = k };
@@ -490,13 +523,13 @@ pub const Labels = struct {
     /// Draw the legend / scale bar over the image. `scale` = px per logical px.
     pub fn drawHud(self: *Labels, pass: c.WGPURenderPassEncoder, width: u32, height: u32, bg: [3]f32, scale: f32, hud: Hud) void {
         if (hud.legend == null and hud.px_per_angstrom <= 0) return;
-        self.ensureAtlas() catch return;
+        self.ensureAtlas(atlasSizeFor(self.style.px_height, scale)) catch return;
         self.hud_verts.clearRetainingCapacity();
         self.hud_idx.clearRetainingCapacity();
         const w: f32 = @floatFromInt(width);
         const h: f32 = @floatFromInt(height);
         const s = scale;
-        const k = 16 * s / atlas_px; // 16 px text (smaller digits blur into each other)
+        const k: f32 = 1; // HUD text at the label size (the atlas is built for it)
         const lum = 0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2];
         const ink: [3]u8 = if (lum > 0.5) .{ 0x20, 0x24, 0x28 } else .{ 0xf0, 0xf0, 0xf0 };
         var buf: [32]u8 = undefined;

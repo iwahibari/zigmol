@@ -81,6 +81,9 @@ pub const Model = struct {
     surf_alpha: bool = false,
     /// `uploadModel` skipped the cartoon (large structure): the app builds it on a worker.
     cartoon_deferred: bool = false,
+    /// Structure the buffers were built from (pointer): a re-upload of the same structure may
+    /// keep its cartoon mesh while the worker rebuilds it.
+    key: usize = 0,
 
     pub fn release(m: *Model) void {
         inline for (.{ "positions", "colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms", "sel_line_atoms", "glow", "info", "mesh_vb", "mesh_ib" }) |f| {
@@ -92,7 +95,8 @@ pub const Model = struct {
         const keep_ib = m.surf_ib;
         const keep_n = m.surf_index_count;
         const keep_key = m.surf_key;
-        m.* = .{ .surf_vb = keep_vb, .surf_ib = keep_ib, .surf_index_count = keep_n, .surf_key = keep_key };
+        const key = m.key;
+        m.* = .{ .surf_vb = keep_vb, .surf_ib = keep_ib, .surf_index_count = keep_n, .surf_key = keep_key, .key = key };
     }
 
     pub fn releaseSurface(m: *Model) void {
@@ -333,7 +337,22 @@ pub const MolRenderer = struct {
         const m = &self.models.items[index];
         // the surface survives style changes of the same structure, not a model swap
         if (m.surf_key != @intFromPtr(s)) m.releaseSurface();
+        // a large structure's cartoon is rebuilt on a worker: keep the previous mesh of the same
+        // structure on screen meanwhile (a show/hide of another representation would otherwise
+        // blank the cartoon for the job's duration)
+        const defer_cartoon = s.residues.len >= self.defer_cartoon_from and anyCartoon(s);
+        var keep_vb: c.WGPUBuffer = null;
+        var keep_ib: c.WGPUBuffer = null;
+        var keep_n: u32 = 0;
+        if (defer_cartoon and m.key == @intFromPtr(s)) {
+            keep_vb = m.mesh_vb;
+            keep_ib = m.mesh_ib;
+            keep_n = m.mesh_index_count;
+            m.mesh_vb = null;
+            m.mesh_ib = null;
+        }
         m.release();
+        m.key = @intFromPtr(s);
         const n = s.atomCount();
         m.atom_count = @intCast(n);
 
@@ -353,8 +372,10 @@ pub const MolRenderer = struct {
         m.line_atoms = try self.makeStorage("line_atoms", std.mem.sliceAsBytes(line_atoms.items));
         m.glow = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("glow"), .usage = c.WGPUBufferUsage_Storage | c.WGPUBufferUsage_CopyDst, .size = @max(n, 1) * 4 }) orelse return error.Buffer;
         m.cartoon_deferred = false;
-        if (s.residues.len >= self.defer_cartoon_from and anyCartoon(s)) {
-            try self.uploadCartoon(m, &.{}, &.{});
+        if (defer_cartoon) {
+            m.mesh_vb = keep_vb;
+            m.mesh_ib = keep_ib;
+            m.mesh_index_count = keep_n;
             m.cartoon_deferred = true;
         } else try self.buildCartoon(m, s, false);
         const info = [4]u32{ id_base, 0, 0, 0 };
