@@ -436,6 +436,7 @@ fn linkWgpu(mod: *std.Build.Module, wgpu: *std.Build.Dependency, os: std.Target.
             mod.linkSystemLibrary("comdlg32", .{}); // native file dialog
             mod.linkSystemLibrary("dwmapi", .{}); // custom frame keeps the DWM shadow
             mod.linkSystemLibrary("advapi32", .{}); // registry: accessibility text scale
+            mod.linkSystemLibrary("imm32", .{}); // IME composition window at the caret
         },
         else => unreachable,
     }

@@ -37,6 +37,7 @@ extern fn zm_win32_frame_set_custom(custom: c_int) void;
 extern fn zm_win32_frame_custom() c_int;
 extern fn zm_win32_frame_set_caption(x0: c_int, x1: c_int, h: c_int, border: c_int) void;
 extern fn zm_win32_dpi_scale(hwnd: ?*anyopaque) f32;
+extern fn zm_win32_ime_position(hwnd: ?*anyopaque, x: c_int, y: c_int, line_h: c_int) void;
 extern fn zm_win32_text_scale() f32;
 const WM_NCLBUTTONDOWN: c_uint = 0x00A1;
 const WM_LBUTTONUP: c_uint = 0x0202;
@@ -60,6 +61,11 @@ pub const Window = struct {
     handle: *c.GLFWwindow,
     /// Set by callbacks when the window needs to be redrawn (resize, expose).
     dirty: bool = true,
+    /// Called from the framebuffer-size callback with the new size. Windows runs resizing and
+    /// moving (and the restore when a maximized window is dragged) in a modal loop inside
+    /// glfwPollEvents, so without a frame drawn from here the last image is just stretched to
+    /// the new size until the mouse is released.
+    resize_hook: ?struct { ctx: *anyopaque, run: *const fn (*anyopaque) void } = null,
 
     pub fn init(opts: Options) Error!Window {
         _ = c.glfwSetErrorCallback(onError);
@@ -178,6 +184,12 @@ pub const Window = struct {
     pub fn imeInit(self: *Window, debug_log: bool) bool {
         if (@import("builtin").os.tag != .linux or !isWayland()) return false;
         return zm_glfw_wl_ime_init(self.handle, @intFromBool(debug_log)) != 0;
+    }
+
+    /// Windows IME: move the composition / candidate windows to the caret (client px).
+    pub fn imePositionWin32(self: *Window, x: i32, y: i32, line_h: i32) void {
+        if (@import("builtin").os.tag != .windows) return;
+        zm_win32_ime_position(glfwGetWin32Window(self.handle), x, y, line_h);
     }
 
     /// Wayland IME: whether a text field is active and where its caret is (window px).
@@ -334,7 +346,10 @@ fn onRefresh(window: ?*c.GLFWwindow) callconv(.c) void {
 }
 
 fn onFramebufferSize(window: ?*c.GLFWwindow, _: c_int, _: c_int) callconv(.c) void {
-    if (userWindow(window)) |w| w.dirty = true;
+    if (userWindow(window)) |w| {
+        w.dirty = true;
+        if (w.resize_hook) |h| h.run(h.ctx);
+    }
 }
 
 fn onCursorPos(window: ?*c.GLFWwindow, _: f64, _: f64) callconv(.c) void {

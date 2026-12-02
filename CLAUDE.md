@@ -174,7 +174,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   Windows は通常のウィンドウスタイル（WS_CAPTION｜WS_THICKFRAME：スナップ・影・システムメニューが効く）のまま、
   src/platform/win32_frame.c が GLFW のウィンドウプロシージャをサブクラス化して WM_NCCALCSIZE で OS のタイトルバーを消し、
   WM_NCHITTEST でヘッダーの空き部分（layout が ctx.caption で毎フレーム渡す）を HTCAPTION、外周 6 px を枠と答える。
-  移動・リサイズ・ダブルクリック最大化は OS が行い、ImGui にはその部分のクリックが届かない。
+  移動・リサイズ・ダブルクリック最大化は OS が行い、ImGui にはその部分のクリックが届かない。Windows のサイズ変更・移動は
+  glfwPollEvents の中のモーダルループで回るので、Window.resize_hook（app.resizeHookRun）がフレームバッファサイズの
+  コールバックからその場で 1 フレーム描く（最大化した窓をドラッグで復元したときに前の画像が引き伸ばされたままにならない）。
+  frame の再入は app.in_frame で防ぐ。
   Windows の文字: theme.font_ui は Windows で 15 px（他は 13.5）、window.contentScale は DPI に「アクセシビリティ > テキストの
   サイズ」（レジストリ TextScaleFactor、zm_win32_text_scale、advapi32）を掛ける。Wayland は xdg_toplevel.move、
   X11 は自前。自前の移動・リサイズは押した時点のカーソルの
@@ -183,7 +186,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   話す（プロトコル表は手書き、wayland-scanner 不要）。確定文字列は GLFW の char コールバックへ、変換中の文字列は
   layout.drawPreedit がキャレット位置に描く（ImGui の Platform_SetImeDataFn で位置を受ける）。
   ZIGMOL_DEBUG_WINDOW=1 で enter/enabled/commit をログに出す。コンポジタが text-input を出さない場合は
-  --platform x11（GLFW の XIM、ibus-x11 / fcitx が必要）。X11・Windows は GLFW 任せ。
+  --platform x11（GLFW の XIM、ibus-x11 / fcitx が必要）。X11 は GLFW 任せ。Windows は GLFW が IME の窓を置かないので、
+  毎フレーム app.frame が zm_win32_ime_position（imm32: ImmSetCompositionWindow / ImmSetCandidateWindow）で
+  ImGui のキャレット位置へ動かす（変換中の文字列は IME の窓がその場に出す）。
 - ファイル選択は OS のダイアログ（src/platform/native_dialog.zig: zenity / kdialog / comdlg32、別スレッド）を優先し、
   無ければ src/ui/file_dialog.zig の内蔵ブラウザ。--ui open は内蔵ブラウザ、--ui open-native は OS 側（テストは PATH に偽 zenity）。
 - chat の接続先チップ（右ドックのヘッダー、layout.drawModelChip）はモデルメニュー（layout.drawModelMenu、チップの下に開く）: provider ごとの候補は src/agent/chat.zig の

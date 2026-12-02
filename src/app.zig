@@ -264,6 +264,8 @@ pub const App = struct {
     scale_mul: f32 = 1,
     ask_shot: bool = false,
     frame_count: u64 = 0,
+    /// A frame is being drawn (the resize hook must not re-enter).
+    in_frame: bool = false,
     /// Frames still owed after an input event (ImGui needs one extra frame to settle hover state).
     pending_frames: u32 = 3,
     last_frame_time: f64 = 0,
@@ -355,6 +357,7 @@ pub const App = struct {
 
         if (!opts.headless) {
             self.window.installCallbacks(); // before ImGui, which chains to these
+            self.window.resize_hook = .{ .ctx = self, .run = resizeHookRun };
             const scale = self.window.contentScale();
             const wsz = self.window.size();
             const fbs = self.window.framebufferSize();
@@ -1234,6 +1237,17 @@ pub const App = struct {
         }
     }
 
+    /// Framebuffer-size callback: draw a frame at the new size right away (Windows resizes and
+    /// moves in a modal loop, see Window.resize_hook). Not while a frame is already running
+    /// (a resize the frame itself asked for) and not before the first frame.
+    fn resizeHookRun(ctx: *anyopaque) void {
+        const self: *App = @ptrCast(@alignCast(ctx));
+        if (self.in_frame or self.frame_count == 0 or self.headless) return;
+        const fb = self.window.framebufferSize();
+        if (fb[0] == 0 or fb[1] == 0) return;
+        self.frame() catch |e| log.err("frame during resize: {s}", .{@errorName(e)});
+    }
+
     /// Upload scene changes to the renderer.
     fn syncRenderer(self: *App) !void {
         const d = &self.scene.dirty;
@@ -1741,6 +1755,8 @@ pub const App = struct {
     }
 
     fn frame(self: *App) !void {
+        self.in_frame = true;
+        defer self.in_frame = false;
         const now = Window.time();
         const dt = now - self.last_frame_time;
         self.last_frame_time = now;
@@ -1792,6 +1808,14 @@ pub const App = struct {
             const ky: f32 = if (fb[1] > 0) @as(f32, @floatFromInt(ws[1])) / @as(f32, @floatFromInt(fb[1])) else 1;
             self.window.imeUpdate(visible and io_shim.zm_io_want_text_input(), @intFromFloat(ix * kx), @intFromFloat(iy * ky), 1, @intFromFloat(@max(ih * ky, 1)));
             if (self.opts.debug_window and self.frame_count % 30 == 5) log.info("ime: frame {d} visible {} want_text {} at {d:.0},{d:.0}", .{ self.frame_count, visible, io_shim.zm_io_want_text_input(), ix * kx, iy * ky });
+        } else if (builtin.os.tag == .windows) {
+            // the composition window follows the caret (ImGui px = client px on Windows)
+            var ix: f32 = 0;
+            var iy: f32 = 0;
+            var ih: f32 = 0;
+            if (io_shim.zm_io_ime_data(&ix, &iy, &ih) and io_shim.zm_io_want_text_input()) {
+                self.window.imePositionWin32(@intFromFloat(ix), @intFromFloat(iy), @intFromFloat(@max(ih, 1)));
+            }
         }
 
         // --- UI layout first: it yields the 3D view rectangle and the mouse input in it.

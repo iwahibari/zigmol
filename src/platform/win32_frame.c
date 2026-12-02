@@ -10,6 +10,8 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
+#include <imm.h>
+#include <string.h>
 
 static WNDPROC g_prev = NULL;
 static HWND g_hwnd = NULL;
@@ -121,4 +123,29 @@ void zm_win32_frame_set_caption(int x0, int x1, int h, int border) {
     g_cap_x1 = x1;
     g_cap_h = h;
     g_border = border > 0 ? border : 6;
+}
+
+/* Put the IME's composition (and candidate) window at the text caret: GLFW's Win32 backend
+ * never positions it, so Japanese input otherwise composes in a floating box at the screen
+ * corner and only lands in the field on commit. `x, y` are client px of the caret's top-left,
+ * `line_h` the field's line height (the candidate list opens below it). */
+void zm_win32_ime_position(void* hwnd, int x, int y, int line_h) {
+    HWND h = (HWND)hwnd;
+    if (!h) return;
+    HIMC imc = ImmGetContext(h);
+    if (!imc) return;
+    COMPOSITIONFORM cf;
+    memset(&cf, 0, sizeof cf);
+    cf.dwStyle = CFS_POINT;
+    cf.ptCurrentPos.x = x;
+    cf.ptCurrentPos.y = y;
+    ImmSetCompositionWindow(imc, &cf);
+    CANDIDATEFORM cand;
+    memset(&cand, 0, sizeof cand);
+    cand.dwIndex = 0;
+    cand.dwStyle = CFS_CANDIDATEPOS;
+    cand.ptCurrentPos.x = x;
+    cand.ptCurrentPos.y = y + line_h;
+    ImmSetCandidateWindow(imc, &cand);
+    ImmReleaseContext(h, imc);
 }
