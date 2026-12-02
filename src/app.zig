@@ -1596,16 +1596,17 @@ pub const App = struct {
 
     fn applyLighting(self: *App) void {
         switch (self.scene.view.lighting) {
+            // ambient is a fraction of linear light (0.12 linear ≈ 0.39 sRGB)
             .full => {
-                self.renderer.style.ambient = 0.35;
-                self.renderer.style.specular = 0.25;
+                self.renderer.style.ambient = 0.12;
+                self.renderer.style.specular = 0.15;
             },
             .soft => {
-                self.renderer.style.ambient = 0.55;
-                self.renderer.style.specular = 0.1;
+                self.renderer.style.ambient = 0.28;
+                self.renderer.style.specular = 0.06;
             },
             .flat => {
-                self.renderer.style.ambient = 0.8;
+                self.renderer.style.ambient = 0.6;
                 self.renderer.style.specular = 0.0;
             },
         }

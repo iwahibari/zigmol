@@ -36,7 +36,16 @@ fn ray(point_v: vec3<f32>) -> array<vec3<f32>, 2> {
     return array<vec3<f32>, 2>(vec3<f32>(0.0), normalize(point_v));
 }
 
-fn shade(albedo: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+// Atom colors are sRGB bytes; lighting happens in linear light and the sRGB
+// G-buffer encodes the result on store (post.wgsl decodes it on load).
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
+fn shade(albedo_srgb: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let albedo = srgb_to_linear(albedo_srgb);
     let l = normalize(u.light_dir.xyz);
     let ambient = u.light_dir.w;
     let diffuse = max(dot(n, l), 0.0);
@@ -310,7 +319,7 @@ struct LineOut {
 @fragment
 fn fs_line(in: LineVary) -> LineOut {
     var o: LineOut;
-    o.color = vec4<f32>(in.color.rgb * 0.95, 1.0);
+    o.color = vec4<f32>(srgb_to_linear(in.color.rgb) * 0.9, 1.0); // unlit; 0.9 linear ≈ 0.95 sRGB
     o.normal = encode_normal(vec3<f32>(0.0, 0.0, 1.0));
     return o;
 }

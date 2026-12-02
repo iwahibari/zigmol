@@ -11,7 +11,9 @@ const log = @import("../log.zig");
 
 const shader_src = @embedFile("shaders/post.wgsl");
 
-pub const color_format: c.WGPUTextureFormat = c.WGPUTextureFormat_RGBA8Unorm;
+/// The G-buffer color and `final` are sRGB-encoded: shaders write and read linear
+/// light, the hardware converts on store/load (docs/ROADMAP.md R2).
+pub const color_format: c.WGPUTextureFormat = c.WGPUTextureFormat_RGBA8UnormSrgb;
 pub const normal_format: c.WGPUTextureFormat = c.WGPUTextureFormat_RGBA8Unorm;
 pub const ao_format: c.WGPUTextureFormat = c.WGPUTextureFormat_R8Unorm;
 
@@ -24,6 +26,7 @@ pub const Params = struct {
     far: f32,
     ortho: bool,
     bg: [4]f32,
+    /// Background in sRGB (as the user wrote it); converted to linear for the shaders.
     ao: bool = true,
     ao_samples: u32 = 16,
     ao_radius: f32 = 5.0,
@@ -140,7 +143,7 @@ pub const Post = struct {
         self.pipe_ao = try self.makePipeline("fs_ao", ao_format);
         self.pipe_blur = try self.makePipeline("fs_blur", ao_format);
         self.pipe_composite = try self.makePipeline("fs_composite", color_format);
-        self.pipe_present_swap = try self.makePipeline("fs_present", gpu.format);
+        self.pipe_present_swap = try self.makePipeline(if (isSrgb(gpu.format)) "fs_present" else "fs_present_encode", gpu.format);
         self.pipe_present_rgba = try self.makePipeline("fs_present", color_format);
         return self;
     }
@@ -154,6 +157,19 @@ pub const Post = struct {
         c.wgpuBindGroupLayoutRelease(self.layout);
         c.wgpuShaderModuleRelease(self.shader);
         self.* = undefined;
+    }
+
+    fn isSrgb(format: c.WGPUTextureFormat) bool {
+        return format == c.WGPUTextureFormat_RGBA8UnormSrgb or format == c.WGPUTextureFormat_BGRA8UnormSrgb;
+    }
+
+    /// sRGB component (0..1) to linear light.
+    pub fn srgbToLinear(v: f32) f32 {
+        return if (v <= 0.04045) v / 12.92 else std.math.pow(f32, (v + 0.055) / 1.055, 2.4);
+    }
+
+    fn linearBg(bg: [4]f32) [4]f32 {
+        return .{ srgbToLinear(bg[0]), srgbToLinear(bg[1]), srgbToLinear(bg[2]), bg[3] };
     }
 
     fn makePipeline(self: *Post, fs: [:0]const u8, format: c.WGPUTextureFormat) !c.WGPURenderPipeline {
@@ -226,7 +242,8 @@ pub const Post = struct {
     }
 
     /// Open the geometry pass: color (cleared to bg, alpha 0), normal and depth cleared.
-    pub fn beginGeometryPass(self: *Post, encoder: c.WGPUCommandEncoder, bg: [4]f32) c.WGPURenderPassEncoder {
+    pub fn beginGeometryPass(self: *Post, encoder: c.WGPUCommandEncoder, bg_srgb: [4]f32) c.WGPURenderPassEncoder {
+        const bg = linearBg(bg_srgb);
         const attachments = [_]c.WGPURenderPassColorAttachment{
             .{ .view = self.color.view, .depthSlice = c.WGPU_DEPTH_SLICE_UNDEFINED, .loadOp = c.WGPULoadOp_Clear, .storeOp = c.WGPUStoreOp_Store, .clearValue = .{ .r = bg[0], .g = bg[1], .b = bg[2], .a = 0 } },
             .{ .view = self.normal.view, .depthSlice = c.WGPU_DEPTH_SLICE_UNDEFINED, .loadOp = c.WGPULoadOp_Clear, .storeOp = c.WGPUStoreOp_Store, .clearValue = .{ .r = 0.5, .g = 0.5, .b = 1, .a = 1 } },
@@ -263,7 +280,7 @@ pub const Post = struct {
             .inv_proj = math.inverse(p.proj),
             .size = .{ @floatFromInt(self.width), @floatFromInt(self.height), 1.0 / @as(f32, @floatFromInt(self.width)), 1.0 / @as(f32, @floatFromInt(self.height)) },
             .params = .{ p.ao_radius, p.ao_strength, p.outline_width, p.depth_cue },
-            .bg = p.bg,
+            .bg = linearBg(p.bg),
             .flags = .{ if (p.ao) 1 else 0, if (p.outline) 1 else 0, if (p.fxaa) 1 else 0, if (p.ortho) 1 else 0 },
             .cam = .{ p.near, p.far, @floatFromInt(@max(p.ao_samples, 1)), p.outline_depth_threshold },
         };

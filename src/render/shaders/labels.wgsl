@@ -39,6 +39,13 @@ fn vs_label(in: VIn) -> VOut {
     return o;
 }
 
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
+// The target is the sRGB `final` texture: write linear light (encoded on store).
 @fragment
 fn fs_label(in: VOut) -> @location(0) vec4<f32> {
     let d = textureSample(atlas, samp, in.uv).r;
@@ -47,6 +54,6 @@ fn fs_label(in: VOut) -> @location(0) vec4<f32> {
     let halo = smoothstep(0.30 - w, 0.30 + w, d) * u.halo.a;
     let alpha = max(glyph, halo);
     if (alpha < 0.01) { discard; }
-    let col = mix(u.halo.rgb, u.color.rgb, glyph / max(alpha, 1e-3));
+    let col = mix(srgb_to_linear(u.halo.rgb), srgb_to_linear(u.color.rgb), glyph / max(alpha, 1e-3));
     return vec4<f32>(col, alpha);
 }

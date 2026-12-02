@@ -11,8 +11,8 @@ pub const Style = struct {
     stick_radius: f32 = 0.2,
     ball_scale: f32 = 0.3, // ball radius = ball_scale * vdW
     line_width_px: f32 = 1.5,
-    ambient: f32 = 0.35,
-    specular: f32 = 0.25,
+    ambient: f32 = 0.12, // fraction of linear light (see app.applyLighting)
+    specular: f32 = 0.15,
 
     /// The light's direction in view space (toward the light).
     pub const light_dir = [3]f32{ 0.35, 0.45, 0.82 };

@@ -7,7 +7,7 @@ struct PostUniforms {
     inv_proj: mat4x4<f32>,
     size: vec4<f32>,    // w, h, 1/w, 1/h
     params: vec4<f32>,  // x = AO radius (Å), y = AO strength, z = outline width (px), w = depth cue strength
-    bg: vec4<f32>,      // background color; a = 0 for a transparent image
+    bg: vec4<f32>,      // background color (linear); a = 0 for a transparent image
     flags: vec4<f32>,   // x = AO on, y = outline on, z = FXAA on, w = orthographic
     cam: vec4<f32>,     // x = near, y = far, z = AO sample count, w = outline depth threshold (Å)
 };
@@ -185,7 +185,7 @@ fn fs_composite(in: Vary) -> @location(0) vec4<f32> {
                 }
             }
         }
-        let line = vec3<f32>(0.04, 0.045, 0.05);
+        let line = vec3<f32>(0.003, 0.0035, 0.004); // ≈ sRGB (0.04, 0.045, 0.05)
         col = mix(col, line, edge * 0.9);
     }
 
@@ -204,8 +204,27 @@ fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.299, 0.587, 0.114));
 }
 
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let lo = c * 12.92;
+    let hi = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, c <= vec3<f32>(0.0031308));
+}
+
+// `final` is sRGB-encoded storage read back as linear. Into an sRGB target the
+// hardware re-encodes; into a plain UNORM target (the swapchain, which Dear ImGui
+// draws display-referred colors into) fs_present_encode does it here.
+@fragment
+fn fs_present_encode(in: Vary) -> @location(0) vec4<f32> {
+    let c = present(in);
+    return vec4<f32>(linear_to_srgb(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0))), c.a);
+}
+
 @fragment
 fn fs_present(in: Vary) -> @location(0) vec4<f32> {
+    return present(in);
+}
+
+fn present(in: Vary) -> vec4<f32> {
     let p = pixel_of(in.uv);
     let center = textureLoad(tex_color, p, 0);
     if (u.flags.z < 0.5) {
