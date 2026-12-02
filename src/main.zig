@@ -365,6 +365,7 @@ test {
     _ = @import("agent/bridge.zig");
     _ = @import("platform/ipc.zig");
     _ = @import("agent/mcp.zig");
+    _ = @import("agent/guide.zig");
     _ = @import("agent/llm.zig");
     _ = @import("agent/chat.zig");
     _ = @import("plugin/runtime.zig");

@@ -808,7 +808,7 @@ pub const Engine = struct {
         var n: usize = 0;
         var lines = std.mem.splitScalar(u8, text, '\n');
         while (lines.next()) |raw| {
-            const line = std.mem.trim(u8, raw[0 .. std.mem.indexOfScalar(u8, raw, '#') orelse raw.len], " \t\r");
+            const line = stripComment(raw);
             if (line.len == 0) continue;
             const o = self.run(source, line);
             if (!o.ok) return o;
@@ -820,6 +820,25 @@ pub const Engine = struct {
         const owned = arena.dupe(u8, msg) catch msg;
         if (source == .cmd) self.addTranscript(.output, owned);
         return .{ .ok = true, .count = n, .message = owned };
+    }
+
+    /// A script line without its `# comment` and surrounding blanks. A comment starts at a `#`
+    /// that begins the line or follows a blank and is followed by a blank (or ends the line), so
+    /// `#2` (a model) and `#ff0000` (a color) survive; quotes protect their contents.
+    pub fn stripComment(raw: []const u8) []const u8 {
+        var in_quote = false;
+        var end = raw.len;
+        for (raw, 0..) |ch, i| {
+            if (ch == '"') in_quote = !in_quote;
+            if (ch != '#' or in_quote) continue;
+            const after_blank = i == 0 or raw[i - 1] == ' ' or raw[i - 1] == '\t';
+            const before_blank = i + 1 >= raw.len or raw[i + 1] == ' ' or raw[i + 1] == '\t' or raw[i + 1] == '\r';
+            if (after_blank and before_blank) {
+                end = i;
+                break;
+            }
+        }
+        return std.mem.trim(u8, raw[0..end], " \t\r");
     }
 
     fn failOutcome(self: *Engine, source: log.Source, msg: []const u8) Outcome {
@@ -1438,4 +1457,12 @@ test "completion" {
     try std.testing.expect(c3.items.len >= 2);
     const c4 = reg.complete("select :1; sho", &buf);
     try std.testing.expectEqualStrings("show", c4.items[0]);
+}
+
+test "script comments keep model ids and hex colors" {
+    try std.testing.expectEqualStrings("align #2 #1", Engine.stripComment("align #2 #1   # RMSD\r"));
+    try std.testing.expectEqualStrings("color /B #7b74f0", Engine.stripComment("color /B #7b74f0 # comment"));
+    try std.testing.expectEqualStrings("", Engine.stripComment("# a whole line"));
+    try std.testing.expectEqualStrings("label sel \"a # b\"", Engine.stripComment("  label sel \"a # b\" # text"));
+    try std.testing.expectEqualStrings("preset 2", Engine.stripComment("preset 2 #"));
 }

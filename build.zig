@@ -63,6 +63,12 @@ pub fn build(b: *std.Build) void {
     // ---- main executable
     const assets_mod = b.createModule(.{ .root_source_file = b.path("assets/assets.zig"), .target = target, .optimize = optimize });
     const fixtures_mod = b.createModule(.{ .root_source_file = b.path("tests/fixtures/fixtures.zig"), .target = target, .optimize = optimize });
+    // AGENTS.md is embedded (chat system prompt, MCP instructions); @embedFile cannot leave the
+    // module root, so stage it next to a one-line module.
+    const agents_stage = b.addWriteFiles();
+    _ = agents_stage.addCopyFile(b.path("AGENTS.md"), "AGENTS.md");
+    const agents_root = agents_stage.add("agents_doc.zig", "pub const text = @embedFile(\"AGENTS.md\");\n");
+    const agents_mod = b.createModule(.{ .root_source_file = agents_root, .target = target, .optimize = optimize });
     const exe_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
@@ -74,6 +80,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "build_options", .module = opts.createModule() },
             .{ .name = "assets", .module = assets_mod },
             .{ .name = "fixtures", .module = fixtures_mod },
+            .{ .name = "agents_doc", .module = agents_mod },
             .{ .name = "zsasa", .module = zsasa_dep.module("zsasa") },
         },
     });

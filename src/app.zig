@@ -1021,8 +1021,8 @@ pub const App = struct {
         defer self.gpa.free(text);
         var lines = std.mem.splitScalar(u8, text, '\n');
         while (lines.next()) |raw| {
-            const line = std.mem.trim(u8, raw, " \t\r");
-            if (line.len == 0 or line[0] == '#') continue;
+            const line = Engine.stripComment(raw);
+            if (line.len == 0) continue;
             self.runStartupLine(line);
         }
     }

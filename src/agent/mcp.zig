@@ -3,6 +3,7 @@
 //! running zigmol window over the local socket (docs/SPEC.md §8 経路B).
 const std = @import("std");
 const tools = @import("tools.zig");
+const guide = @import("guide.zig");
 const ipc = @import("../platform/ipc.zig");
 const build_options = @import("build_options");
 
@@ -38,7 +39,28 @@ pub fn handle(gpa: std.mem.Allocator, line: []const u8, caller: Caller) !?[]u8 {
     try w.print("{{\"jsonrpc\":\"2.0\",\"id\":{f},\"result\":", .{std.json.fmt(rid, .{})});
 
     if (std.mem.eql(u8, method, "initialize")) {
-        try w.print("{{\"protocolVersion\":\"{s}\",\"capabilities\":{{\"tools\":{{}}}},\"serverInfo\":{{\"name\":\"zigmol\",\"version\":\"{s}\"}}}}", .{ protocol_version, build_options.version });
+        // `instructions` is the agent guide (AGENTS.md), so a client that never read the file
+        // still learns the tools, specifiers and recipes
+        var js: std.json.Stringify = .{ .writer = w };
+        try js.beginObject();
+        try js.objectField("protocolVersion");
+        try js.write(protocol_version);
+        try js.objectField("capabilities");
+        try js.beginObject();
+        try js.objectField("tools");
+        try js.beginObject();
+        try js.endObject();
+        try js.endObject();
+        try js.objectField("serverInfo");
+        try js.beginObject();
+        try js.objectField("name");
+        try js.write("zigmol");
+        try js.objectField("version");
+        try js.write(build_options.version);
+        try js.endObject();
+        try js.objectField("instructions");
+        try js.write(guide.essentials);
+        try js.endObject();
     } else if (std.mem.eql(u8, method, "ping")) {
         try w.writeAll("{}");
     } else if (std.mem.eql(u8, method, "tools/list")) {
@@ -181,6 +203,7 @@ test "mcp handshake, tool listing and calls" {
     const init = (try handle(gpa, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}", caller)).?;
     defer gpa.free(init);
     try std.testing.expect(std.mem.indexOf(u8, init, "\"serverInfo\":{\"name\":\"zigmol\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, init, "\"instructions\":\"## Tools") != null);
     try std.testing.expect((try handle(gpa, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", caller)) == null);
 
     const list = (try handle(gpa, "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"tools/list\"}", caller)).?;
@@ -188,6 +211,7 @@ test "mcp handshake, tool listing and calls" {
     try std.testing.expect(std.mem.indexOf(u8, list, "\"id\":\"a\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, list, "\"name\":\"run_commands\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, list, "inputSchema") != null);
+    try std.testing.expect(std.mem.indexOf(u8, list, "\"readOnlyHint\":false,\"destructiveHint\":true") != null);
     const parsed = try std.json.parseFromSlice(std.json.Value, gpa, list, .{});
     defer parsed.deinit();
 

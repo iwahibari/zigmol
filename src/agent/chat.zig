@@ -5,6 +5,7 @@
 const std = @import("std");
 const llm = @import("llm.zig");
 const tools = @import("tools.zig");
+const guide = @import("guide.zig");
 const Bridge = @import("bridge.zig").Bridge;
 const Settings = @import("../platform/settings.zig").Settings;
 const registry = @import("../cmd/registry.zig");
@@ -1252,20 +1253,22 @@ pub const Chat = struct {
 };
 
 fn buildSystemPrompt(gpa: std.mem.Allocator, help: []const u8) ![]u8 {
+    // The same guide agents read from AGENTS.md (embedded at build time), then the exact
+    // command syntax from the registry, so the prompt never lags behind the viewer.
     return std.fmt.allocPrint(gpa,
         \\You are the assistant built into zigmol, a molecular structure viewer. You control the
         \\viewer only through tools; never claim to have changed the view without calling run_commands.
         \\Work in short steps: inspect with get_scene / query when the request depends on what is
-        \\loaded, run the commands, then reply briefly (one or two sentences) in the user's language.
-        \\Command syntax (verb + atom specifier + arguments; a missing specifier means the current
-        \\selection, or everything):
+        \\loaded, run the commands, check with capture_view when the look matters, then reply briefly
+        \\(one or two sentences) in the user's language. Irreversible commands (save, close, quit)
+        \\need the user's explicit approval before you call run_commands with confirm=true.
+        \\
+        \\# Guide
         \\{s}
-        \\Specifier examples: /A:10-50@CA, ligand, protein & ligand :< 5 (residues within 5 Å of a ligand),
-        \\~solvent, #2. Representations: sticks, spheres, ballstick, lines, cartoon (surface is not yet
-        \\rendered). Colors: names, #rrggbb, or schemes bychain, byelement, byhetero, bfactor, rainbow,
-        \\hydrophobic, electrostatic, plddt. Irreversible commands (save, close, quit) need the user's
-        \\explicit approval before you call run_commands with confirm=true.
-    , .{help});
+        \\# Command syntax (verb + atom specifier + arguments; a missing specifier means the current
+        \\selection, or everything)
+        \\{s}
+    , .{ guide.essentials, help });
 }
 
 test "system prompt embeds the command help" {
@@ -1273,6 +1276,9 @@ test "system prompt embeds the command help" {
     defer std.testing.allocator.free(p);
     try std.testing.expect(std.mem.indexOf(u8, p, "color [spec] <color>") != null);
     try std.testing.expect(std.mem.indexOf(u8, p, "confirm=true") != null);
+    // the guide: tools table, specifiers and recipes from AGENTS.md
+    try std.testing.expect(std.mem.indexOf(u8, p, "## Recipes") != null);
+    try std.testing.expect(std.mem.indexOf(u8, p, "glow ligand") != null);
 }
 
 test "chat tab login remembers the key in credentials.json" {

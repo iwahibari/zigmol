@@ -14,6 +14,10 @@ pub const Tool = struct {
     description: []const u8,
     /// JSON Schema of the input object.
     schema: []const u8,
+    /// MCP annotations: a read-only tool never changes the scene or the disk; a destructive
+    /// one can do something the user cannot undo (clients use these to decide what to auto-approve).
+    read_only: bool = true,
+    destructive: bool = false,
 };
 
 pub const all = [_]Tool{
@@ -33,6 +37,8 @@ pub const all = [_]Tool{
         .schema =
         \\{"type":"object","properties":{"commands":{"type":"array","items":{"type":"string"},"description":"commands to run in order"},"confirm":{"type":"boolean","description":"true only after the user approved an irreversible command"}},"required":["commands"]}
         ,
+        .read_only = false,
+        .destructive = true,
     },
     .{
         .name = "get_scene",
@@ -62,6 +68,7 @@ pub const all = [_]Tool{
         .schema =
         \\{"type":"object","properties":{"path":{"type":"string","description":"output file (.png, or .ppm)"},"width":{"type":"integer","description":"pixels (default 1600)"},"height":{"type":"integer","description":"pixels (default: keeps the view's aspect)"},"transparent":{"type":"boolean","description":"transparent background"},"supersample":{"type":"integer","description":"1-4: render larger and downsample (default 2)"},"overwrite":{"type":"boolean","description":"replace an existing file"}},"required":["path"]}
         ,
+        .read_only = false,
     },
     .{
         .name = "get_view",
@@ -74,6 +81,7 @@ pub const all = [_]Tool{
         .schema =
         \\{"type":"object","properties":{"target":{"type":"array","items":{"type":"number"},"description":"[x, y, z] the point the camera looks at (Å)"},"distance":{"type":"number","description":"eye distance from the target (Å)"},"rotation":{"type":"array","items":{"type":"number"},"description":"[x, y, z, w] orientation quaternion"},"fov":{"type":"number","description":"vertical field of view in degrees"},"orthographic":{"type":"boolean"}}}
         ,
+        .read_only = false,
     },
     .{
         .name = "get_measurements",
@@ -753,6 +761,17 @@ pub fn writeDefinitions(w: *std.Io.Writer, style: enum { anthropic, openai, mcp 
                 try js.beginWriteRaw();
                 try w.writeAll(t.schema);
                 js.endWriteRaw();
+                if (style == .mcp) {
+                    try js.objectField("annotations");
+                    try js.beginObject();
+                    try js.objectField("readOnlyHint");
+                    try js.write(t.read_only);
+                    try js.objectField("destructiveHint");
+                    try js.write(t.destructive);
+                    try js.objectField("openWorldHint");
+                    try js.write(false);
+                    try js.endObject();
+                }
                 try js.endObject();
             },
             .openai => {

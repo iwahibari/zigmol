@@ -81,11 +81,11 @@ Nucleic acids: `open 1bna` draws base slabs automatically; `color bychain` separ
 Trajectory movie or a camera animation:
 
 ```
-open topology.pdb; open run.xtc
-movie run.mp4 from 1 to 300 step 3 fps 30 width 1280        # needs ffmpeg
-movie turn.gif turntable frames 72                          # GIF / APNG need no external tool
-camera keyframe add; view ligand; camera keyframe add
-movie fly.apng keyframes frames 90
+open tests/fixtures/ala2.pdb; open tests/fixtures/ala2.xtc    # topology, then its trajectory
+movie run.gif from 1 to 300 step 3 fps 30 width 320          # .mp4 needs ffmpeg; GIF / APNG need no tool
+movie turn.gif turntable frames 72
+camera keyframe add; view :1; camera keyframe add
+movie fly.apng keyframes frames 30
 ```
 
 A full explainer movie (five shots, captions, concatenation) is in docs/examples/6eid_movie.sh.
