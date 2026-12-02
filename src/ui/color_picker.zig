@@ -23,7 +23,7 @@ pub const Picker = struct {
     prefix_buf: [160]u8 = undefined,
     prefix_len: usize = 0,
     original: [3]u8 = .{ 0, 0, 0 },
-    current: [3]u8 = .{ 0, 0, 0 },
+    current: [3]u8 = .{ 0xf0, 0x8a, 0x7e },
     h: f32 = 0,
     s: f32 = 0,
     v: f32 = 0,
@@ -130,7 +130,6 @@ pub const Picker = struct {
             c.igPopStyleVar(2);
         }
         p.frames_open += 1;
-        const dl = c.igGetWindowDrawList();
 
         // header: label + hex
         w.textSlice(p.label_buf[0..p.label_len]);
@@ -143,8 +142,43 @@ pub const Picker = struct {
         w.textColored(theme.text_muted, hex);
         w.popFont();
 
+        p.drawBody(engine, font_mono, 200 * s, s);
+
+        // close rules: Esc cancels; a click outside (after the opening click) commits
+        if (c.igIsKeyPressed_Bool(c.ImGuiKey_Escape, false)) {
+            p.cancel(engine);
+            return;
+        }
+        const outside = c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Left, false) or c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Right, false);
+        if (outside and p.frames_open > 1 and !c.igIsWindowHovered(c.ImGuiHoveredFlags_AllowWhenBlockedByActiveItem | c.ImGuiHoveredFlags_ChildWindows)) {
+            p.commit(engine);
+        }
+    }
+
+    /// The picker embedded in a panel (the view panel's Color section): no popup, no label.
+    /// Dragging previews; releasing the mouse (or a palette click, or a typed hex) commits one
+    /// command. `prefix` is the command the hex is appended to ("color ").
+    pub fn drawInline(p: *Picker, engine: *Engine, font_mono: [*c]c.ImFont, prefix: []const u8, width: f32, scale: f32) void {
+        p.prefix_len = @min(prefix.len, p.prefix_buf.len);
+        @memcpy(p.prefix_buf[0..p.prefix_len], prefix[0..p.prefix_len]);
+        if (p.hex_buf[0] == 0) p.setRgb(p.current);
+        p.drawBody(engine, font_mono, width, scale);
+        if (p.previewed and !c.igIsMouseDown_Nil(c.ImGuiMouseButton_Left)) {
+            var cb: [192]u8 = undefined;
+            _ = engine.commitPreview(.gui, p.command(&cb));
+            p.pushRecent(p.current);
+            p.original = p.current;
+            p.previewed = false;
+        }
+    }
+
+    /// Saturation/value square, hue bar, swatch + hex field, palette and recent colors,
+    /// `sq` px wide. Changes preview through the engine (`previewed` is set).
+    fn drawBody(p: *Picker, engine: *Engine, font_mono: [*c]c.ImFont, sq: f32, scale: f32) void {
+        const s = scale;
+        const dl = c.igGetWindowDrawList();
+
         // saturation / value square
-        const sq = 200 * s;
         const sq_h = 120 * s;
         const sq_pos = c.igGetCursorScreenPos();
         var hr: f32 = 0;
@@ -252,16 +286,6 @@ pub const Picker = struct {
                     p.preview(engine);
                 }
             }
-        }
-
-        // close rules: Esc cancels; a click outside (after the opening click) commits
-        if (c.igIsKeyPressed_Bool(c.ImGuiKey_Escape, false)) {
-            p.cancel(engine);
-            return;
-        }
-        const outside = c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Left, false) or c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Right, false);
-        if (outside and p.frames_open > 1 and !c.igIsWindowHovered(c.ImGuiHoveredFlags_AllowWhenBlockedByActiveItem | c.ImGuiHoveredFlags_ChildWindows)) {
-            p.commit(engine);
         }
     }
 };

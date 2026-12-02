@@ -49,6 +49,7 @@ pub fn addGaps(gpa: std.mem.Allocator, mesh: *Mesh, scene: *const Scene) !void {
 /// Dashes and value labels for the scene's measurements. Texts are allocated from `text_arena`.
 pub fn addMeasures(gpa: std.mem.Allocator, mesh: *Mesh, texts: *std.ArrayList(Text), text_arena: std.mem.Allocator, scene: *const Scene) !void {
     const models = scene.models.items;
+    for (scene.texts.items) |*tl| try texts.append(gpa, .{ .pos = tl.pos, .text = tl.text() });
     const yellow: u32 = 0xff4cc8f5; // accent (ABGR)
     const blue: u32 = 0xffe0b060;
     for (scene.measures.items) |m| {

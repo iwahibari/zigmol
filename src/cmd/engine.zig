@@ -1497,6 +1497,27 @@ test "show/hide/label/set/view and multiple statements" {
     try std.testing.expect(std.mem.indexOf(u8, o.message, "color [spec]") != null);
 }
 
+test "label text places a free label; label off clears it" {
+    const gpa = std.testing.allocator;
+    const env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    _ = env.run("open 1crn.pdb");
+    var o = env.run("label :1-5 text \"N-terminus\"");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(@as(usize, 1), env.scene.texts.items.len);
+    try std.testing.expectEqualStrings("N-terminus", env.scene.texts.items[0].text());
+    o = env.run("label :40 text C term");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(@as(usize, 2), env.scene.texts.items.len);
+    try std.testing.expectEqualStrings("C term", env.scene.texts.items[1].text());
+    o = env.run("label text");
+    try std.testing.expect(!o.ok);
+    o = env.run("label :1 off"); // a targeted off keeps the text labels
+    try std.testing.expectEqual(@as(usize, 2), env.scene.texts.items.len);
+    o = env.run("label off");
+    try std.testing.expectEqual(@as(usize, 0), env.scene.texts.items.len);
+}
+
 test "a chat turn is one undo step" {
     const gpa = std.testing.allocator;
     var env = try TestEnv.init(gpa);

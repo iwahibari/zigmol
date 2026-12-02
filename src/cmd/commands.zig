@@ -120,12 +120,12 @@ pub const all = [_]Command{
     .{
         .name = "label",
         .summary = "Show residue or atom labels, or remove labels",
-        .usage = "label [spec] [residues|atoms|off]",
+        .usage = "label [spec] [residues|atoms|off|text <string>]",
         .args = &.{
-            .{ .name = "spec", .kind = .spec, .optional = true, .desc = "target (selection or everything when omitted; `label off` alone clears all)" },
-            .{ .name = "mode", .kind = .choice, .optional = true, .choices = &.{ "residues", "atoms", "off" }, .desc = "what to label (default residues)" },
+            .{ .name = "spec", .kind = .spec, .optional = true, .desc = "target (selection or everything when omitted; `label off` alone clears all, text labels included)" },
+            .{ .name = "mode", .kind = .choice, .optional = true, .choices = &.{ "residues", "atoms", "off", "text" }, .desc = "what to label (default residues); `text` places the rest of the line at the target's center" },
         },
-        .examples = &.{ "label sel residues", "label ligand atoms", "label off" },
+        .examples = &.{ "label sel residues", "label ligand atoms", "label off" , "label ligand text \"heme\""},
         .run = cmdLabel,
     },
     .{
@@ -992,22 +992,39 @@ fn cmdColor(ctx: *Context, args: *Args) RunError!Result {
 fn cmdLabel(ctx: *Context, args: *Args) RunError!Result {
     try ctx.requireModels();
     const explicit = try ctx.parseSpec(args);
-    const Mode = enum { residues, atoms, off };
+    const Mode = enum { residues, atoms, off, text };
     var mode: Mode = .residues;
     if (args.next()) |tok| {
-        mode = std.meta.stringToEnum(Mode, tok.text) orelse return ctx.failUnknown(tok, "label mode", spec.closest(tok.text, &.{ "residues", "atoms", "off" }, 2));
+        mode = std.meta.stringToEnum(Mode, tok.text) orelse return ctx.failUnknown(tok, "label mode", spec.closest(tok.text, &.{ "residues", "atoms", "off", "text" }, 2));
+    }
+    // `label [spec] text <words…>`: one free label at the center of the target (quotes optional)
+    if (mode == .text) {
+        var text = std.mem.trim(u8, args.rest(), " \t");
+        if (text.len >= 2 and text[0] == '"' and text[text.len - 1] == '"') text = text[1 .. text.len - 1];
+        if (text.len == 0) return ctx.fail(null, "label text: nothing to write", .{});
+        const set = explicit orelse blk: {
+            const sel = try spec.Set.fromSelection(ctx.arena, ctx.models());
+            break :blk if (sel.isEmpty()) try spec.Set.initFull(ctx.arena, ctx.models()) else sel;
+        };
+        const b = setBounds(ctx, set) orelse return ctx.fail(null, "no atoms match", .{});
+        ctx.scene().addText(.{ b.center[0], b.center[1], b.center[2] }, text) catch return error.OutOfMemory;
+        ctx.redraw();
+        return ctx.ok(1, "label \"{s}\" at {d:.1} {d:.1} {d:.1}", .{ text, b.center[0], b.center[1], b.center[2] });
     }
     try ctx.rejectExtra(args);
     const set = explicit orelse if (mode == .off) try spec.Set.initFull(ctx.arena, ctx.models()) else blk: {
         const sel = try spec.Set.fromSelection(ctx.arena, ctx.models());
         break :blk if (sel.isEmpty()) try spec.Set.initFull(ctx.arena, ctx.models()) else sel;
     };
+    // `label off` with no target also removes the free text labels
+    const texts_removed = if (mode == .off and explicit == null) ctx.scene().clearTexts() else 0;
     var n: usize = 0;
     for (ctx.models(), 0..) |m, mi| {
         const mask = &set.masks[mi];
         if (mask.count() == 0) continue;
         try ctx.beginEdit(mi, .labels);
         switch (mode) {
+            .text => unreachable,
             .off => {
                 var it = mask.iterator(.{});
                 while (it.next()) |i| m.atom_label[i] = .none;
@@ -1042,9 +1059,10 @@ fn cmdLabel(ctx: *Context, args: *Args) RunError!Result {
     ctx.scene().dirty.labels = true;
     ctx.redraw();
     return switch (mode) {
-        .off => ctx.ok(0, "labels removed", .{}),
+        .off => if (texts_removed > 0) ctx.ok(0, "labels removed ({d} text labels)", .{texts_removed}) else ctx.ok(0, "labels removed", .{}),
         .atoms => ctx.ok(n, "{d} atom labels", .{n}),
         .residues => ctx.ok(n, "{d} residue labels", .{n}),
+        .text => unreachable,
     };
 }
 

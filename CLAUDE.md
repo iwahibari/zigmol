@@ -118,6 +118,14 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   持たない（render.ambient_occlusion / render.outline は廃止）。欠損残基（structure.chainGaps：残基番号の飛び、または
   CA 間 4.5 Å 超）はオーバーレイ slot 2 のグレーの細い破線（半径 0.15、コイルの半分）でつなぐ（app.syncGaps）。破線・計測線・プラグインの線は両端にフタのある閉じた
   筒（overlay.addTube。オーバーレイは背面カリングなしなので、開いた筒だと中が見える）。
+- view パネル（layout.drawViewPanel、docs/mock/View.html が正）: Select / Show / Color / Label / Effects / Projection の 6 節。
+  ボタンは等幅グリッド（Grid、cell_h 28、gridButton / commandGrid）で、押すとコマンドを実行するだけ（状態は表示しない。Effects だけは
+  scene.view を読んでトグルの向きを決める）。Show は reprCell（名前＋ show / hide の目）。Color は color_picker.Picker.drawInline
+  （ポップアップと同じ本体 drawBody を埋め込み、ドラッグ中は engine.preview、離すと commitPreview で 1 コマンド）。Background の
+  スウォッチは従来のポップアップ picker。指定子・任意文字列・hex の欄は layout.State（spec_input / text_input / bg_hex）。
+  `label [spec] text <string>` は scene.texts（TextLabel、対象の中心に 1 つ）に積み、計測のラベルと同じ経路
+  （overlay.addMeasures → labels.setFree、dirty.measures）で描く。undo 対象外（計測と同じ）、`label off`（対象なし）で消え、
+  セッション（.zms の texts）に保存される。
 - sequence パネル（src/ui/sequence.zig）: 鎖ごとに見出し（折りたたみの山形＝配列だけ畳む、三値チェックボックス＝
   `select add|subtract #n/X`、色の見本、名前、残基数、右端の目＝`hide #n/X` / `show #n/X <repr>`。隠す前の表示法は
   State.remembered に覚え、無ければ cartoon か sticks）。ポリマー残基は 1 文字のマスで二次構造を背景色に、行頭の

@@ -41,7 +41,11 @@ pub const Session = struct {
     camera: CameraState,
     view: scene_mod.ViewSettings,
     measures: []const MeasureState,
+    /// Free text labels (`label text`); absent in sessions written before 0.5.6.
+    texts: []const TextState = &.{},
 };
+
+pub const TextState = struct { pos: [3]f32, text: []const u8 };
 
 // ---------------------------------------------------------------- run-length coding
 
@@ -113,12 +117,15 @@ pub fn capture(arena: std.mem.Allocator, scene: *const Scene) !Session {
         for (atoms, 0..) |*a, k| a.* = .{ ms.atoms[k].model, ms.atoms[k].atom };
         measures[i] = .{ .kind = @tagName(ms.kind), .atoms = atoms, .value = ms.value };
     }
+    const texts = try arena.alloc(TextState, scene.texts.items.len);
+    for (scene.texts.items, 0..) |*tl, i| texts[i] = .{ .pos = tl.pos, .text = tl.text() };
     const cam = scene.camera;
     return .{
         .models = models,
         .camera = .{ .target = cam.target, .distance = cam.distance, .rot = .{ cam.rot.x, cam.rot.y, cam.rot.z, cam.rot.w }, .fov_y = cam.fov_y, .ortho = cam.ortho, .scene_radius = cam.scene_radius },
         .view = scene.view,
         .measures = measures,
+        .texts = texts,
     };
 }
 
@@ -184,6 +191,8 @@ pub fn applyScene(session: Session, scene: *Scene) !void {
         }
         if (ok) try scene.addMeasure(m);
     }
+    _ = scene.clearTexts();
+    for (session.texts) |ts| try scene.addText(ts.pos, ts.text);
     scene.dirty = .{ .geometry = true, .colors = true, .labels = true, .measures = true, .models = true };
 }
 
@@ -207,6 +216,7 @@ test "session round trip" {
     scene.camera.distance = 42;
     scene.view.bg = .{ 9, 8, 7 };
     try scene.addMeasure(.{ .kind = .distance, .atoms = .{ .{ .model = 0, .atom = 1 }, .{ .model = 0, .atom = 2 }, undefined, undefined }, .n = 2, .value = 1.5 });
+    try scene.addText(.{ 1, 2, 3 }, "heme");
 
     const session = try capture(arena, &scene);
     var aw: std.Io.Writer.Allocating = .init(arena);
@@ -236,6 +246,9 @@ test "session round trip" {
     _ = try scene2.addModel(s3);
     try applyScene(back, &scene2);
     try std.testing.expectEqual(@as(usize, 1), scene2.measures.items.len);
+    try std.testing.expectEqual(@as(usize, 1), scene2.texts.items.len);
+    try std.testing.expectEqualStrings("heme", scene2.texts.items[0].text());
+    try std.testing.expectEqual(@as(f32, 2), scene2.texts.items[0].pos[1]);
     try std.testing.expectEqual(@as(f32, 42), scene2.camera.distance);
     // a mismatching atom count is refused
     var bad = back.models[0];

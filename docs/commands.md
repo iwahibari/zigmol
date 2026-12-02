@@ -19,7 +19,7 @@
 | `glow` | `glow [spec] [<0-100>|off]` | Make atoms glow with a soft halo (figures: highlight a ligand or a site); `glow off` clears it | ○ |
 | `transparency` | `transparency [spec] <percent>` | Make the molecular surface of atoms see-through (0 = opaque, 100 = invisible); colors keep it | ○ |
 | `renumber` | `renumber <spec> <+n|-n|start N>` | Shift the residue numbers of the chains touched by spec (+n / -n), or start them at N | ○ |
-| `label` | `label [spec] [residues|atoms|off]` | Show residue or atom labels, or remove labels | ○ |
+| `label` | `label [spec] [residues|atoms|off|text <string>]` | Show residue or atom labels, or remove labels | ○ |
 | `view` | `view [center] [spec]` | Fit the view to atoms, or move the center of rotation to them | ○ |
 | `turn` | `turn <x|y|z> [degrees]` | Rotate the view about a screen axis | ○ |
 | `camera` | `camera [target X Y Z] [distance D] [rotation X Y Z W] [fov DEG] | camera keyframe add|clear|list` | Print or set the camera numerically (target, distance, rotation quaternion, field of view) so a view can be reproduced exactly | ○ |
@@ -216,14 +216,14 @@ renumber /B start 1
 
 ### label
 
-`label [spec] [residues|atoms|off]`
+`label [spec] [residues|atoms|off|text <string>]`
 
 Show residue or atom labels, or remove labels
 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
-| `spec`（省略可） | spec | target (selection or everything when omitted; `label off` alone clears all) |
-| `mode`（省略可） | choice: `residues` / `atoms` / `off` | what to label (default residues) |
+| `spec`（省略可） | spec | target (selection or everything when omitted; `label off` alone clears all, text labels included) |
+| `mode`（省略可） | choice: `residues` / `atoms` / `off` / `text` | what to label (default residues); `text` places the rest of the line at the target's center |
 
 例:
 
@@ -231,6 +231,7 @@ Show residue or atom labels, or remove labels
 label sel residues
 label ligand atoms
 label off
+label ligand text "heme"
 ```
 
 ### view

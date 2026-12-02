@@ -23,16 +23,14 @@ const Terminal = @import("../terminal/terminal.zig").Terminal;
 const FileDialog = @import("file_dialog.zig").FileDialog;
 const vt_mod = @import("../terminal/vt.zig");
 const Picker = @import("color_picker.zig").Picker;
+const color_mod = @import("../cmd/color.zig");
 const SettingsWindow = @import("settings_window.zig").SettingsWindow;
 const sequence = @import("sequence.zig");
 const math = @import("../render/math.zig");
 
 /// Left dock panels (the icon bar, in this order).
 pub const Panel = enum { view, sequence, command, terminal, analysis, plugin };
-pub const Scheme = enum { chain, heteroatom, electrostatic, hydrophobic, bfactor };
 
-pub const scheme_labels = [_][]const u8{ "chain", "heteroatom", "electrostatic", "hydrophobic", "b-factor" };
-pub const scheme_commands = [_][]const u8{ "color bychain", "color byhetero", "color electrostatic", "color hydrophobic", "color bfactor" };
 pub const panel_labels = [_][]const u8{ "view", "sequence", "command", "terminal", "analysis", "plugin" };
 const panel_icons = [_]w.Icon{ .eye, .sequence, .prompt, .terminal, .chart_doc, .puzzle };
 
@@ -43,7 +41,6 @@ pub const State = struct {
     left_open: bool = true,
     right_open: bool = true,
     panel: Panel = .view,
-    scheme: ?Scheme = .chain,
     input: [1024]u8 = @splat(0),
     chat_input: [1024]u8 = @splat(0),
     log_filter: [128]u8 = @splat(0),
@@ -51,6 +48,11 @@ pub const State = struct {
     seq_search: [64]u8 = @splat(0),
     show_demo: bool = false,
     picker: Picker = .{},
+    /// The view panel's embedded picker (`color`), the specifier / custom label / background fields.
+    color_inline: Picker = .{},
+    spec_input: [128]u8 = @splat(0),
+    text_input: [64]u8 = @splat(0),
+    bg_hex: [16]u8 = @splat(0),
     settings_win: SettingsWindow = .{},
     /// The setting page as a center tab (exists / is the active tab).
     settings_tab: bool = false,
@@ -695,39 +697,119 @@ fn sectionLabel(x: f32, y: f32, label: []const u8, s: f32) f32 {
     return c.igGetItemRectMax().y + 5 * s;
 }
 
-/// Representation / label bits present in the current target (selection, else everything).
-const TargetState = struct { repr: u8 = 0, label_atom: bool = false, label_res: bool = false };
+/// The view panel: Preset / Background / Colored by / Representation / Effects / Projection / Quality / Labels.
+// ---------------------------------------------------------------- view panel (docs/mock/View.html)
 
-fn targetState(scene: *const Scene) TargetState {
-    var ts: TargetState = .{};
-    const any_sel = scene.selectedCount() > 0;
-    for (scene.models.items) |m| {
-        if (any_sel) {
-            var it = m.selected.iterator(.{});
-            while (it.next()) |i| {
-                ts.repr |= @as(u8, @bitCast(m.atom_repr[i]));
-                switch (m.atom_label[i]) {
-                    .atom => ts.label_atom = true,
-                    .residue => ts.label_res = true,
-                    .none => {},
-                }
-            }
-        } else {
-            for (m.atom_repr, 0..) |r, i| {
-                ts.repr |= @as(u8, @bitCast(r));
-                switch (m.atom_label[i]) {
-                    .atom => ts.label_atom = true,
-                    .residue => ts.label_res = true,
-                    .none => {},
-                }
-                if (ts.repr == 0x3f and ts.label_atom and ts.label_res) break;
-            }
-        }
-    }
-    return ts;
+const grid_gap: f32 = 6;
+const cell_h: f32 = 28;
+
+/// Section title ("Select", "Show", …): a size up, strong text. Returns the y below it.
+fn sectionTitle(ctx: *Context, x: f32, y: f32, title: []const u8) f32 {
+    const s = ctx.scale;
+    c.igSetCursorScreenPos(w.v2(x, y));
+    w.pushFont(ctx.font_ui, theme.font_ui + 1.5);
+    w.textColored(theme.text_strong, title);
+    w.popFont();
+    return c.igGetItemRectMax().y + 8 * s;
 }
 
-/// The view panel: Preset / Background / Colored by / Representation / Effects / Projection / Quality / Labels.
+/// Small muted label inside a section ("Colored by", "Quality"). Returns the y below it.
+fn subLabel(x: f32, y: f32, label: []const u8, s: f32) f32 {
+    c.igSetCursorScreenPos(w.v2(x, y));
+    w.textColored(theme.text_muted, label);
+    return c.igGetItemRectMax().y + 5 * s;
+}
+
+/// Equal-width button cells in `cols` columns: the x and width of cell `i` in a row.
+const Grid = struct {
+    x0: f32,
+    cell_w: f32,
+    cols: usize,
+    gap: f32,
+
+    fn init(x0: f32, x1: f32, cols: usize, s: f32) Grid {
+        const gap = grid_gap * s;
+        return .{ .x0 = x0, .cols = cols, .gap = gap, .cell_w = @floor((x1 - x0 - gap * @as(f32, @floatFromInt(cols - 1))) / @as(f32, @floatFromInt(cols))) };
+    }
+
+    fn x(g: Grid, i: usize) f32 {
+        return g.x0 + @as(f32, @floatFromInt(i % g.cols)) * (g.cell_w + g.gap);
+    }
+
+    fn y(g: Grid, y0: f32, i: usize, s: f32) f32 {
+        return y0 + @as(f32, @floatFromInt(i / g.cols)) * (cell_h * s + g.gap);
+    }
+
+    /// Height of `n` cells laid out in rows.
+    fn height(g: Grid, n: usize, s: f32) f32 {
+        const rows = (n + g.cols - 1) / g.cols;
+        return @as(f32, @floatFromInt(rows)) * (cell_h * s + g.gap) - g.gap;
+    }
+};
+
+/// One outlined cell: label centered, no "on" state (pressing it runs the command).
+fn gridButton(id: [:0]const u8, label: []const u8, x: f32, y: f32, width: f32, s: f32) bool {
+    c.igSetCursorScreenPos(w.v2(x, y));
+    return w.button(id, label, .{ .height = cell_h, .min_width = width / s, .pad_x = 4, .border = theme.field_border, .border_hover = theme.btn_hover_border, .text = theme.text }, s);
+}
+
+/// Grid of commands: the label is shown, the command runs on click.
+fn commandGrid(ctx: *Context, id_prefix: []const u8, x0: f32, x1: f32, y: f32, cols: usize, items: []const [2][]const u8) f32 {
+    const s = ctx.scale;
+    const g = Grid.init(x0, x1, cols, s);
+    var id_buf: [48]u8 = undefined;
+    for (items, 0..) |it, i| {
+        if (gridButton(w.fmtZ(&id_buf, "##{s}-{d}", .{ id_prefix, i }), it[0], g.x(i), g.y(y, i, s), g.cell_w, s)) {
+            _ = ctx.engine.run(.gui, it[1]);
+        }
+    }
+    return y + g.height(items.len, s);
+}
+
+/// "cartoon [eye] [eye-off]": the representation name with show and hide buttons.
+fn reprCell(ctx: *Context, name: []const u8, x: f32, y: f32, width: f32) void {
+    const s = ctx.scale;
+    const h = cell_h * s;
+    const dl = c.igGetWindowDrawList();
+    const bw = 26 * s;
+    c.ImDrawList_AddRect(dl, w.v2(x, y), w.v2(x + width, y + h), theme.col32(theme.field_border, 255), theme.radius * s, 1, 0);
+    var cap: [32]u8 = undefined;
+    const label = if (name.len > 0 and name.len < cap.len) blk: {
+        @memcpy(cap[0..name.len], name);
+        cap[0] = std.ascii.toUpper(cap[0]);
+        break :blk cap[0..name.len];
+    } else name;
+    const ts = w.textSize(label);
+    c.ImDrawList_AddText_Vec2(dl, w.v2(x + 8 * s, y + (h - ts.y) / 2), theme.col32(theme.text, 255), label.ptr, label.ptr + label.len);
+    const bx = x + width - 2 * bw;
+    w.vline(bx, y + 1, y + h - 1, theme.field_border);
+    w.vline(bx + bw, y + 1, y + h - 1, theme.field_border);
+    var id_buf: [48]u8 = undefined;
+    var cb: [48]u8 = undefined;
+    const style: w.IconStyle = .{ .w = bw / s - 1, .h = (h - 2) / s, .icon_size = 15, .rounding = 0 };
+    c.igSetCursorScreenPos(w.v2(bx + 1, y + 1));
+    if (w.iconButton(w.fmtZ(&id_buf, "##show-{s}", .{name}), .eye, false, style, s)) _ = ctx.engine.run(.gui, w.fmtZ(&cb, "show {s}", .{name}));
+    if (w.itemTooltip(ctx.font_ui, "Show")) ctx.keep_awake = true;
+    c.igSetCursorScreenPos(w.v2(bx + bw + 1, y + 1));
+    if (w.iconButton(w.fmtZ(&id_buf, "##hide-{s}", .{name}), .eye_off, false, style, s)) _ = ctx.engine.run(.gui, w.fmtZ(&cb, "hide {s}", .{name}));
+    if (w.itemTooltip(ctx.font_ui, "Hide")) ctx.keep_awake = true;
+}
+
+/// Single-line text field across the width; returns true when Enter was pressed.
+fn lineField(id: [:0]const u8, hint: [:0]const u8, buf: []u8, x: f32, y: f32, width: f32, mono: bool, ctx: *Context) bool {
+    const s = ctx.scale;
+    c.igSetCursorScreenPos(w.v2(x, y));
+    c.igSetNextItemWidth(width);
+    c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.field_border, 1));
+    c.igPushStyleVar_Float(c.ImGuiStyleVar_FrameBorderSize, 1);
+    c.igPushStyleVar_Vec2(c.ImGuiStyleVar_FramePadding, w.v2(8 * s, (cell_h * s - c.igGetTextLineHeight()) / 2));
+    defer c.igPopStyleVar(2);
+    defer c.igPopStyleColor(1);
+    if (mono) w.pushFont(ctx.font_mono, theme.font_mono);
+    defer if (mono) w.popFont();
+    return c.igInputTextWithHint(id.ptr, hint.ptr, buf.ptr, buf.len, c.ImGuiInputTextFlags_EnterReturnsTrue, null, null);
+}
+
 fn drawViewPanel(ctx: *Context) void {
     const s = ctx.scale;
     const st = ctx.state;
@@ -735,130 +817,158 @@ fn drawViewPanel(ctx: *Context) void {
     const x0 = c.igGetCursorScreenPos().x;
     const x1 = x0 + c.igGetContentRegionAvail().x;
     var y = c.igGetCursorScreenPos().y;
-    const section_gap = theme.section_gap * s;
-    var id_buf: [48]u8 = undefined;
-    var cb: [96]u8 = undefined;
+    const pad = theme.dock_pad * s;
+    const gap = grid_gap * s;
+    var cb: [192]u8 = undefined;
 
-    // Preset
-    y = sectionLabel(x0, y, "Preset", s);
-    var f = Flow.init(x0, x1, y, s);
-    for (0..4) |i| {
-        var lb: [4]u8 = undefined;
-        const label = w.fmtZ(&lb, "{d}", .{i + 1});
-        f.place(@max(w.buttonWidth(label, .{}, s), 26 * s));
-        if (w.button(w.fmtZ(&id_buf, "##preset-{d}", .{i}), label, .{ .min_width = 26, .border = if (ctx.engine.s.preset == i + 1) theme.chip_on_border else null, .text = if (ctx.engine.s.preset == i + 1) theme.text_strong else theme.text_soft }, s)) {
-            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "preset {d}", .{i + 1}));
+    // --- Select
+    y = sectionTitle(ctx, x0, y, "Select");
+    {
+        const g = Grid.init(x0, x1, 3, s);
+        const quick = [_][2][]const u8{
+            .{ "all", "select all" },   .{ "protein", "select protein" }, .{ "ligand", "select ligand" },
+            .{ "solvent", "select solvent" }, .{ "nucleic", "select nucleic" },
+        };
+        y = commandGrid(ctx, "sel", x0, x1, y, 3, &quick) - (cell_h * s);
+        // chain ▾: a popup with one row per chain
+        const cx = g.x(5);
+        if (gridButton("##sel-chain", "chain", cx, y, g.cell_w, s)) _ = c.igOpenPopup_Str("##chain-menu", 0);
+        w.icon(c.igGetWindowDrawList(), .chevron_down, w.v2(cx + g.cell_w - 18 * s, y + (cell_h * s - 10 * s) / 2), 10 * s, theme.col32(theme.text_soft, 255), s);
+        c.igSetNextWindowPos(w.v2(cx, y + cell_h * s), c.ImGuiCond_Always, w.v2(0, 0));
+        c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(0, 2 * s));
+        c.igPushStyleColor_Vec4(c.ImGuiCol_PopupBg, theme.vec4(theme.panel_bg, 1));
+        c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.border, 1));
+        if (c.igBeginPopup("##chain-menu", c.ImGuiWindowFlags_NoMove)) {
+            var id_buf: [32]u8 = undefined;
+            var lb: [48]u8 = undefined;
+            var k: usize = 0;
+            for (scene.models.items, 0..) |m, mi| {
+                for (m.chains) |*ch| {
+                    const label = if (scene.models.items.len > 1) w.fmtZ(&lb, "#{d}/{s}", .{ mi + 1, ch.name() }) else w.fmtZ(&lb, "/{s}", .{ch.name()});
+                    if (w.button(w.fmtZ(&id_buf, "##chain-{d}", .{k}), label, .{ .pad_x = 10, .min_width = 120, .height = theme.bar_h, .rounding = 0, .align_x = 0, .bg_hover = theme.btn_hover_bg, .verbatim = true }, s)) {
+                        _ = ctx.engine.run(.gui, w.fmtZ(&cb, "select {s}", .{label}));
+                        c.igCloseCurrentPopup();
+                    }
+                    k += 1;
+                }
+            }
+            if (k == 0) {
+                c.igSetCursorPosX(c.igGetCursorPosX() + 10 * s);
+                w.textColored(theme.text_dim, "no chains");
+            }
+            c.igEndPopup();
         }
-        f.next();
-    }
-    f.place(26 * s);
-    if (w.button("##preset-add", "+", .{ .min_width = 26 }, s)) log.command(.gui, "preset save (not implemented)");
-    f.next();
-    y = f.end() + section_gap;
-
-    // Background: label, swatch, hex on one row
-    c.igSetCursorScreenPos(w.v2(x0, y + (18 * s - c.igGetTextLineHeight()) / 2));
-    w.textColored(theme.text_muted, "Background");
-    c.igSetCursorScreenPos(w.v2(c.igGetItemRectMax().x + 10 * s, y + 1 * s));
-    const bg: theme.Rgb = .{ .r = scene.view.bg[0], .g = scene.view.bg[1], .b = scene.view.bg[2] };
-    if (w.swatch("##bg-swatch", bg, 16, s)) {
-        st.picker.show("Background", "set bg ", scene.view.bg, w.v2(c.igGetItemRectMin().x, c.igGetItemRectMax().y + 6 * s));
-    }
-    c.igSetCursorScreenPos(w.v2(c.igGetItemRectMax().x + 10 * s, y + (18 * s - c.igGetTextLineHeight()) / 2));
-    w.pushFont(ctx.font_mono, theme.font_small);
-    var hb: [16]u8 = undefined;
-    w.textColored(theme.text_muted, w.fmtZ(&hb, "#{x:0>2}{x:0>2}{x:0>2}", .{ bg.r, bg.g, bg.b }));
-    w.popFont();
-    y += 18 * s + section_gap;
-
-    // Colored by
-    y = sectionLabel(x0, y, "Colored by", s);
-    f = Flow.init(x0, x1, y, s);
-    for (scheme_labels, 0..) |label, i| {
-        const on = if (st.scheme) |sc| @backingInt(sc) == i else false;
-        if (chipFlow(&f, w.fmtZ(&id_buf, "##scheme-{d}", .{i}), label, on, s)) {
-            const o = ctx.engine.run(.gui, scheme_commands[i]);
-            if (o.ok) st.scheme = @fromBackingInt(@intCast(i));
+        c.igPopStyleColor(2);
+        c.igPopStyleVar(1);
+        y += cell_h * s + gap;
+        if (lineField("##sel-spec", "/A:35-39", &st.spec_input, x0, y, x1 - x0, true, ctx)) {
+            const text = std.mem.trim(u8, std.mem.sliceTo(&st.spec_input, 0), " ");
+            if (text.len > 0) _ = ctx.engine.run(.gui, w.fmtZ(&cb, "select {s}", .{text}));
         }
+        y += cell_h * s;
     }
-    y = f.end() + section_gap;
+    y = sectionEnd(x0, x1, y, pad, s);
 
-    // Representation
-    const ts = targetState(scene);
-    const reprs = [_]struct { name: []const u8, bit: structure.Repr }{
-        .{ .name = "cartoon", .bit = .{ .cartoon = true } },
-        .{ .name = "sticks", .bit = .{ .sticks = true } },
-        .{ .name = "spheres", .bit = .{ .spheres = true } },
-        .{ .name = "ballstick", .bit = .{ .ballstick = true } },
-        .{ .name = "lines", .bit = .{ .lines = true } },
-        .{ .name = "surface", .bit = .{ .surface = true } },
-    };
-    y = sectionLabel(x0, y, "Representation", s);
-    f = Flow.init(x0, x1, y, s);
-    for (reprs, 0..) |rp, i| {
-        const on = ts.repr & @as(u8, @bitCast(rp.bit)) != 0;
-        if (chipFlow(&f, w.fmtZ(&id_buf, "##view-repr-{d}", .{i}), rp.name, on, s)) {
-            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "{s} {s}", .{ if (on) "hide" else "show", rp.name }));
-        }
+    // --- Show
+    y = sectionTitle(ctx, x0, y, "Show");
+    {
+        const g = Grid.init(x0, x1, 2, s);
+        const reprs = [_][]const u8{ "cartoon", "sticks", "spheres", "ballstick", "lines", "surface" };
+        for (reprs, 0..) |name, i| reprCell(ctx, name, g.x(i), g.y(y, i, s), g.cell_w);
+        y += g.height(reprs.len, s);
     }
-    y = f.end() + section_gap;
+    y = sectionEnd(x0, x1, y, pad, s);
 
-    // Effects
-    const effects = [_]struct { label: []const u8, key: []const u8, on: bool }{
-        .{ .label = "ambient occlusion", .key = "ao", .on = scene.view.ambient_occlusion },
-        .{ .label = "outline", .key = "outline", .on = scene.view.outline },
-        .{ .label = "depth cue", .key = "depthcue", .on = scene.view.depth_cue },
-        .{ .label = "shadows", .key = "shadows", .on = scene.view.shadows },
-    };
-    y = sectionLabel(x0, y, "Effects", s);
-    f = Flow.init(x0, x1, y, s);
-    for (effects, 0..) |e, i| {
-        if (chipFlow(&f, w.fmtZ(&id_buf, "##view-fx-{d}", .{i}), e.label, e.on, s)) {
-            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "set {s} {s}", .{ e.key, if (e.on) "off" else "on" }));
+    // --- Color
+    y = sectionTitle(ctx, x0, y, "Color");
+    {
+        c.igSetCursorScreenPos(w.v2(x0, y));
+        st.color_inline.drawInline(ctx.engine, ctx.font_mono, "color ", x1 - x0, s);
+        y = c.igGetCursorScreenPos().y + 2 * s;
+        y = subLabel(x0, y, "Colored by", s);
+        const by = [_][2][]const u8{
+            .{ "chain", "color bychain" },     .{ "element", "color byelement" }, .{ "hetero", "color byhetero" },
+            .{ "rainbow", "color rainbow" },   .{ "B-factor", "color bfactor" },  .{ "hydrophobic", "color hydrophobic" },
+        };
+        y = commandGrid(ctx, "by", x0, x1, y, 3, &by);
+        y = subLabel(x0, y + 10 * s, "Background", s);
+        const bg: theme.Rgb = .{ .r = scene.view.bg[0], .g = scene.view.bg[1], .b = scene.view.bg[2] };
+        c.igSetCursorScreenPos(w.v2(x0, y + (cell_h * s - 22 * s) / 2));
+        if (w.swatch("##bg-swatch", bg, 22, s)) {
+            st.picker.show("Background", "set bg ", scene.view.bg, w.v2(c.igGetItemRectMin().x, c.igGetItemRectMax().y + 6 * s));
         }
+        // the hex field follows the scene while it is not being edited; Enter applies it
+        if (!c.igIsItemActive()) {
+            var hb: [7]u8 = undefined;
+            const hex = color_mod.hex(&hb, scene.view.bg);
+            if (!std.mem.eql(u8, std.mem.sliceTo(&st.bg_hex, 0), hex)) {
+                @memset(&st.bg_hex, 0);
+                @memcpy(st.bg_hex[0..hex.len], hex);
+            }
+        }
+        if (lineField("##bg-hex", "#000000", &st.bg_hex, x0 + 30 * s, y, x1 - x0 - 30 * s, true, ctx)) {
+            if (color_mod.parse(std.mem.sliceTo(&st.bg_hex, 0)) != null) _ = ctx.engine.run(.gui, w.fmtZ(&cb, "set bg {s}", .{std.mem.sliceTo(&st.bg_hex, 0)}));
+        }
+        y += cell_h * s;
     }
-    y = f.end() + section_gap;
+    y = sectionEnd(x0, x1, y, pad, s);
 
-    // Projection
-    y = sectionLabel(x0, y, "Projection", s);
-    f = Flow.init(x0, x1, y, s);
-    const projections = [_][]const u8{ "perspective", "orthographic" };
-    for (projections, 0..) |it, i| {
-        const on = scene.camera.ortho == (i == 1);
-        if (chipFlow(&f, w.fmtZ(&id_buf, "##view-proj-{d}", .{i}), it, on, s) and !on) {
-            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "set projection {s}", .{it}));
+    // --- Label
+    y = sectionTitle(ctx, x0, y, "Label");
+    {
+        const items = [_][2][]const u8{ .{ "atoms", "label atoms" }, .{ "residues", "label residues" }, .{ "off", "label off" } };
+        y = commandGrid(ctx, "lab", x0, x1, y, 3, &items) + gap;
+        if (lineField("##lab-text", "custom text\u{2026}", &st.text_input, x0, y, x1 - x0, false, ctx)) {
+            const text = std.mem.trim(u8, std.mem.sliceTo(&st.text_input, 0), " ");
+            if (text.len > 0 and ctx.engine.run(.gui, w.fmtZ(&cb, "label text \"{s}\"", .{text})).ok) @memset(&st.text_input, 0);
         }
+        y += cell_h * s;
     }
-    y = f.end() + section_gap;
+    y = sectionEnd(x0, x1, y, pad, s);
 
-    // Quality
-    y = sectionLabel(x0, y, "Quality", s);
-    f = Flow.init(x0, x1, y, s);
-    const qualities = [_][]const u8{ "low", "medium", "high" };
-    for (qualities, 0..) |it, i| {
-        const on = @backingInt(scene.view.quality) == i;
-        if (chipFlow(&f, w.fmtZ(&id_buf, "##view-q-{d}", .{i}), it, on, s) and !on) {
-            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "set quality {s}", .{it}));
+    // --- Effects (toggles: the button flips the current state; "none" clears all)
+    y = sectionTitle(ctx, x0, y, "Effects");
+    {
+        const v = scene.view;
+        var any_glow = false;
+        for (scene.models.items) |m| {
+            for (m.atom_glow) |gl| if (gl > 0) {
+                any_glow = true;
+                break;
+            };
+            if (any_glow) break;
         }
+        const items = [_][2][]const u8{
+            .{ "occlusion", if (v.ambient_occlusion) "set ao off" else "set ao on" },
+            .{ "outline", if (v.outline) "set outline off" else "set outline on" },
+            .{ "depth cue", if (v.depth_cue) "set depthcue off" else "set depthcue on" },
+            .{ "shadows", if (v.shadows) "set shadows off" else "set shadows on" },
+            .{ "glow", if (any_glow) "glow off" else "glow" },
+            .{ "none", if (any_glow) "set ao off; set outline off; set depthcue off; set shadows off; glow off" else "set ao off; set outline off; set depthcue off; set shadows off" },
+        };
+        y = commandGrid(ctx, "fx", x0, x1, y, 3, &items);
+        y = subLabel(x0, y + 10 * s, "Quality", s);
+        const q = [_][2][]const u8{ .{ "low", "set quality low" }, .{ "medium", "set quality medium" }, .{ "high", "set quality high" } };
+        y = commandGrid(ctx, "q", x0, x1, y, 3, &q);
     }
-    y = f.end() + section_gap;
+    y = sectionEnd(x0, x1, y, pad, s);
 
-    // Labels
-    y = sectionLabel(x0, y, "Labels", s);
-    f = Flow.init(x0, x1, y, s);
-    const labels = [_]struct { label: []const u8, on: bool }{
-        .{ .label = "residues", .on = ts.label_res },
-        .{ .label = "atoms", .on = ts.label_atom },
-        .{ .label = "off", .on = !ts.label_res and !ts.label_atom },
-    };
-    for (labels, 0..) |it, i| {
-        if (chipFlow(&f, w.fmtZ(&id_buf, "##view-lab-{d}", .{i}), it.label, it.on, s)) {
-            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "label {s}", .{it.label}));
-        }
+    // --- Projection
+    y = sectionTitle(ctx, x0, y, "Projection");
+    {
+        const items = [_][2][]const u8{ .{ "perspective", "set projection perspective" }, .{ "orthographic", "set projection orthographic" } };
+        y = commandGrid(ctx, "proj", x0, x1, y, 2, &items);
     }
-    c.igSetCursorScreenPos(w.v2(x0, f.end()));
-    c.igDummy(w.v2(0, section_gap));
+    c.igSetCursorScreenPos(w.v2(x0, y));
+    c.igDummy(w.v2(0, pad));
 }
+
+/// Space below a section and a rule across the dock. Returns the y of the next title.
+fn sectionEnd(x0: f32, x1: f32, y: f32, pad: f32, s: f32) f32 {
+    w.hline(x0 - pad, x1 + pad, y + 12 * s, theme.border);
+    return y + 12 * s + 1 + 10 * s;
+}
+
 
 /// ".row": name (mono) over a muted description, an action button at the right. Hover tints the row.
 fn drawListRows(ctx: *Context, rows: []const [3][]const u8, action: []const u8) void {

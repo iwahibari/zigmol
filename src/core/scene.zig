@@ -72,10 +72,23 @@ pub const Measure = struct {
     value: f32,
 };
 
+/// A free text label placed at a point (`label text "…"`), drawn like a measurement value.
+pub const TextLabel = struct {
+    pos: [3]f32,
+    buf: [64]u8 = @splat(0),
+    len: u8 = 0,
+
+    pub fn text(self: *const TextLabel) []const u8 {
+        return self.buf[0..self.len];
+    }
+};
+
 pub const Scene = struct {
     gpa: std.mem.Allocator,
     models: std.ArrayList(*Structure) = .empty,
     measures: std.ArrayList(Measure) = .empty,
+    /// Free text labels; rebuilt with the measurements (dirty.measures).
+    texts: std.ArrayList(TextLabel) = .empty,
     camera: Camera = .{},
     view: ViewSettings = .{},
     dirty: Dirty = .{},
@@ -95,6 +108,23 @@ pub const Scene = struct {
         }
         self.models.deinit(self.gpa);
         self.measures.deinit(self.gpa);
+        self.texts.deinit(self.gpa);
+    }
+
+    /// Place `text` (truncated to 64 bytes) at `pos`.
+    pub fn addText(self: *Scene, pos: [3]f32, text: []const u8) !void {
+        var tl: TextLabel = .{ .pos = pos };
+        tl.len = @intCast(@min(text.len, tl.buf.len));
+        @memcpy(tl.buf[0..tl.len], text[0..tl.len]);
+        try self.texts.append(self.gpa, tl);
+        self.dirty.measures = true;
+    }
+
+    pub fn clearTexts(self: *Scene) usize {
+        const n = self.texts.items.len;
+        self.texts.clearRetainingCapacity();
+        if (n > 0) self.dirty.measures = true;
+        return n;
     }
 
     /// Recompute every measurement's value from the current coordinates (trajectory frames).
@@ -195,6 +225,7 @@ pub const Scene = struct {
         }
         self.models.clearRetainingCapacity();
         self.measures.clearRetainingCapacity();
+        self.texts.clearRetainingCapacity();
         self.dirty.measures = true;
         self.dirty.models = true;
     }
