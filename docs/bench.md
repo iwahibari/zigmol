@@ -12,8 +12,9 @@
 | 3J3Q ピーク RSS（/usr/bin/time） | 528 MB | 510 MB | −8 B/原子 |
 | 1AON の cartoon | 表示を 285 ms 止める | ワーカーで作って差し替え | 5,000 残基以上は cartoon を後から |
 
-ベースライン: docs/bench_baseline.json（tools/bench_check.py）。この時点の値: 1CRN 0.57 ms / 1,753 fps、1AON 2.88 ms / 342 fps
-（cartoon＋sticks、RSS 206 MB）、3J3Q 読み込み→描画 0.84 s、RSS 241 MB。
+ベースライン: docs/bench_baseline.json（tools/bench_check.py）。この時点の値: 1CRN 0.56 ms / 1,770 fps（RSS 94 MB）、
+1AON 2.94 ms / 340 fps（cartoon＋sticks、RSS 98 MB。再生 100 フレームは 2.80 ms、RSS 205 MB）、3J3Q 読み込み→描画 0.85 s、
+27.4 ms/フレーム、RSS 241 MB。
 
 ## 2 スケール AO と 8 近傍の輪郭（2026-12-02）
 

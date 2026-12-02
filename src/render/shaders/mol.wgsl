@@ -356,7 +356,8 @@ struct MeshVary {
     @builtin(position) pos: vec4<f32>,
     @location(0) n: vec3<f32>,
     @location(1) vpos: vec3<f32>,
-    @location(2) @interpolate(flat) color: vec4<f32>,
+    // interpolated, so surface patches of different atoms blend instead of stepping (R7)
+    @location(2) color: vec4<f32>,
     @location(3) @interpolate(flat) atom_id: u32,
 };
 
