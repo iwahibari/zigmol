@@ -6,6 +6,7 @@ const engine_mod = @import("../cmd/engine.zig");
 const Engine = engine_mod.Engine;
 const commands = @import("../cmd/commands.zig");
 const elements = @import("../core/elements.zig");
+const math = @import("../render/math.zig");
 const Scene = @import("../core/scene.zig").Scene;
 const spec = @import("../cmd/spec.zig");
 const structure = @import("../core/structure.zig");
@@ -117,6 +118,11 @@ pub const all = [_]Tool{
         .schema = "{\"type\":\"object\",\"properties\":{\"spec\":{\"type\":\"string\",\"description\":\"atom specifier, e.g. \\\"ligand\\\", \\\"/A:40-60@CA\\\"\"},\"limit\":{\"type\":\"integer\"}},\"required\":[\"spec\"]}",
     },
     .{
+        .name = "check_framing",
+        .description = "Numbers about how a set of atoms sits in the current view: how many of its atoms are on screen, the bounding box as fractions of the view (origin top-left), the fraction of the view it covers, how many of its atom centers are actually visible (not hidden behind other atoms or surfaces), what hides them (residues in front, most frequent first) and a suggested fix. Use it after `view`/`turn`/`zoom` instead of looking at an image, and before rendering a figure of a site or ligand.",
+        .schema = "{\"type\":\"object\",\"properties\":{\"spec\":{\"type\":\"string\",\"description\":\"atoms to check (default: the selection, else everything)\"}}}",
+    },
+    .{
         .name = "get_command_help",
         .description = "Syntax help generated from the command registry: all commands, or one command in detail.",
         .schema = "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"command name (omit for the overview)\"}}}",
@@ -136,10 +142,23 @@ pub const Host = struct {
     capture: ?*const fn (ctx: ?*anyopaque, gpa: std.mem.Allocator, w: u32, h: u32) anyerror!png.Image = null,
     /// Write the view to an image file (render_to_file); null without a GPU.
     render_file: ?*const fn (ctx: ?*anyopaque, path: []const u8, w: u32, h: u32, transparent: bool, supersample: u32) anyerror!void = null,
+    /// The view's atom-id buffer and matrices (check_framing); null without a GPU.
+    framing: ?*const fn (ctx: ?*anyopaque, gpa: std.mem.Allocator) anyerror!PickFrame = null,
     /// Append the tab list as JSON objects (list_tabs); null when there is one session only.
     tabs: ?*const fn (ctx: ?*anyopaque, js: *std.json.Stringify) anyerror!void = null,
     /// Which log source the commands are attributed to.
     source: @import("../log.zig").Source = .chat,
+};
+
+/// What the renderer drew where: one id per framebuffer pixel (0 = nothing, else global atom
+/// id + 1), the 3D view's rectangle inside it (x, y, w, h) and the camera matrices used.
+pub const PickFrame = struct {
+    ids: []u32,
+    width: u32,
+    height: u32,
+    rect: [4]u32,
+    view: math.Mat4,
+    proj: math.Mat4,
 };
 
 pub const Result = struct {
@@ -360,6 +379,33 @@ pub fn call(host: Host, gpa: std.mem.Allocator, name: []const u8, args_json: []c
         js.endObject() catch return error.OutOfMemory;
         return .{ .json = try aw.toOwnedSlice() };
     }
+    if (std.mem.eql(u8, name, "check_framing")) {
+        const framing = host.framing orelse return errorResult(gpa, "no GPU available for check_framing");
+        const models = host.scene.models.items;
+        if (models.len == 0) return errorResult(gpa, "no structure is open");
+        var text: []const u8 = if (obj.get("spec")) |sp| (if (sp == .string) sp.string else "") else "";
+        if (text.len == 0) {
+            var any_sel = false;
+            for (models) |m| any_sel = any_sel or m.selected.count() > 0;
+            text = if (any_sel) "sel" else "all";
+        }
+        const set = switch (try parseSet(gpa, arena, models, text)) {
+            .set => |st| st,
+            .failure => |r| {
+                aw.deinit();
+                return r;
+            },
+        };
+        const frame = framing(host.capture_ctx, gpa) catch |e| {
+            aw.deinit();
+            const msg = try std.fmt.allocPrint(gpa, "framing failed: {s}", .{@errorName(e)});
+            defer gpa.free(msg);
+            return errorResult(gpa, msg);
+        };
+        defer gpa.free(frame.ids);
+        writeFraming(&js, arena, models, set, text, frame) catch return error.OutOfMemory;
+        return .{ .json = try aw.toOwnedSlice() };
+    }
     if (std.mem.eql(u8, name, "get_atoms")) {
         const limit: usize = if (obj.get("limit")) |l| (if (l == .integer and l.integer > 0) @intCast(l.integer) else 500) else 500;
         const text: []const u8 = if (obj.get("spec")) |sp| (if (sp == .string) sp.string else "") else "";
@@ -505,6 +551,139 @@ fn parseSet(gpa: std.mem.Allocator, arena: std.mem.Allocator, models: []const *s
         return .{ .failure = try errorResult(gpa, msg) };
     }
     return .{ .set = try spec.evaluate(arena, models, parsed) };
+}
+
+/// check_framing: project the set's atoms with the frame's matrices, count what is on screen,
+/// look each centre up in the id buffer to see whether the set itself is drawn there, and
+/// tally the residues that cover it.
+fn writeFraming(js: *std.json.Stringify, arena: std.mem.Allocator, models: []const *structure.Structure, set: spec.Set, text: []const u8, frame: PickFrame) !void {
+    const rx: f32 = @floatFromInt(frame.rect[0]);
+    const ry: f32 = @floatFromInt(frame.rect[1]);
+    const rw: f32 = @floatFromInt(@max(frame.rect[2], 1));
+    const rh: f32 = @floatFromInt(@max(frame.rect[3], 1));
+    const vp = math.mul(frame.proj, frame.view);
+    // global id of (model, atom) = atoms of the models before it + atom
+    var bases = try arena.alloc(u32, models.len);
+    var acc: u32 = 0;
+    for (models, 0..) |m, i| {
+        bases[i] = acc;
+        acc += @intCast(m.atomCount());
+    }
+    var total: usize = 0;
+    var on_screen: usize = 0;
+    var visible: usize = 0;
+    var x0: f32 = 1;
+    var y0: f32 = 1;
+    var x1: f32 = 0;
+    var y1: f32 = 0;
+    // residues hiding the set's atom centres: (model, residue) -> count
+    const Cover = struct { model: u32, residue: u32, n: u32 };
+    var covers: std.ArrayList(Cover) = .empty;
+    for (models, 0..) |m, mi| {
+        const xyz = m.coords();
+        var it = set.masks[mi].iterator(.{});
+        while (it.next()) |i| {
+            total += 1;
+            const p = math.transformPoint4(vp, .{ xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2] });
+            if (p[3] <= 0) continue;
+            const nx = p[0] / p[3];
+            const ny = p[1] / p[3];
+            // fractions of the view, origin top-left
+            const fx = (nx + 1) / 2;
+            const fy = (1 - ny) / 2;
+            if (fx < 0 or fx > 1 or fy < 0 or fy > 1) continue;
+            on_screen += 1;
+            x0 = @min(x0, fx);
+            y0 = @min(y0, fy);
+            x1 = @max(x1, fx);
+            y1 = @max(y1, fy);
+            const px: u32 = @intFromFloat(@min(rx + fx * rw, @as(f32, @floatFromInt(frame.width - 1))));
+            const py: u32 = @intFromFloat(@min(ry + fy * rh, @as(f32, @floatFromInt(frame.height - 1))));
+            const id = frame.ids[@as(usize, py) * frame.width + px];
+            if (id == 0) {
+                // nothing drawn there: the atom is hidden (cartoon-only) or its own pixel missed; count as unseen
+                continue;
+            }
+            const g = id - 1;
+            // which model holds the global id
+            var cm: usize = models.len;
+            for (models, 0..) |_, k| if (g >= bases[k] and (k + 1 == models.len or g < bases[k + 1])) {
+                cm = k;
+                break;
+            };
+            if (cm == models.len) continue;
+            const atom = g - bases[cm];
+            if (atom < set.masks[cm].bit_length and set.masks[cm].isSet(atom)) {
+                visible += 1;
+            } else {
+                const ri = models[cm].atom_residue[atom];
+                var found = false;
+                for (covers.items) |*cv| if (cv.model == cm and cv.residue == ri) {
+                    cv.n += 1;
+                    found = true;
+                    break;
+                };
+                if (!found) try covers.append(arena, .{ .model = @intCast(cm), .residue = ri, .n = 1 });
+            }
+        }
+    }
+    const coverage: f32 = if (on_screen > 0) (x1 - x0) * (y1 - y0) else 0;
+    const visible_frac: f32 = if (on_screen > 0) @as(f32, @floatFromInt(visible)) / @as(f32, @floatFromInt(on_screen)) else 0;
+    std.mem.sort(Cover, covers.items, {}, struct {
+        fn lt(_: void, a: Cover, b: Cover) bool {
+            return a.n > b.n;
+        }
+    }.lt);
+    try js.beginObject();
+    try js.objectField("spec");
+    try js.write(text);
+    try js.objectField("atoms");
+    try js.write(total);
+    try js.objectField("on_screen");
+    try js.write(on_screen);
+    if (on_screen > 0) {
+        try js.objectField("bbox");
+        try js.write([4]f32{ x0, y0, x1, y1 });
+        try js.objectField("center");
+        try js.write([2]f32{ (x0 + x1) / 2, (y0 + y1) / 2 });
+    }
+    try js.objectField("coverage");
+    try js.write(coverage);
+    try js.objectField("visible_fraction");
+    try js.write(visible_frac);
+    try js.objectField("hidden_by");
+    try js.beginArray();
+    for (covers.items, 0..) |cv, k| {
+        if (k >= 6) break;
+        var buf: [64]u8 = undefined;
+        try js.beginObject();
+        try js.objectField("residue");
+        try js.write(spec.residueSpec(&buf, cv.model, models[cv.model], cv.residue));
+        try js.objectField("name");
+        try js.write(models[cv.model].residues[cv.residue].compId());
+        try js.objectField("atoms_covered");
+        try js.write(cv.n);
+        try js.endObject();
+    }
+    try js.endArray();
+    try js.objectField("suggestion");
+    if (total == 0) {
+        try js.write("the specifier matches no atoms");
+    } else if (on_screen < total) {
+        var buf: [160]u8 = undefined;
+        try js.write(std.fmt.bufPrint(&buf, "{d} of {d} atoms are outside the view: run `view {s}` (then `zoom 0.9` for margin)", .{ total - on_screen, total, text }) catch "run view");
+    } else if (coverage < 0.04) {
+        var buf: [160]u8 = undefined;
+        try js.write(std.fmt.bufPrint(&buf, "the target is small ({d:.0}% of the view): `view {s}; zoom 0.8` brings it closer", .{ coverage * 100, text }) catch "zoom in");
+    } else if (visible_frac < 0.5) {
+        try js.write("most of the target is hidden: hide or make transparent what is in front (see hidden_by), or turn the view (`turn y 90`) and check again");
+    } else if (@abs((x0 + x1) / 2 - 0.5) > 0.25 or @abs((y0 + y1) / 2 - 0.5) > 0.25) {
+        var buf: [160]u8 = undefined;
+        try js.write(std.fmt.bufPrint(&buf, "the target is off-centre: `view center {s}` moves it to the middle", .{text}) catch "center it");
+    } else {
+        try js.write("framing looks fine");
+    }
+    try js.endObject();
 }
 
 /// get_atoms: one object per atom with the fields an agent needs to reason numerically.
@@ -1027,6 +1206,9 @@ test "tools run against a headless engine" {
     var cap = try call(host, gpa, "capture_view", "{}");
     defer cap.deinit(gpa);
     try std.testing.expect(cap.is_error);
+    var fr = try call(host, gpa, "check_framing", "{\"spec\":\"ligand\"}");
+    defer fr.deinit(gpa);
+    try std.testing.expect(fr.is_error and std.mem.indexOf(u8, fr.json, "no GPU") != null);
 
     var view = try call(host, gpa, "set_view", "{\"distance\":42.5,\"rotation\":[0,1,0,0],\"orthographic\":true}");
     defer view.deinit(gpa);

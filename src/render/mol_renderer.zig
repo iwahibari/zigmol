@@ -138,9 +138,14 @@ pub const MolRenderer = struct {
     extras: [3]ExtraMesh = .{ .{}, .{}, .{} },
     pick_tex: c.WGPUTexture = null,
     pick_view: c.WGPUTextureView = null,
+    /// Own depth target for the pick passes (headless runs have no swapchain depth).
+    pick_depth_tex: c.WGPUTexture = null,
+    pick_depth_view: c.WGPUTextureView = null,
     pick_w: u32 = 0,
     pick_h: u32 = 0,
     pick_buf: c.WGPUBuffer = null,
+    /// pickAll: leave see-through surfaces out of the id buffer (they do not hide anything).
+    pick_through_alpha: bool = false,
     style: Style = .{},
     /// Cartoon generation options (set by the app from the view settings before uploads).
     cartoon_opts: cartoon.Options = .{},
@@ -603,7 +608,7 @@ pub const MolRenderer = struct {
                 c.wgpuRenderPassEncoderSetIndexBuffer(pass, m.mesh_ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(m.mesh_ib));
                 c.wgpuRenderPassEncoderDrawIndexed(pass, m.mesh_index_count, 1, 0, 0, 0);
             }
-            if (m.surf_index_count > 0 and !(m.surf_alpha and mode != .pick)) {
+            if (m.surf_index_count > 0 and !(m.surf_alpha and (mode != .pick or self.pick_through_alpha))) {
                 c.wgpuRenderPassEncoderSetPipeline(pass, pipe_mesh);
                 c.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, m.surf_vb, 0, c.wgpuBufferGetSize(m.surf_vb));
                 c.wgpuRenderPassEncoderSetIndexBuffer(pass, m.surf_ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(m.surf_ib));
@@ -706,17 +711,30 @@ pub const MolRenderer = struct {
     fn releasePickTargets(self: *MolRenderer) void {
         if (self.pick_view != null) c.wgpuTextureViewRelease(self.pick_view);
         if (self.pick_tex != null) c.wgpuTextureRelease(self.pick_tex);
+        if (self.pick_depth_view != null) c.wgpuTextureViewRelease(self.pick_depth_view);
+        if (self.pick_depth_tex != null) c.wgpuTextureRelease(self.pick_depth_tex);
         if (self.pick_buf != null) c.wgpuBufferRelease(self.pick_buf);
         self.pick_view = null;
         self.pick_tex = null;
+        self.pick_depth_view = null;
+        self.pick_depth_tex = null;
         self.pick_buf = null;
     }
 
-    fn ensurePickTargets(self: *MolRenderer) !void {
-        const w = self.gpu.width;
-        const h = self.gpu.height;
+    fn ensurePickTargets(self: *MolRenderer, w: u32, h: u32) !void {
+        if (w == 0 or h == 0) return error.EmptyViewport;
         if (self.pick_tex != null and self.pick_w == w and self.pick_h == h) return;
         self.releasePickTargets();
+        self.pick_depth_tex = c.wgpuDeviceCreateTexture(self.gpu.device, &.{
+            .label = gpu_mod.str("pick depth"),
+            .usage = c.WGPUTextureUsage_RenderAttachment,
+            .dimension = c.WGPUTextureDimension_2D,
+            .size = .{ .width = w, .height = h, .depthOrArrayLayers = 1 },
+            .format = gpu_mod.Gpu.depth_format,
+            .mipLevelCount = 1,
+            .sampleCount = 1,
+        }) orelse return error.Texture;
+        self.pick_depth_view = c.wgpuTextureCreateView(self.pick_depth_tex, null);
         self.pick_tex = c.wgpuDeviceCreateTexture(self.gpu.device, &.{
             .label = gpu_mod.str("pick"),
             .usage = c.WGPUTextureUsage_RenderAttachment | c.WGPUTextureUsage_CopySrc,
@@ -744,7 +762,7 @@ pub const MolRenderer = struct {
     /// order; see Scene.locateAtom) or null. Synchronous (used on click).
     pub fn pick(self: *MolRenderer, camera: *const Camera, rect: Rect, px: u32, py: u32) !?u32 {
         if (px >= self.gpu.width or py >= self.gpu.height) return null;
-        try self.ensurePickTargets();
+        try self.ensurePickTargets(self.gpu.width, self.gpu.height);
         self.writeUniforms(camera, rect, null);
         const encoder = c.wgpuDeviceCreateCommandEncoder(self.gpu.device, &.{ .label = gpu_mod.str("pick") });
         const color: c.WGPURenderPassColorAttachment = .{
@@ -755,7 +773,7 @@ pub const MolRenderer = struct {
             .clearValue = .{ .r = 0, .g = 0, .b = 0, .a = 0 },
         };
         const depth: c.WGPURenderPassDepthStencilAttachment = .{
-            .view = self.gpu.depth_view,
+            .view = self.pick_depth_view,
             .depthLoadOp = c.WGPULoadOp_Clear,
             .depthStoreOp = c.WGPUStoreOp_Discard,
             .depthClearValue = 1.0,
@@ -804,6 +822,71 @@ pub const MolRenderer = struct {
         if (dump_buf != null) self.dumpPick(dump_buf, dump_bpr) catch |e| log.err("pick dump failed: {s}", .{@errorName(e)});
         if (id == 0) return null;
         return id - 1;
+    }
+
+    /// Render atom ids for the whole framebuffer and read them back: one u32 per pixel
+    /// (row-major, `pick_w` × `pick_h`), 0 = nothing, else global atom id + 1. gpa-owned.
+    /// Used by the check_framing tool to tell which atoms of a selection are actually visible.
+    pub fn pickAll(self: *MolRenderer, gpa: std.mem.Allocator, camera: *const Camera, rect: Rect, width: u32, height: u32) !struct { ids: []u32, width: u32, height: u32 } {
+        try self.ensurePickTargets(width, height);
+        self.writeUniforms(camera, rect, null);
+        self.pick_through_alpha = true;
+        defer self.pick_through_alpha = false;
+        const encoder = c.wgpuDeviceCreateCommandEncoder(self.gpu.device, &.{ .label = gpu_mod.str("pick all") });
+        const color: c.WGPURenderPassColorAttachment = .{
+            .view = self.pick_view,
+            .depthSlice = c.WGPU_DEPTH_SLICE_UNDEFINED,
+            .loadOp = c.WGPULoadOp_Clear,
+            .storeOp = c.WGPUStoreOp_Store,
+            .clearValue = .{ .r = 0, .g = 0, .b = 0, .a = 0 },
+        };
+        const depth: c.WGPURenderPassDepthStencilAttachment = .{
+            .view = self.pick_depth_view,
+            .depthLoadOp = c.WGPULoadOp_Clear,
+            .depthStoreOp = c.WGPUStoreOp_Discard,
+            .depthClearValue = 1.0,
+            .stencilLoadOp = c.WGPULoadOp_Undefined,
+            .stencilStoreOp = c.WGPUStoreOp_Undefined,
+        };
+        const pass = c.wgpuCommandEncoderBeginRenderPass(encoder, &.{ .label = gpu_mod.str("pick all"), .colorAttachmentCount = 1, .colorAttachments = &color, .depthStencilAttachment = &depth });
+        self.drawModels(pass, rect, .pick);
+        c.wgpuRenderPassEncoderEnd(pass);
+        c.wgpuRenderPassEncoderRelease(pass);
+        const bpr: u32 = (self.pick_w * 4 + 255) / 256 * 256;
+        const size: usize = @as(usize, bpr) * self.pick_h;
+        const buf = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("pick all readback"), .usage = c.WGPUBufferUsage_MapRead | c.WGPUBufferUsage_CopyDst, .size = size }) orelse return error.Buffer;
+        defer c.wgpuBufferRelease(buf);
+        const src: c.WGPUTexelCopyTextureInfo = .{ .texture = self.pick_tex, .mipLevel = 0, .origin = .{}, .aspect = c.WGPUTextureAspect_All };
+        const dst: c.WGPUTexelCopyBufferInfo = .{ .layout = .{ .offset = 0, .bytesPerRow = bpr, .rowsPerImage = self.pick_h }, .buffer = buf };
+        c.wgpuCommandEncoderCopyTextureToBuffer(encoder, &src, &dst, &.{ .width = self.pick_w, .height = self.pick_h, .depthOrArrayLayers = 1 });
+        const cmd = c.wgpuCommandEncoderFinish(encoder, null);
+        c.wgpuCommandEncoderRelease(encoder);
+        c.wgpuQueueSubmit(self.gpu.queue, 1, &cmd);
+        c.wgpuCommandBufferRelease(cmd);
+
+        var mapped: struct { done: bool = false, ok: bool = false } = .{};
+        _ = c.wgpuBufferMapAsync(buf, c.WGPUMapMode_Read, 0, size, .{
+            .mode = c.WGPUCallbackMode_AllowProcessEvents,
+            .callback = struct {
+                fn cb(status: c.WGPUMapAsyncStatus, _: c.WGPUStringView, ud1: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+                    const mm: *@TypeOf(mapped) = @ptrCast(@alignCast(ud1));
+                    mm.ok = status == c.WGPUMapAsyncStatus_Success;
+                    mm.done = true;
+                }
+            }.cb,
+            .userdata1 = &mapped,
+        });
+        var spins: u32 = 0;
+        while (!mapped.done and spins < 1000) : (spins += 1) _ = c.wgpuDevicePoll(self.gpu.device, 1, null);
+        if (!mapped.ok) return error.MapFailed;
+        defer c.wgpuBufferUnmap(buf);
+        const ptr: [*]const u8 = @ptrCast(c.wgpuBufferGetConstMappedRange(buf, 0, size) orelse return error.MapFailed);
+        const ids = try gpa.alloc(u32, @as(usize, self.pick_w) * self.pick_h);
+        for (0..self.pick_h) |y| {
+            const row: [*]const u32 = @ptrCast(@alignCast(ptr + y * bpr));
+            @memcpy(ids[y * self.pick_w .. (y + 1) * self.pick_w], row[0..self.pick_w]);
+        }
+        return .{ .ids = ids, .width = self.pick_w, .height = self.pick_h };
     }
 
     fn dumpPick(self: *MolRenderer, buf: c.WGPUBuffer, bpr: u32) !void {

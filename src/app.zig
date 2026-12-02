@@ -252,6 +252,8 @@ pub const App = struct {
     state: layout.State = .{},
     headless: bool = false,
     /// Size of the 3D view in pixels as of the last frame (aspect for `save` without height).
+    view_x: u32 = 0,
+    view_y: u32 = 0,
     view_w: u32 = 0,
     view_h: u32 = 0,
     /// UI scale the label quads were built for.
@@ -477,7 +479,31 @@ pub const App = struct {
 
     /// Tool execution context for the bridge (chat worker and MCP connections).
     fn toolHost(self: *App) tools.Host {
-        return .{ .engine = &self.engine, .scene = self.scene, .capture_ctx = self, .capture = captureForTools, .render_file = renderFileForTools, .tabs = tabsForTools, .source = .chat };
+        return .{ .engine = &self.engine, .scene = self.scene, .capture_ctx = self, .capture = captureForTools, .render_file = renderFileForTools, .framing = framingForTools, .tabs = tabsForTools, .source = .chat };
+    }
+
+    /// check_framing: the id buffer of the view as drawn now, with the matrices that placed it.
+    fn framingForTools(ctx: ?*anyopaque, gpa: std.mem.Allocator) anyerror!tools.PickFrame {
+        const self: *App = @ptrCast(@alignCast(ctx));
+        try self.syncRenderer();
+        self.waitSurfaces();
+        self.waitCartoons();
+        // the window's framebuffer with the 3D view inside it; headless: the --size image
+        const size = if (self.headless) self.resolveImageSize(0, 0) else [2]u32{ self.gpu.width, self.gpu.height };
+        const rect: RenderRect = if (self.view_w > 0 and !self.headless)
+            .{ .x = self.view_x, .y = self.view_y, .w = self.view_w, .h = self.view_h }
+        else
+            .{ .x = 0, .y = 0, .w = size[0], .h = size[1] };
+        const cam = &self.scene.camera;
+        const picked = try self.renderer.pickAll(gpa, cam, rect, size[0], size[1]);
+        return .{
+            .ids = picked.ids,
+            .width = picked.width,
+            .height = picked.height,
+            .rect = .{ rect.x, rect.y, rect.w, rect.h },
+            .view = cam.viewMatrix(),
+            .proj = cam.projMatrix(@as(f32, @floatFromInt(@max(rect.w, 1))) / @as(f32, @floatFromInt(@max(rect.h, 1)))),
+        };
     }
 
     fn renderFileForTools(ctx: ?*anyopaque, path: []const u8, w: u32, h: u32, transparent: bool, supersample: u32) anyerror!void {
@@ -1814,6 +1840,8 @@ pub const App = struct {
         const bg = self.scene.view.bg;
         const bgf = [4]f32{ toLinear(bg[0]), toLinear(bg[1]), toLinear(bg[2]), 1 };
         const rect = self.viewRectPx(&ctx, fb_scale);
+        self.view_x = rect.x;
+        self.view_y = rect.y;
         self.view_w = rect.w;
         self.view_h = rect.h;
         try self.post.ensure(rect.w, rect.h);
