@@ -302,13 +302,13 @@ fn fs_composite(in: Vary) -> @location(0) vec4<f32> {
         // Light emitted by the glowing atoms: a bright core (tight blur) and a wide skirt.
         // Dark background: added as light (and the object itself brightens). Light background:
         // the light cannot brighten white, so it shows as a saturated aura of the hue.
-        let light = (tight.rgb * 0.7 + wide.rgb * 0.5) * u.glow.y;
-        let cov = clamp((tight.a * 0.7 + wide.a * 0.5) * u.glow.y, 0.0, 1.0);
+        let light = (tight.rgb * 0.5 + wide.rgb * 0.35) * u.glow.y;
+        let cov = clamp((tight.a * 0.5 + wide.a * 0.35) * u.glow.y, 0.0, 1.0);
         if (cov > 0.003) {
             let lum = dot(u.bg.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
             let added = vec3<f32>(1.0) - (vec3<f32>(1.0) - col) * exp(-light * 1.1); // soft additive, never clips
             let hue = light / max(max(light.r, max(light.g, light.b)), 1e-3);
-            let aura = mix(col, hue * 0.9, cov * 0.65);
+            let aura = mix(col, hue * 0.9, cov * 0.5);
             col = mix(added, aura, smoothstep(0.25, 0.6, lum));
             alpha = max(alpha, cov);
         }
