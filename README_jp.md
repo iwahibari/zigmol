@@ -12,7 +12,7 @@ English: [README.md](README.md)
 - 選択中心の操作: `select` → `color` / `show` / `label`、sequence パネルと 3D の双方向選択
 - 解析: 距離・角度・二面角、水素結合、接触、重ね合わせ（RMSD）、SASA（[zsasa](https://github.com/N283T/zsasa)）
 - トラジェクトリ（DCD・XTC・NetCDF）の再生と動画書き出し
-- 画像（任意解像度・透過、凡例とスケールバー付き）、動画（GIF / APNG / MP4。ターンテーブル・ロック・キーフレーム・トラジェクトリ）、対話的な HTML、セッションの保存
+- 画像（任意解像度・透過、凡例・スケールバー・キャプション付き）、動画（GIF / APNG / MP4。ターンテーブル・ロック・キーフレーム・トラジェクトリ）、対話的な HTML、セッション、再生できるコマンドスクリプト（.zmc）の保存
 - チャット（Claude / OpenAI 互換 / GitHub Copilot / Claude Code）と MCP サーバー（`zigmol mcp`）
 - WASM プラグイン（サンドボックス、権限承認）
 
@@ -72,13 +72,17 @@ zigmol mcp --headless                                  # ウィンドウ不要�
 claude mcp add zigmol -- zigmol mcp --headless         # Claude Code に登録
 zigmol 4hhb --headless --cmd "preset 2; set shadows on" --render fig.png --size 1600x1200
 zigmol 4hhb --headless --cmd "preset 2; movie turn.gif turntable frames 72" --size 800x600   # GIF / APNG は ffmpeg 不要
-zigmol --headless --script figure.txt --json           # コマンドごとに JSON 1 行。失敗があれば終了コード 1
+zigmol --headless --script figure.txt --json           # コマンドごとに JSON 1 行。失敗があれば終了コード 1（--strict でそこで停止）
 printf 'open 1crn.pdb\ncolor rainbow\nsave view.png\n' | zigmol --headless --script -
+zigmol 4hhb --headless --cmd "preset 2; save fig.zmc"   # .zmc = シーンを組み立てたコマンド列。`open fig.zmc` で再生
 ```
 
 `zigmol mcp` は起動中のウィンドウがあればそこへ中継し、なければ自分のプロセスで処理します。
-MCP ツール: run_commands、get_scene、describe_model、query、get_selection、get_measurements、
-get_view / set_view（数値でのカメラ指定。`camera` コマンドでも同じ）、render_to_file、capture_view、list_tabs、get_command_help。
+MCP ツール: run_commands、get_scene、describe_model、query、get_selection、get_atoms、get_measurements、
+get_view / set_view（数値でのカメラ指定。`camera` コマンドでも同じ）、check_framing（対象が画面に収まっているか、
+大きさ、何に隠れているか）、render_to_file、capture_view、get_log、export_script、list_tabs、get_command_help。
+加えてプロンプト（図と動画のレシピ）とリソース（シーン・ログ・スクリプト・ガイド）を公開します。
+アプリ内チャットも同じツールと同じガイド（[AGENTS.md](AGENTS.md)）を使います。
 
 ## ドキュメント
 

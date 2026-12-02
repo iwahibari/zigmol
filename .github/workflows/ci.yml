@@ -55,6 +55,8 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol --platform x11 --frames 10
       - name: open 1CRN, render, pick an atom
         run: xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/1crn.pdb --platform x11 --frames 10 --pick 350,264 --screenshot crn.ppm
+      - name: AGENTS.md recipes run headless
+        run: python3 tools/check_recipes.py
       - name: open 5F2B (mmCIF)
         run: xvfb-run -a -s "-screen 0 1280x800x24" ./zig-out/bin/zigmol tests/fixtures/5f2b.cif --platform x11 --frames 10 --repr spheres
       - name: run commands, sequence/command/settings/picker screens

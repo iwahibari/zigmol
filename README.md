@@ -18,8 +18,9 @@ commands and from an LLM chat, all of which go through one command layer.
 - Analysis: distances, angles, dihedrals, hydrogen bonds, contacts, superposition (RMSD), and SASA
   via [zsasa](https://github.com/N283T/zsasa)
 - Trajectories (DCD, XTC, NetCDF) with playback and movie export
-- Saves images (any size, transparent, with a color legend and scale bar), animated GIF / APNG / MP4
-  movies (turntable, rock, keyframes, trajectories), interactive HTML pages and sessions
+- Saves images (any size, transparent, with a color legend, scale bar and captions), animated
+  GIF / APNG / MP4 movies (turntable, rock, keyframes, trajectories), interactive HTML pages,
+  sessions and replayable command scripts
 - Chat (Claude, OpenAI-compatible endpoints, GitHub Copilot, Claude Code) and an MCP server (`zigmol mcp`)
 - WASM plugins (sandboxed, permission-gated)
 
@@ -85,14 +86,18 @@ zigmol mcp --headless                                  # MCP server on stdio, no
 claude mcp add zigmol -- zigmol mcp --headless         # register it with Claude Code
 zigmol 4hhb --headless --cmd "preset 2; set shadows on" --render fig.png --size 1600x1200
 zigmol 4hhb --headless --cmd "preset 2; movie turn.gif turntable frames 72" --size 800x600   # GIF/APNG need no ffmpeg
-zigmol --headless --script figure.txt --json           # one JSON line per command; exit status 1 on failure
+zigmol --headless --script figure.txt --json           # one JSON line per command; exit status 1 on failure (--strict stops there)
 printf 'open 1crn.pdb\ncolor rainbow\nsave view.png\n' | zigmol --headless --script -
+zigmol 4hhb --headless --cmd "preset 2; save fig.zmc"   # .zmc = the commands that rebuild the scene; `open fig.zmc` replays it
 ```
 
 `zigmol mcp` relays to a running window when one is open and otherwise serves from its own process.
-The MCP tools: run_commands, get_scene, describe_model, query, get_selection, get_measurements,
-get_view / set_view (numeric camera, also the `camera` command), render_to_file, capture_view,
-list_tabs and get_command_help.
+The MCP tools: run_commands, get_scene, describe_model, query, get_selection, get_atoms,
+get_measurements, get_view / set_view (numeric camera, also the `camera` command), check_framing
+(is the target on screen, how big, what hides it), render_to_file, capture_view, get_log,
+export_script, list_tabs and get_command_help; plus prompts (figure and movie recipes) and
+resources (scene, log, script, guide). The in-app chat uses the same tools and the same guide
+([AGENTS.md](AGENTS.md)).
 
 ## Documentation
 

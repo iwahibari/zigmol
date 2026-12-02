@@ -36,7 +36,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   座標が変わると renderer.updateCoords（位置と cartoon メッシュ）。surface は再生中は作り直さない。movie は SaveRequest.frame
   付きの連番 PNG、.mp4 なら ffmpeg を起動（engine.pending_movies → app.encodeMovie）。UI は layout.drawTransport（情報行の右）。
   カメラの動画（`movie out.gif turntable [deg] | rock [deg] | keyframes [frames N]`）は SaveRequest.camera に 1 フレームずつ
-  カメラを積み、app.flushSaves が描画後に元のカメラへ戻す。keyframes は `camera keyframe add|clear|list`（engine.s.keyframes）を
+  カメラを積み、app.flushSaves が描画後に元のカメラへ戻す。`save` / `movie` を積んだ文の直後に engine.flush_hook（app.flushSaves）が
+  呼ばれるので、1 行の後の文は前の出力に混ざらない（`movie a.gif turntable; color red; movie b.gif rock` で別の絵になる。
+  テストはフックを付けず pending_saves を見る）。keyframes は `camera keyframe add|clear|list`（engine.s.keyframes）を
   区間ごとに smoothstep＋slerp（math.Quat.slerp、commands.interpCamera）で補間。.gif / .apng は外部ツールなしで
   src/io/gif.zig（フレームごとの median cut 256 色＋LZW）/ src/io/apng.zig（IDAT＋fdAT）が組み立てる（SaveRequest.movie が
   pending_movies の添字。1 行に最大 8 本）。トラジェクトリの from/to と組み合わせると再生しながらカメラが動く。
@@ -67,8 +69,18 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - チャット経路の確認: python3 tests/agent/fake_llm.py 8765 を起動し、zigmol 4hhb --cmd "setting agent.provider openai; setting agent.endpoint http://127.0.0.1:8765/v1" --ask "リガンド周辺をスティック表示して" --frames 2000（ターン終了後に transcript を出力して終了）。
   MCP 経路: GUI を起動したまま printf '<JSON-RPC 行>' | zigmol mcp（ZIGMOL_SOCKET でソケットを指定できる）。
   ウィンドウ不要の経路: zigmol mcp --headless（窓が無ければ `zigmol mcp` も自動でこちら。app.serveMcp がツールを同じスレッドで
-  同期実行し、画像はオフスクリーン描画）。バッチ: --headless --cmd/--script <file|-> [--json]（1 文ごとに JSON 1 行を stdout、
-  失敗があれば終了コード 1。app.runStartupLine / runScriptFile）。CI の mcp-headless.log / script.log を参照。
+  同期実行し、画像はオフスクリーン描画）。バッチ: --headless --cmd/--script <file|-> [--json] [--strict]（1 文ごとに JSON 1 行を
+  stdout、失敗があれば終了コード 1、--strict は最初の失敗で止まる。app.runStartupLine / runScriptFile）。CI の mcp-headless.log /
+  script.log を参照。スクリプトのコメントは engine.stripComment（行頭か空白の後の `#` で、後ろが空白か行末のときだけ。`#2` や
+  `#7b74f0` は残る）。
+  エージェント向けガイド AGENTS.md はビルド時に埋め込まれ（build.zig の agents_doc モジュール、src/agent/guide.zig）、chat の
+  システムプロンプト（chat.buildSystemPrompt: ガイドの "## Tools" 以降＋レジストリの help）と MCP の initialize の
+  `instructions` が同じ文面を使う。手で書いたプロンプトを増やさない。AGENTS.md のレシピ（言語タグ無しのコードブロック）は
+  python3 tools/check_recipes.py が --headless --script --json で全部流して失敗を報告する（ドキュメントを変えたら回す）。
+  MCP は tools のほかに prompts（mcp.prompts: レシピのテンプレート、`{name}` を引数で埋める）と resources（mcp.resources:
+  zigmol://scene|log|script|view はツール経由、zigmol://guide は AGENTS.md）を出し、tools/call に `_meta.progressToken` が
+  あれば app.flushSaves が動画の 1 フレームごとに notifications/progress を書く（mcp.progress）。
+  ツールの annotations（Tool.read_only / destructive）は tools/list に readOnlyHint / destructiveHint として出る。
 - 単体テストの絞り込み: zig build test -Dtest-filter="テスト名の一部"
 - GPU層スパイク（M0）: zig build spike → zig-out/bin/spike-wgpu, spike-sokol
 - プラグイン（M5）: zig build plugins でサンプル（plugins/hello, plugins/contact-map）を zig-out/plugins/ にビルド。
@@ -126,6 +138,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   uv.x に rgb を詰める。凡例の内容は scene.legend（schemes.apply が返す LegendInfo、最後の勾配配色）。スケールバーの px/Å は
   カメラの target での値（app.hudFor）。ヘッドレスは 1 タイル（4096 px 以下）のときだけ描く。
   鎖パレットは `setting render.palette`（schemes.palette: default / okabe_ito / tol）。
+  キャプション（`text "…" [位置] [size N] [color C]` / `text clear`）は ViewSettings.texts（位置ごとに 1 つ、HudText。undo は
+  beginView、.zms には文字列で入る）に持ち、labels.drawHud が同じ画面モードで描く。色付きのキャプションは頂点の anchor.z に
+  rgb を詰める（labels.wgsl の tint）ので 1 回の描画で済む。フォントは Latin-1 のみ（日本語字幕は ffmpeg drawtext）。
 - アイコンのツールチップは w.itemTooltip（0.5 s の遅延、style.HoverDelayNormal）。遅延中は ctx.keep_awake で描画を続ける。
 - Setting メニューはドロップダウン（ライトテーマのトグル、setting.json のパスをコピー、Open settings）。設定画面は
   中央のタブ（layout.State.settings_tab / settings_active、SettingsWindow.drawInline）。配色は src/ui/theme.zig の
@@ -185,10 +200,15 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - 原子データはSoA。原子ごとの構造体やポインタの木を作らない。
 - アロケータは引数で渡す。フレームごとのヒープ確保は禁止。構造ごとにアリーナを使う。
 - シーン状態を書くのはメインスレッドのみ。他スレッドはキューでコマンドを渡す。
-- LLM・MCP のツールは src/agent/tools.zig の表に足す（名前・説明・JSON Schema・実行）。今あるもの: run_commands / get_scene /
-  describe_model（配列・二次構造文字列・リガンド）/ query / get_selection / get_measurements（scene.measures と解析ページの表）/
-  get_view / set_view（`camera` コマンド経由で undo 可）/ render_to_file（Host.render_file → app.saveImage、既存ファイルは
-  overwrite=true が無ければ拒否）/ capture_view / list_tabs（Host.tabs）/ get_command_help。ツールはメインスレッドでだけ実行され、
+- LLM・MCP のツールは src/agent/tools.zig の表に足す（名前・説明・JSON Schema・実行・read_only / destructive）。今あるもの:
+  run_commands / get_scene / describe_model（配列・二次構造文字列・リガンド）/ query / get_selection / get_atoms（原子ごとの
+  鎖・残基・名前・元素・座標・B 因子）/ get_measurements（scene.measures と解析ページの表）/ get_view / set_view（`camera`
+  コマンド経由で undo 可）/ check_framing（Host.framing → app.framingForTools: renderer.pickAll で ID バッファを読み戻し、
+  指定子の原子を射影して画面内の数・バウンディングボックス・被覆率・中心が見えている割合・隠している残基・提案を返す。
+  半透明 surface は ID に描かない）/ render_to_file（Host.render_file → app.saveImage、既存ファイルは overwrite=true が
+  無ければ拒否、thumbnail=true で 400 px のプレビューを同梱）/ capture_view / get_log（engine.s.journal: 全ソースの実行文、
+  undo で戻した印付き）/ export_script（commands.writeScript = journal の再生可能な成功文＋正確な camera 行。`save x.zmc` と
+  同じ文面、`open x.zmc` / --script で再生）/ list_tabs（Host.tabs）/ get_command_help。ツールはメインスレッドでだけ実行され、
   ワーカースレッド（チャット、IPC 接続）は src/agent/bridge.zig 経由で依頼する。LLM の 1 ターンは engine.beginTurn/endTurn で 1 つの undo にまとまる。
 - プラグイン（src/plugin）: wasm_* 呼び出しは src/plugin/runtime.zig の中だけ。ホスト関数は src/plugin/host.zig の表（WAMR の
   シグネチャ文字列 `(i*~f)i`: `*` はポインタ（WAMR が境界検査してネイティブポインタに変換して渡す）、`~` はその長さ）。

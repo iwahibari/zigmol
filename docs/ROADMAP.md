@@ -57,6 +57,24 @@ M8 以降のマイルストーン（docs/SPEC.md §11）に割り当てる。
 | R9 | グロー（発光） | **済（2026-12-02）**: `glow [spec] [0-100|off]` と `set glow <0-3>`。G バッファの法線 α → 半解像度のぼかし 2 回 → 背景に応じたハロー色へのブレンド。リガンドだけ光らせる図に | — | M11 |
 | R8 | 図の細部 | **済（2026-12-02）**: `set legend on`（最後の勾配配色の色帯と値、labels.drawHud）、`set scalebar on`（Å のスケールバー）、`setting render.palette okabe-ito|tol`（色覚多様性対応の鎖パレット）。ラベルの縁取りは既存。ラベルの自動回避は見送り | — | M11 |
 
+## ① の追加整備（2026-12-02、6EID の動画作成で詰まった点から）
+
+| # | 課題 | 現状 |
+| --- | --- | --- |
+| A8 | GUI チャットのシステムプロンプトが古く AGENTS.md と二重管理 | **済**: AGENTS.md をビルド時に埋め込み（guide.zig）、chat のプロンプトと MCP の `instructions` が同じ文面。tools/list に readOnlyHint / destructiveHint |
+| A9 | レシピが動く保証がない | **済**: tools/check_recipes.py が AGENTS.md の全レシピを --headless --script で流す。初回で `#` コメントの剥がし方（`#2`・`#7b74f0` を壊す）を発見して修正 |
+| A10 | 構図の確認が画像頼み | **済**: check_framing（画面内の原子数、バウンディングボックス、被覆率、中心が見える割合、隠している残基、提案） |
+| A11 | 原子レベルのデータが取れない | **済**: get_atoms |
+| A12 | 字幕・タイトルが外部ツール頼み | **済**: `text "…" top-left|…` キャプション（Latin のみ。日本語は ffmpeg drawtext） |
+| A13 | シーンをコマンド列として書き出せない | **済**: セッションのジャーナル（全ソース、undo 反映）から `save x.zmc` / export_script、`open x.zmc` で再生 |
+| A14 | GUI 操作をエージェントが知れない | **済**: get_log |
+| A15 | 1 行に複数ショットを書けない | **済**: `save` / `movie` は文の直後に描画（engine.flush_hook） |
+| A16 | 動画の進捗、途中停止 | **済**: MCP の notifications/progress（`_meta.progressToken`）、`--strict` |
+| A17 | MCP が tools だけ | **済**: prompts（5 レシピ）と resources（scene / log / script / view / guide） |
+| A18 | render_to_file の結果確認に 1 ターン余計 | **済**: `thumbnail: true` |
+
+見送り: 動画の非同期ジョブ化（GPU はメインスレッドのみ。進捗通知で代替）、表示切替のフェード。
+
 ## 着手順
 
 1. R2 線形色空間と R1 shadows の整理（描画の土台。以後の見た目調整が正しく効く）

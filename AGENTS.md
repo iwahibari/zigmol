@@ -25,10 +25,20 @@ figure look: white background, outline, ambient occlusion, shadows, quality high
 | `query` | Residues matched by a specifier (check a selection before acting on it). |
 | `get_measurements` | Distances / angles / hydrogen bonds drawn in the view and the analysis tables as rows. |
 | `get_view` / `set_view` | Camera as numbers (target, distance, rotation, fov). `get_view.command` is a `camera …` line that reproduces the view exactly. |
-| `render_to_file` | The figure itself: PNG at any size, transparent background, supersampling. Refuses to overwrite unless `overwrite: true`. |
+| `render_to_file` | The figure itself: PNG at any size, transparent background, supersampling. Refuses to overwrite unless `overwrite: true`; `thumbnail: true` returns a small preview inline. |
 | `capture_view` | A small PNG returned inline so you can look at the result before rendering. |
+| `check_framing` | Numbers instead of a look: atoms on screen, bounding box and coverage of the view, how many atom centres are visible, which residues hide them, and a suggested fix. Call it after `view` / `turn` / `zoom`. |
+| `get_atoms` | Per-atom chain, residue, name, element, coordinates, B-factor (for distances, closest residues, numeric cameras). |
+| `get_log` | What was run in this tab so far, from every source (the person's clicks included) and whether undo reverted it. Call it when the person says "what I just did". |
+| `export_script` | The commands that rebuild the scene plus the exact camera; `save figure.zmc` writes the same file, `open figure.zmc` replays it. |
 | `list_tabs` | Tabs are independent sessions; commands act on the active one (`tab <n>`). |
 | `get_command_help` | Exact syntax of any command (the registry is the source of truth). |
+
+MCP clients also get **prompts** (`binding_site_figure`, `confidence_figure`, `superposition`,
+`turntable_movie`, `explain_structure`: Claude Code lists them as slash commands) and **resources**
+(`zigmol://scene`, `zigmol://log`, `zigmol://script`, `zigmol://view`, `zigmol://guide`). A
+`run_commands` call that renders a movie reports its frames as `notifications/progress` when the
+request carries `_meta.progressToken`.
 
 ## Specifiers
 
@@ -48,8 +58,10 @@ color protein lightgray; color ligand byelement
 label ligand residues
 glow ligand                            # soft halo around the ligand (set glow 2 for more)
 view ligand
+text "Hemoglobin: heme site" top-left size 26   # captions stay in the view (Latin text)
 ```
-then `render_to_file {"path": "site.png", "width": 1600, "transparent": true}`.
+then `check_framing {"spec": "ligand"}` (fix with `view` / `zoom` / `turn` / `hide` until most of
+it is visible) and `render_to_file {"path": "site.png", "width": 1600, "transparent": true}`.
 
 Confidence (AlphaFold) or B-factor:
 
@@ -88,7 +100,10 @@ camera keyframe add; view :1; camera keyframe add
 movie fly.apng keyframes frames 30
 ```
 
-A full explainer movie (five shots, captions, concatenation) is in docs/examples/6eid_movie.sh.
+Several shots in one line are fine: `save` and `movie` render at their place in the line, so
+`movie a.gif turntable; color /A red; text "chain A" top; movie b.gif rock` gives two different
+shots. `text` captions are Latin only (the label font covers Latin-1); for Japanese captions use
+ffmpeg's drawtext as in docs/examples/6eid_movie.sh (five shots, captions, concatenation).
 
 Small molecule: `open pubchem:aspirin` (3-D SDF from PubChem) then `show ballstick; color byelement`.
 
@@ -100,4 +115,8 @@ Small molecule: `open pubchem:aspirin` (3-D SDF from PubChem) then `show ballsti
 - Keep the `camera …` line from `get_view` in your notes so a figure can be regenerated.
 - A command that fails returns a suggestion ("did you mean …"); fix and retry.
 - Everything an agent runs is in the log and undoable in one step per turn (`undo`).
-- `--headless --json` gives one JSON line per command and exit status 1 on failure, for scripts.
+- `--headless --json` gives one JSON line per command and exit status 1 on failure, for scripts;
+  `--strict` stops at the first failure. `python3 tools/check_recipes.py` runs every recipe in
+  this file, so they are known to work.
+- Save what you built as `save figure.zmc` (or export_script): a person can replay or edit it,
+  and `open figure.zmc` brings it back in a later session.
