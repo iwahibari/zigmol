@@ -146,6 +146,14 @@ fn fs_sphere_pick(in: SphereVary) -> PickOut {
     return o;
 }
 
+// Depth only, from the light's orthographic view (MolRenderer.drawShadow).
+@fragment
+fn fs_sphere_shadow(in: SphereVary) -> @builtin(frag_depth) f32 {
+    let h = sphere_hit(in.center, in.radius, in.point);
+    if (h.w < 0.0) { discard; }
+    return depth_of(h.xyz);
+}
+
 // ---------------------------------------------------------------- cylinders (sticks)
 
 struct CylVary {
@@ -258,6 +266,13 @@ fn fs_cylinder_pick(in: CylVary) -> PickOut {
     o.id = select(in.id_b, in.id_a, h.w < 0.5);
     o.depth = depth_of(h.xyz);
     return o;
+}
+
+@fragment
+fn fs_cylinder_shadow(in: CylVary) -> @builtin(frag_depth) f32 {
+    let h = cylinder_hit(in.pa, in.pb, u.params.x, in.point);
+    if (h.w < 0.0) { discard; }
+    return depth_of(h.xyz);
 }
 
 // ---------------------------------------------------------------- lines

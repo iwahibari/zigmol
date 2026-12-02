@@ -1,5 +1,11 @@
 # ベンチマーク
 
+## 線形色空間と影（2026-12-02）
+
+- G バッファを RGBA8UnormSrgb にして照明を線形光で計算（docs/ROADMAP.md R2）。1CRN のフレーム時間は 0.559 → 0.560 ms で変化なし。
+- `set shadows on`（R1、2048² のシャドウマップ＋3×3 PCF）: 5F2B（cartoon＋sticks、640×480、ReleaseFast、Iris Xe）
+  0.62 ms / 1,604 fps → 1.00 ms / 1,004 fps。影の分は描画サイズによらずシャドウマップの解像度で決まる。
+
 ## 起動・読み込み・メモリの改善（2026-12-01）
 
 同じ機械（i7-1260P、Iris Xe、ReleaseFast、1280×800）。比較レポート（PyMOL / VMD / ChimeraX との比較）のあとに

@@ -602,7 +602,7 @@ Exit zigmol
 | `outline` | `on|off` | silhouette outlines |
 | `ao` | `on|off` | screen-space ambient occlusion |
 | `depthcue` | `on|off` | fade distant atoms toward the background |
-| `shadows` | `on|off` | shadows (stored; not rendered yet) |
+| `shadows` | `on|off` | shadow map from the light (soft, off at quality low) |
 | `quality` | `low|medium|high` | rendering quality: low = no AO/FXAA, medium = 8 AO samples, high = 16 |
 | `lighting` | `full|soft|flat` | lighting model (flat suits publication figures) |
 | `cartoon` | `xsection rounded|oval|barbell, width F, thickness F, pipe F, trace on|off` | cartoon cross-section style, scale factors (1 = default) and whether coils and helices pass through the Cα atoms (default on; strands are always smoothed) |
@@ -616,7 +616,7 @@ Exit zigmol
 | `render.background` | color | `#000000` | Background color of the 3D view |
 | `render.quality` | `low` / `medium` / `high` | `high` | Rendering quality preset |
 | `files.dialog` | `native` / `builtin` | `native` | File chooser: the OS dialog (zenity/kdialog on Linux, the Windows common dialog) or zigmol's built-in browser |
-| `window.decorations` | bool | `false` | Show the OS title bar (off: the menu bar holds the window controls and can drag the window) |
+| `window.decorations` | bool | `false` | Show the OS title bar (off: the menu bar holds the window controls and can drag the window). On Wayland this takes effect at the next start |
 | `mouse.zoom_invert` | bool | `false` | Invert the wheel zoom direction |
 | `agent.provider` | `anthropic` / `openai` / `claude-code` / `copilot` | `anthropic` | Chat route: Anthropic Messages API, an OpenAI-compatible endpoint, the Claude Code CLI (Claude subscription login), or GitHub Copilot (GitHub login) |
 | `agent.copilot_model` | string | `gpt-4.1` | Model requested from GitHub Copilot |

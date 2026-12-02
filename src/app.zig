@@ -28,6 +28,7 @@ const structure = @import("core/structure.zig");
 const loader = @import("io/loader.zig");
 const bonds_mod = @import("core/bonds.zig");
 const math = @import("render/math.zig");
+const geometry = @import("render/geometry.zig");
 const Engine = @import("cmd/engine.zig").Engine;
 const SessionState = @import("cmd/engine.zig").SessionState;
 const Bridge = @import("agent/bridge.zig").Bridge;
@@ -223,6 +224,8 @@ pub const App = struct {
     surface_state: std.AutoHashMapUnmanaged(usize, SurfaceState) = .empty,
     /// Interpolated coordinates during playback (reused; no per-frame allocation once sized).
     lerp_buf: std.ArrayList(f32) = .empty,
+    /// Cached scene bounding sphere for the shadow frustum (see sceneBounds).
+    scene_bounds: ?struct { scene: usize, center: math.Vec3, radius: f32 } = null,
     /// Loads whose tab was closed while the thread was still parsing; reaped when they finish.
     orphan_loads: std.ArrayList(*LoadJob) = .empty,
     /// Anchors of the manual (non-compositor) window move / resize: the new geometry is derived
@@ -870,11 +873,13 @@ pub const App = struct {
                 const proj = math.mul(m, proj_full);
                 try self.post.ensure(tw, th);
                 const fr = (try self.gpu.beginCaptureFrameSized(tw, th, post_mod.color_format)) orelse return error.SurfaceTexture;
+                const shadow = self.drawShadowMap(fr.encoder);
                 const geo = self.post.beginGeometryPass(fr.encoder, bgf);
                 self.renderer.drawProj(geo, cam, .{ .x = 0, .y = 0, .w = tw, .h = th }, proj);
                 self.gpu.endPass(geo);
                 var params = self.postParams(.{ .x = 0, .y = 0, .w = tw, .h = th }, bgf);
                 params.proj = proj;
+                params.shadow = shadow;
                 self.post.process(fr.encoder, params);
                 if (self.labels.anyLabels()) {
                     const overlay = self.post.beginOverlayPass(fr.encoder);
@@ -972,6 +977,7 @@ pub const App = struct {
     fn syncRenderer(self: *App) !void {
         const d = &self.scene.dirty;
         const v = self.scene.view;
+        if (d.models or d.geometry or d.coords) self.scene_bounds = null;
         const base: @import("render/cartoon.zig").Options = .{};
         self.renderer.cartoon_opts = .{
             .xsection = v.cartoon_xsection,
@@ -1565,10 +1571,12 @@ pub const App = struct {
         self.view_h = rect.h;
         try self.post.ensure(rect.w, rect.h);
         self.applyLighting();
+        const shadow = self.drawShadowMap(fr.encoder);
         const geo_pass = self.post.beginGeometryPass(fr.encoder, bgf);
         self.renderer.draw(geo_pass, &self.scene.camera, .{ .x = 0, .y = 0, .w = rect.w, .h = rect.h });
         self.gpu.endPass(geo_pass);
-        const pp = self.postParams(rect, bgf);
+        var pp = self.postParams(rect, bgf);
+        pp.shadow = shadow;
         self.post.process(fr.encoder, pp);
         if (self.labels.anyLabels()) {
             const overlay = self.post.beginOverlayPass(fr.encoder);
@@ -1592,6 +1600,29 @@ pub const App = struct {
         }
         self.frame_count += 1;
         if (self.pending_frames > 0) self.pending_frames -= 1;
+    }
+
+    /// Bounding sphere of the open models, cached until the geometry or coordinates change
+    /// (walking every atom each frame would cost milliseconds on the largest structures).
+    fn sceneBounds(self: *App) struct { center: math.Vec3, radius: f32 } {
+        if (self.scene_bounds) |b| if (b.scene == @intFromPtr(self.scene)) return .{ .center = b.center, .radius = b.radius };
+        const b = self.scene.boundingSphere();
+        self.scene_bounds = .{ .scene = @intFromPtr(self.scene), .center = b.center, .radius = b.radius };
+        return .{ .center = b.center, .radius = b.radius };
+    }
+
+    /// Render the shadow map for this frame when shadows are on; returns the view -> light
+    /// clip matrix for the composite pass.
+    fn drawShadowMap(self: *App, encoder: anytype) ?math.Mat4 {
+        const v = self.scene.view;
+        if (!v.shadows or v.quality == .low or self.scene.models.items.len == 0) return null;
+        const size: u32 = if (v.quality == .high) 2048 else 1024;
+        const target = self.post.ensureShadow(size) catch |e| {
+            log.err("shadow map: {s}", .{@errorName(e)});
+            return null;
+        };
+        const b = self.sceneBounds();
+        return self.renderer.drawShadow(encoder, &self.scene.camera, b.center, b.radius, target, size);
     }
 
     fn applyLighting(self: *App) void {
@@ -1632,6 +1663,8 @@ pub const App = struct {
             .outline_width = v.outline_width,
             .depth_cue = if (v.depth_cue) v.depth_cue_strength else 0,
             .fxaa = hq,
+            .light_dir = geometry.Style.light_dir,
+            .ambient = self.renderer.style.ambient,
         };
     }
 

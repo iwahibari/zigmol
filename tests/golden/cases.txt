@@ -12,3 +12,5 @@ crn_surface   | tests/fixtures/1crn.pdb | hide; show surface; color bychain; set
 crn_measures  | tests/fixtures/1crn.pdb | hbonds; select :10@CA; select add :20@CA; measure distance sel; select :5@N; select add :5@CA; select add :5@C; measure angle sel; select clear; zoom 1.3
 f2b_ligand_sdf| tests/fixtures/ethanol.sdf | show ballstick; color byelement; set bg white; zoom 0.8
 ala2_frame    | tests/fixtures/ala2.pdb | open tests/fixtures/ala2.xtc; show sticks; color byelement; frame 300; set bg white
+crn_shadows   | tests/fixtures/1crn.pdb | hide; show spheres; color byelement; set shadows on; set bg white
+f2b_shadows   | tests/fixtures/5f2b.cif | preset 2; set shadows on; set ao on; set bg white; zoom 1.4

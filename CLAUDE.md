@@ -166,8 +166,15 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   各プラグインは専用ワーカースレッドで動き、ホスト関数は bridge.runOnMain でメインスレッドに橋渡ししてからシーンに触る。
   プラグインのコマンドは engine.addDynamic で登録され、undo の対象外。ホスト API を増やしたら sdk/zig, sdk/c, docs/plugins.md も更新する。
 - GPU呼び出しは src/render の中だけ。他モジュールからwgpuを直接呼ばない。
-  描画の流れ: mol_renderer（ジオメトリ → G バッファ）→ post（AO・輪郭線・深度キュー・合成・FXAA）→ labels（SDF 文字）。
+  描画の流れ: mol_renderer（ジオメトリ → G バッファ）→ post（AO・影・輪郭線・深度キュー・合成・FXAA）→ labels（SDF 文字）。
   新しい表示要素は G バッファ（色＋法線＋深度）に描けば後処理が自動で効く。
+  色は線形光で計算する: 原子色は sRGB のバイト、シェーダが srgb_to_linear で線形にして照明し、G バッファと final は
+  RGBA8UnormSrgb（書き込みで自動エンコード、読み出しで自動デコード）。present はスワップチェーンが UNORM なら
+  fs_present_encode で sRGB に戻す。ラベル色・輪郭色・背景も線形に変換して渡す。ambient は線形光の割合（app.applyLighting）。
+  影（`set shadows on`）: mol_renderer.drawShadow が光源（view 空間で固定の Style.light_dir）から正射影で深度だけを
+  2048²（quality medium は 1024²）の Depth32Float に描き（球・円柱は fs_*_shadow、メッシュはフラグメント無し、線と
+  オーバーレイは落とさない）、post.wgsl の合成が比較サンプラの 3×3 PCF で「遮られた分だけ ambient に戻す」。錐台は
+  app.sceneBounds（座標が変わるまでキャッシュ）の外接球。5F2B で 0.62 → 1.00 ms/フレーム。
   surface は src/render/surface.zig（CPU、ガウス密度 + surface nets）を src/render/surface_jobs.zig のワーカーで作り、
   app.requestSurfaces/collectSurfaces が世代を照合してアップロードする。
 - terminal タブのシェルに入力できるのはユーザーのキー入力だけ（LLM・プラグイン・コマンドからは書き込まない）。

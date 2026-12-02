@@ -10,6 +10,9 @@ struct PostUniforms {
     bg: vec4<f32>,      // background color (linear); a = 0 for a transparent image
     flags: vec4<f32>,   // x = AO on, y = outline on, z = FXAA on, w = orthographic
     cam: vec4<f32>,     // x = near, y = far, z = AO sample count, w = outline depth threshold (Å)
+    shadow_mat: mat4x4<f32>, // view space -> light clip space
+    light: vec4<f32>,   // view-space direction toward the light; w = ambient fraction
+    shadow: vec4<f32>,  // x = shadows on, y = map size, z = normal offset (Å), w = depth bias
 };
 
 @group(0) @binding(0) var<uniform> u: PostUniforms;
@@ -18,6 +21,8 @@ struct PostUniforms {
 @group(0) @binding(3) var tex_normal: texture_2d<f32>;
 @group(0) @binding(4) var tex_depth: texture_depth_2d;
 @group(0) @binding(5) var tex_ao: texture_2d<f32>;
+@group(0) @binding(6) var tex_shadow: texture_depth_2d;
+@group(0) @binding(7) var samp_cmp: sampler_comparison;
 
 struct Vary {
     @builtin(position) pos: vec4<f32>,
@@ -163,6 +168,31 @@ fn fs_composite(in: Vary) -> @location(0) vec4<f32> {
     if (u.flags.x > 0.5) {
         let ao = textureLoad(tex_ao, p, 0).r;
         col = col * mix(1.0, ao, u.params.y);
+    }
+
+    if (u.shadow.x > 0.5) {
+        // Geometry was lit as albedo * (a + (1 - a) * n·l); scale that back toward the ambient
+        // term where the light is blocked. 3x3 taps of a linear comparison sampler (2x2 PCF each).
+        let n = load_normal(p);
+        let l = normalize(u.light.xyz);
+        let ndl = max(dot(n, l), 0.0);
+        if (ndl > 0.0) {
+            let pos = view_pos(p, d);
+            let q = u.shadow_mat * vec4<f32>(pos + n * u.shadow.z, 1.0);
+            let suv = vec2<f32>(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
+            if (all(suv >= vec2<f32>(0.0)) && all(suv <= vec2<f32>(1.0)) && q.z <= 1.0) {
+                let texel = 1.0 / u.shadow.y;
+                var vis = 0.0;
+                for (var j = -1; j <= 1; j = j + 1) {
+                    for (var i = -1; i <= 1; i = i + 1) {
+                        vis += textureSampleCompareLevel(tex_shadow, samp_cmp, suv + vec2<f32>(f32(i), f32(j)) * texel, q.z - u.shadow.w);
+                    }
+                }
+                vis = vis / 9.0;
+                let a = u.light.w;
+                col = col * (a + (1.0 - a) * ndl * vis) / max(a + (1.0 - a) * ndl, 1e-3);
+            }
+        }
     }
 
     if (u.flags.y > 0.5) {

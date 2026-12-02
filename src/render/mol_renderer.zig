@@ -116,6 +116,13 @@ pub const MolRenderer = struct {
     pipe_mesh: c.WGPURenderPipeline,
     pick_mesh: c.WGPURenderPipeline,
     pipe_overlay: c.WGPURenderPipeline,
+    /// Depth-only pipelines for the shadow map (lines and overlays cast no shadow).
+    shadow_sphere: c.WGPURenderPipeline,
+    shadow_cyl: c.WGPURenderPipeline,
+    shadow_mesh: c.WGPURenderPipeline,
+    /// Uniforms of the light's view (bind group 0 during drawShadow).
+    shadow_uniform_buf: c.WGPUBuffer,
+    shadow_uniform_group: c.WGPUBindGroup,
     /// Colored triangle meshes drawn after the models: 0 = plugin geometry, 1 = measurements.
     /// Overlay meshes: 0 plugin geometry, 1 measurements, 2 chain-break dashes.
     extras: [3]ExtraMesh = .{ .{}, .{}, .{} },
@@ -163,6 +170,11 @@ pub const MolRenderer = struct {
         const ug_entries = [_]c.WGPUBindGroupEntry{.{ .binding = 0, .buffer = uniform_buf, .offset = 0, .size = @sizeOf(Uniforms) }};
         const uniform_group = c.wgpuDeviceCreateBindGroup(dev, &.{ .label = gpu_mod.str("uniforms"), .layout = uniform_layout, .entryCount = 1, .entries = &ug_entries }) orelse return error.Layout;
         errdefer c.wgpuBindGroupRelease(uniform_group);
+        const shadow_uniform_buf = c.wgpuDeviceCreateBuffer(dev, &.{ .label = gpu_mod.str("shadow uniforms"), .usage = c.WGPUBufferUsage_Uniform | c.WGPUBufferUsage_CopyDst, .size = @sizeOf(Uniforms) }) orelse return error.Buffer;
+        errdefer c.wgpuBufferRelease(shadow_uniform_buf);
+        const sg_entries = [_]c.WGPUBindGroupEntry{.{ .binding = 0, .buffer = shadow_uniform_buf, .offset = 0, .size = @sizeOf(Uniforms) }};
+        const shadow_uniform_group = c.wgpuDeviceCreateBindGroup(dev, &.{ .label = gpu_mod.str("shadow uniforms"), .layout = uniform_layout, .entryCount = 1, .entries = &sg_entries }) orelse return error.Layout;
+        errdefer c.wgpuBindGroupRelease(shadow_uniform_group);
 
         var self: MolRenderer = .{
             .gpa = gpa,
@@ -182,16 +194,24 @@ pub const MolRenderer = struct {
             .pipe_mesh = null,
             .pick_mesh = null,
             .pipe_overlay = null,
+            .shadow_sphere = null,
+            .shadow_cyl = null,
+            .shadow_mesh = null,
+            .shadow_uniform_buf = shadow_uniform_buf,
+            .shadow_uniform_group = shadow_uniform_group,
         };
-        self.pipe_sphere = try self.makePipeline("vs_sphere", "fs_sphere", c.WGPUPrimitiveTopology_TriangleStrip, false, false);
-        self.pipe_cyl = try self.makePipeline("vs_cylinder", "fs_cylinder", c.WGPUPrimitiveTopology_TriangleList, false, false);
-        self.pipe_line = try self.makePipeline("vs_line", "fs_line", c.WGPUPrimitiveTopology_TriangleList, false, false);
-        self.pick_sphere = try self.makePipeline("vs_sphere", "fs_sphere_pick", c.WGPUPrimitiveTopology_TriangleStrip, true, false);
-        self.pick_cyl = try self.makePipeline("vs_cylinder", "fs_cylinder_pick", c.WGPUPrimitiveTopology_TriangleList, true, false);
-        self.pick_line = try self.makePipeline("vs_line", "fs_line_pick", c.WGPUPrimitiveTopology_TriangleList, true, false);
-        self.pipe_mesh = try self.makePipeline("vs_mesh", "fs_mesh", c.WGPUPrimitiveTopology_TriangleList, false, true);
-        self.pick_mesh = try self.makePipeline("vs_mesh", "fs_mesh_pick", c.WGPUPrimitiveTopology_TriangleList, true, true);
-        self.pipe_overlay = try self.makePipeline("vs_overlay", "fs_overlay", c.WGPUPrimitiveTopology_TriangleList, false, true);
+        self.pipe_sphere = try self.makePipeline("vs_sphere", "fs_sphere", c.WGPUPrimitiveTopology_TriangleStrip, .color, false);
+        self.pipe_cyl = try self.makePipeline("vs_cylinder", "fs_cylinder", c.WGPUPrimitiveTopology_TriangleList, .color, false);
+        self.pipe_line = try self.makePipeline("vs_line", "fs_line", c.WGPUPrimitiveTopology_TriangleList, .color, false);
+        self.pick_sphere = try self.makePipeline("vs_sphere", "fs_sphere_pick", c.WGPUPrimitiveTopology_TriangleStrip, .pick, false);
+        self.pick_cyl = try self.makePipeline("vs_cylinder", "fs_cylinder_pick", c.WGPUPrimitiveTopology_TriangleList, .pick, false);
+        self.pick_line = try self.makePipeline("vs_line", "fs_line_pick", c.WGPUPrimitiveTopology_TriangleList, .pick, false);
+        self.pipe_mesh = try self.makePipeline("vs_mesh", "fs_mesh", c.WGPUPrimitiveTopology_TriangleList, .color, true);
+        self.pick_mesh = try self.makePipeline("vs_mesh", "fs_mesh_pick", c.WGPUPrimitiveTopology_TriangleList, .pick, true);
+        self.pipe_overlay = try self.makePipeline("vs_overlay", "fs_overlay", c.WGPUPrimitiveTopology_TriangleList, .color, true);
+        self.shadow_sphere = try self.makePipeline("vs_sphere", "fs_sphere_shadow", c.WGPUPrimitiveTopology_TriangleStrip, .shadow, false);
+        self.shadow_cyl = try self.makePipeline("vs_cylinder", "fs_cylinder_shadow", c.WGPUPrimitiveTopology_TriangleList, .shadow, false);
+        self.shadow_mesh = try self.makePipeline("vs_mesh", null, c.WGPUPrimitiveTopology_TriangleList, .shadow, true);
         return self;
     }
 
@@ -200,7 +220,9 @@ pub const MolRenderer = struct {
         self.models.deinit(self.gpa);
         self.releasePickTargets();
         for (&self.extras) |*e| e.release();
-        inline for (.{ "pipe_sphere", "pipe_cyl", "pipe_line", "pick_sphere", "pick_cyl", "pick_line", "pipe_mesh", "pick_mesh", "pipe_overlay" }) |f| c.wgpuRenderPipelineRelease(@field(self, f));
+        inline for (.{ "pipe_sphere", "pipe_cyl", "pipe_line", "pick_sphere", "pick_cyl", "pick_line", "pipe_mesh", "pick_mesh", "pipe_overlay", "shadow_sphere", "shadow_cyl", "shadow_mesh" }) |f| c.wgpuRenderPipelineRelease(@field(self, f));
+        c.wgpuBindGroupRelease(self.shadow_uniform_group);
+        c.wgpuBufferRelease(self.shadow_uniform_buf);
         c.wgpuBindGroupRelease(self.uniform_group);
         c.wgpuBufferRelease(self.uniform_buf);
         c.wgpuPipelineLayoutRelease(self.pipeline_layout);
@@ -210,7 +232,11 @@ pub const MolRenderer = struct {
         self.* = undefined;
     }
 
-    fn makePipeline(self: *MolRenderer, vs: [:0]const u8, fs: [:0]const u8, topology: c.WGPUPrimitiveTopology, for_pick: bool, mesh: bool) !c.WGPURenderPipeline {
+    /// What a pipeline writes: the G-buffer, atom ids, or depth only (shadow map).
+    const PassMode = enum { color, pick, shadow };
+
+    fn makePipeline(self: *MolRenderer, vs: [:0]const u8, fs: ?[:0]const u8, topology: c.WGPUPrimitiveTopology, mode: PassMode, mesh: bool) !c.WGPURenderPipeline {
+        const for_pick = mode == .pick;
         const attrs = [_]c.WGPUVertexAttribute{
             .{ .format = c.WGPUVertexFormat_Float32x3, .offset = 0, .shaderLocation = 0 },
             .{ .format = c.WGPUVertexFormat_Float32x3, .offset = 12, .shaderLocation = 1 },
@@ -228,9 +254,9 @@ pub const MolRenderer = struct {
         };
         const fragment: c.WGPUFragmentState = .{
             .module = self.shader,
-            .entryPoint = gpu_mod.str(fs),
-            .targetCount = if (for_pick) 1 else 2,
-            .targets = &targets,
+            .entryPoint = gpu_mod.str(fs orelse ""),
+            .targetCount = switch (mode) { .color => 2, .pick => 1, .shadow => 0 },
+            .targets = if (mode == .shadow) null else &targets,
         };
         const stencil: c.WGPUStencilFaceState = .{ .compare = c.WGPUCompareFunction_Always, .failOp = c.WGPUStencilOperation_Keep, .depthFailOp = c.WGPUStencilOperation_Keep, .passOp = c.WGPUStencilOperation_Keep };
         const depth: c.WGPUDepthStencilState = .{
@@ -249,7 +275,7 @@ pub const MolRenderer = struct {
             .primitive = .{ .topology = topology, .stripIndexFormat = c.WGPUIndexFormat_Undefined, .frontFace = c.WGPUFrontFace_CCW, .cullMode = c.WGPUCullMode_None },
             .depthStencil = &depth,
             .multisample = .{ .count = 1, .mask = 0xFFFF_FFFF, .alphaToCoverageEnabled = 0 },
-            .fragment = &fragment,
+            .fragment = if (fs == null) null else &fragment,
         };
         return c.wgpuDeviceCreateRenderPipeline(self.gpu.device, &desc) orelse error.Pipeline;
     }
@@ -451,39 +477,42 @@ pub const MolRenderer = struct {
         c.wgpuQueueWriteBuffer(self.gpu.queue, self.uniform_buf, 0, &u, @sizeOf(Uniforms));
     }
 
-    fn drawModels(self: *MolRenderer, pass: c.WGPURenderPassEncoder, rect: Rect, for_pick: bool) void {
+    fn drawModels(self: *MolRenderer, pass: c.WGPURenderPassEncoder, rect: Rect, mode: PassMode) void {
+        const for_pick = mode == .pick;
+        const shadow = mode == .shadow;
         c.wgpuRenderPassEncoderSetViewport(pass, @floatFromInt(rect.x), @floatFromInt(rect.y), @floatFromInt(rect.w), @floatFromInt(rect.h), 0, 1);
         c.wgpuRenderPassEncoderSetScissorRect(pass, rect.x, rect.y, rect.w, rect.h);
-        c.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.uniform_group, 0, null);
+        c.wgpuRenderPassEncoderSetBindGroup(pass, 0, if (shadow) self.shadow_uniform_group else self.uniform_group, 0, null);
+        const pipe_mesh = switch (mode) { .color => self.pipe_mesh, .pick => self.pick_mesh, .shadow => self.shadow_mesh };
         for (self.models.items) |*m| {
             if (m.bind_group == null) continue;
             c.wgpuRenderPassEncoderSetBindGroup(pass, 1, m.bind_group, 0, null);
             if (m.sphere_count > 0) {
-                c.wgpuRenderPassEncoderSetPipeline(pass, if (for_pick) self.pick_sphere else self.pipe_sphere);
+                c.wgpuRenderPassEncoderSetPipeline(pass, switch (mode) { .color => self.pipe_sphere, .pick => self.pick_sphere, .shadow => self.shadow_sphere });
                 c.wgpuRenderPassEncoderDraw(pass, 4, m.sphere_count, 0, 0);
             }
             if (m.bond_count > 0) {
-                c.wgpuRenderPassEncoderSetPipeline(pass, if (for_pick) self.pick_cyl else self.pipe_cyl);
+                c.wgpuRenderPassEncoderSetPipeline(pass, switch (mode) { .color => self.pipe_cyl, .pick => self.pick_cyl, .shadow => self.shadow_cyl });
                 c.wgpuRenderPassEncoderDraw(pass, 36, m.bond_count, 0, 0);
             }
-            if (m.line_count > 0) {
+            if (m.line_count > 0 and !shadow) {
                 c.wgpuRenderPassEncoderSetPipeline(pass, if (for_pick) self.pick_line else self.pipe_line);
                 c.wgpuRenderPassEncoderDraw(pass, 6, m.line_count * 2, 0, 0);
             }
-            if (m.sel_line_count > 0 and m.sel_bind_group != null) {
+            if (m.sel_line_count > 0 and m.sel_bind_group != null and !shadow) {
                 c.wgpuRenderPassEncoderSetBindGroup(pass, 1, m.sel_bind_group, 0, null);
                 c.wgpuRenderPassEncoderSetPipeline(pass, if (for_pick) self.pick_line else self.pipe_line);
                 c.wgpuRenderPassEncoderDraw(pass, 6, m.sel_line_count * 2, 0, 0);
                 c.wgpuRenderPassEncoderSetBindGroup(pass, 1, m.bind_group, 0, null);
             }
             if (m.mesh_index_count > 0) {
-                c.wgpuRenderPassEncoderSetPipeline(pass, if (for_pick) self.pick_mesh else self.pipe_mesh);
+                c.wgpuRenderPassEncoderSetPipeline(pass, pipe_mesh);
                 c.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, m.mesh_vb, 0, c.wgpuBufferGetSize(m.mesh_vb));
                 c.wgpuRenderPassEncoderSetIndexBuffer(pass, m.mesh_ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(m.mesh_ib));
                 c.wgpuRenderPassEncoderDrawIndexed(pass, m.mesh_index_count, 1, 0, 0, 0);
             }
             if (m.surf_index_count > 0) {
-                c.wgpuRenderPassEncoderSetPipeline(pass, if (for_pick) self.pick_mesh else self.pipe_mesh);
+                c.wgpuRenderPassEncoderSetPipeline(pass, pipe_mesh);
                 c.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, m.surf_vb, 0, c.wgpuBufferGetSize(m.surf_vb));
                 c.wgpuRenderPassEncoderSetIndexBuffer(pass, m.surf_ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(m.surf_ib));
                 c.wgpuRenderPassEncoderDrawIndexed(pass, m.surf_index_count, 1, 0, 0, 0);
@@ -514,7 +543,7 @@ pub const MolRenderer = struct {
     pub fn drawProj(self: *MolRenderer, pass: c.WGPURenderPassEncoder, camera: *const Camera, rect: Rect, proj: ?math.Mat4) void {
         if (rect.w == 0 or rect.h == 0) return;
         self.writeUniforms(camera, rect, proj);
-        self.drawModels(pass, rect, false);
+        self.drawModels(pass, rect, .color);
         if (self.models.items.len == 0) return;
         for (self.extras) |e| {
             if (e.index_count == 0) continue;
@@ -525,6 +554,59 @@ pub const MolRenderer = struct {
             c.wgpuRenderPassEncoderSetIndexBuffer(pass, e.ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(e.ib));
             c.wgpuRenderPassEncoderDrawIndexed(pass, e.index_count, 1, 0, 0, 0);
         }
+    }
+
+    // ------------------------------------------------------------ shadow map
+
+    /// Render the scene's depth from the light into `target` (a `size`×`size` Depth32Float
+    /// view) with an orthographic frustum around the bounding sphere (`center` in world
+    /// space, `radius`). Returns the matrix that takes camera view-space points to the
+    /// light's clip space, which post.wgsl uses to look the shadow up. The light direction
+    /// is fixed in view space (Style.light_dir), so the frustum turns with the camera.
+    pub fn drawShadow(self: *MolRenderer, encoder: c.WGPUCommandEncoder, camera: *const Camera, center: math.Vec3, radius: f32, target: c.WGPUTextureView, size: u32) math.Mat4 {
+        const ld = math.normalize(.{ Style.light_dir[0], Style.light_dir[1], Style.light_dir[2] });
+        var up = math.vec3(0, 1, 0);
+        if (@abs(math.dot(up, ld)) > 0.99) up = math.vec3(1, 0, 0);
+        const x = math.normalize(math.cross(up, ld));
+        const y = math.cross(ld, x);
+        // rows x, y, ld: view space -> light space (the light looks down -z, i.e. along -ld)
+        var rot = math.identity;
+        rot[0] = x[0];
+        rot[4] = x[1];
+        rot[8] = x[2];
+        rot[1] = y[0];
+        rot[5] = y[1];
+        rot[9] = y[2];
+        rot[2] = ld[0];
+        rot[6] = ld[1];
+        rot[10] = ld[2];
+        const view = camera.viewMatrix();
+        const c_l = math.transformPoint(rot, math.transformPoint(view, center));
+        const light_from_view = math.mul(math.translation(-c_l), rot);
+        const r = radius * 1.05 + 1.0;
+        const proj = math.orthographic(r, 1, -r, r);
+        const u: Uniforms = .{
+            .view = math.mul(light_from_view, view),
+            .proj = proj,
+            .viewport = .{ 0, 0, @floatFromInt(size), @floatFromInt(size) },
+            .light_dir = .{ Style.light_dir[0], Style.light_dir[1], Style.light_dir[2], self.style.ambient },
+            .params = .{ self.style.stick_radius, self.style.line_width_px, self.style.specular, 0 },
+            .camera = .{ -r, r, 1, 0 },
+        };
+        c.wgpuQueueWriteBuffer(self.gpu.queue, self.shadow_uniform_buf, 0, &u, @sizeOf(Uniforms));
+        const depth: c.WGPURenderPassDepthStencilAttachment = .{
+            .view = target,
+            .depthLoadOp = c.WGPULoadOp_Clear,
+            .depthStoreOp = c.WGPUStoreOp_Store,
+            .depthClearValue = 1.0,
+            .stencilLoadOp = c.WGPULoadOp_Undefined,
+            .stencilStoreOp = c.WGPUStoreOp_Undefined,
+        };
+        const pass = c.wgpuCommandEncoderBeginRenderPass(encoder, &.{ .label = gpu_mod.str("shadow"), .colorAttachmentCount = 0, .colorAttachments = null, .depthStencilAttachment = &depth });
+        self.drawModels(pass, .{ .x = 0, .y = 0, .w = size, .h = size }, .shadow);
+        c.wgpuRenderPassEncoderEnd(pass);
+        c.wgpuRenderPassEncoderRelease(pass);
+        return math.mul(proj, light_from_view);
     }
 
     // ------------------------------------------------------------ picking
@@ -589,7 +671,7 @@ pub const MolRenderer = struct {
             .stencilStoreOp = c.WGPUStoreOp_Undefined,
         };
         const pass = c.wgpuCommandEncoderBeginRenderPass(encoder, &.{ .label = gpu_mod.str("pick"), .colorAttachmentCount = 1, .colorAttachments = &color, .depthStencilAttachment = &depth });
-        self.drawModels(pass, rect, true);
+        self.drawModels(pass, rect, .pick);
         c.wgpuRenderPassEncoderEnd(pass);
         c.wgpuRenderPassEncoderRelease(pass);
         const src: c.WGPUTexelCopyTextureInfo = .{ .texture = self.pick_tex, .mipLevel = 0, .origin = .{ .x = px, .y = py, .z = 0 }, .aspect = c.WGPUTextureAspect_All };

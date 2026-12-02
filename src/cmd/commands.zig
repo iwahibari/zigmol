@@ -990,7 +990,7 @@ fn cmdSet(ctx: *Context, args: *Args) RunError!Result {
             ctx.beginView();
             @field(sc.view, f.field) = on;
             ctx.redraw();
-            return ctx.ok(0, "{s} {s}{s}", .{ f.key, if (on) "on" else "off", if (std.mem.eql(u8, f.key, "shadows")) " (shadows are not rendered yet)" else "" });
+            return ctx.ok(0, "{s} {s}", .{ f.key, if (on) "on" else "off" });
         }
     }
     var kb: [16][]const u8 = undefined;

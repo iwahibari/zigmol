@@ -36,6 +36,11 @@ pub const Params = struct {
     outline_depth_threshold: f32 = 1.2,
     depth_cue: f32 = 0.0,
     fxaa: bool = true,
+    /// View-space direction toward the light and the ambient fraction (for the shadow term).
+    light_dir: [3]f32 = .{ 0.35, 0.45, 0.82 },
+    ambient: f32 = 0.12,
+    /// Camera view space -> light clip space (MolRenderer.drawShadow); null = no shadows.
+    shadow: ?math.Mat4 = null,
 };
 
 /// std140 mirror of PostUniforms.
@@ -47,6 +52,9 @@ const Uniforms = extern struct {
     bg: [4]f32,
     flags: [4]f32,
     cam: [4]f32,
+    shadow_mat: [16]f32,
+    light: [4]f32,
+    shadow: [4]f32,
 };
 
 const Target = struct {
@@ -69,6 +77,8 @@ pub const Post = struct {
     layout: c.WGPUBindGroupLayout,
     pipeline_layout: c.WGPUPipelineLayout,
     sampler: c.WGPUSampler,
+    /// Comparison sampler for the shadow map (linear = hardware 2x2 PCF per tap).
+    sampler_cmp: c.WGPUSampler,
     uniform_buf: c.WGPUBuffer,
     pipe_ao: c.WGPURenderPipeline,
     pipe_blur: c.WGPURenderPipeline,
@@ -82,6 +92,9 @@ pub const Post = struct {
     ao: Target = .{},
     ao_blur: Target = .{},
     final: Target = .{},
+    /// Shadow map (Depth32Float, `shadow_size` square); a 1x1 placeholder until shadows are used.
+    shadow: Target = .{},
+    shadow_size: u32 = 0,
     bg_ao: c.WGPUBindGroup = null,
     bg_blur: c.WGPUBindGroup = null,
     bg_composite: c.WGPUBindGroup = null,
@@ -102,6 +115,8 @@ pub const Post = struct {
             .{ .binding = 3, .visibility = c.WGPUShaderStage_Fragment, .texture = .{ .sampleType = c.WGPUTextureSampleType_Float, .viewDimension = c.WGPUTextureViewDimension_2D } },
             .{ .binding = 4, .visibility = c.WGPUShaderStage_Fragment, .texture = .{ .sampleType = c.WGPUTextureSampleType_Depth, .viewDimension = c.WGPUTextureViewDimension_2D } },
             .{ .binding = 5, .visibility = c.WGPUShaderStage_Fragment, .texture = .{ .sampleType = c.WGPUTextureSampleType_Float, .viewDimension = c.WGPUTextureViewDimension_2D } },
+            .{ .binding = 6, .visibility = c.WGPUShaderStage_Fragment, .texture = .{ .sampleType = c.WGPUTextureSampleType_Depth, .viewDimension = c.WGPUTextureViewDimension_2D } },
+            .{ .binding = 7, .visibility = c.WGPUShaderStage_Fragment, .sampler = .{ .type = c.WGPUSamplerBindingType_Comparison } },
         };
         const layout = c.wgpuDeviceCreateBindGroupLayout(dev, &.{ .label = gpu_mod.str("post"), .entryCount = entries.len, .entries = &entries }) orelse return error.Layout;
         errdefer c.wgpuBindGroupLayoutRelease(layout);
@@ -122,6 +137,20 @@ pub const Post = struct {
             .maxAnisotropy = 1,
         }) orelse return error.Layout;
         errdefer c.wgpuSamplerRelease(sampler);
+        const sampler_cmp = c.wgpuDeviceCreateSampler(dev, &.{
+            .label = gpu_mod.str("shadow compare"),
+            .addressModeU = c.WGPUAddressMode_ClampToEdge,
+            .addressModeV = c.WGPUAddressMode_ClampToEdge,
+            .addressModeW = c.WGPUAddressMode_ClampToEdge,
+            .magFilter = c.WGPUFilterMode_Linear,
+            .minFilter = c.WGPUFilterMode_Linear,
+            .mipmapFilter = c.WGPUMipmapFilterMode_Nearest,
+            .lodMinClamp = 0,
+            .lodMaxClamp = 1,
+            .compare = c.WGPUCompareFunction_LessEqual,
+            .maxAnisotropy = 1,
+        }) orelse return error.Layout;
+        errdefer c.wgpuSamplerRelease(sampler_cmp);
 
         const uniform_buf = c.wgpuDeviceCreateBuffer(dev, &.{ .label = gpu_mod.str("post uniforms"), .usage = c.WGPUBufferUsage_Uniform | c.WGPUBufferUsage_CopyDst, .size = @sizeOf(Uniforms) }) orelse return error.Buffer;
         errdefer c.wgpuBufferRelease(uniform_buf);
@@ -133,6 +162,7 @@ pub const Post = struct {
             .layout = layout,
             .pipeline_layout = pipeline_layout,
             .sampler = sampler,
+            .sampler_cmp = sampler_cmp,
             .uniform_buf = uniform_buf,
             .pipe_ao = null,
             .pipe_blur = null,
@@ -150,6 +180,8 @@ pub const Post = struct {
 
     pub fn deinit(self: *Post) void {
         self.releaseTargets();
+        self.shadow.release();
+        c.wgpuSamplerRelease(self.sampler_cmp);
         inline for (.{ "pipe_ao", "pipe_blur", "pipe_composite", "pipe_present_swap", "pipe_present_rgba" }) |f| c.wgpuRenderPipelineRelease(@field(self, f));
         c.wgpuBufferRelease(self.uniform_buf);
         c.wgpuSamplerRelease(self.sampler);
@@ -198,11 +230,15 @@ pub const Post = struct {
     }
 
     fn makeTarget(self: *Post, label: [:0]const u8, format: c.WGPUTextureFormat, extra_usage: c.WGPUTextureUsage) !Target {
+        return self.makeTargetSized(label, format, extra_usage, self.width, self.height);
+    }
+
+    fn makeTargetSized(self: *Post, label: [:0]const u8, format: c.WGPUTextureFormat, extra_usage: c.WGPUTextureUsage, w: u32, h: u32) !Target {
         const tex = c.wgpuDeviceCreateTexture(self.gpu.device, &.{
             .label = gpu_mod.str(label),
             .usage = c.WGPUTextureUsage_RenderAttachment | c.WGPUTextureUsage_TextureBinding | extra_usage,
             .dimension = c.WGPUTextureDimension_2D,
-            .size = .{ .width = self.width, .height = self.height, .depthOrArrayLayers = 1 },
+            .size = .{ .width = w, .height = h, .depthOrArrayLayers = 1 },
             .format = format,
             .mipLevelCount = 1,
             .sampleCount = 1,
@@ -218,8 +254,31 @@ pub const Post = struct {
             .{ .binding = 3, .textureView = normal },
             .{ .binding = 4, .textureView = depth },
             .{ .binding = 5, .textureView = ao },
+            .{ .binding = 6, .textureView = self.shadow.view },
+            .{ .binding = 7, .sampler = self.sampler_cmp },
         };
         return c.wgpuDeviceCreateBindGroup(self.gpu.device, &.{ .label = gpu_mod.str(label), .layout = self.layout, .entryCount = entries.len, .entries = &entries }) orelse error.Layout;
+    }
+
+    fn makeBindGroups(self: *Post) !void {
+        inline for (.{ "bg_ao", "bg_blur", "bg_composite", "bg_present" }) |f| {
+            if (@field(self, f) != null) c.wgpuBindGroupRelease(@field(self, f));
+            @field(self, f) = null;
+        }
+        self.bg_ao = try self.makeBindGroup("post ao", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view);
+        self.bg_blur = try self.makeBindGroup("post blur", self.color.view, self.normal.view, self.depth.view, self.ao.view);
+        self.bg_composite = try self.makeBindGroup("post composite", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view);
+        self.bg_present = try self.makeBindGroup("post present", self.final.view, self.normal.view, self.depth.view, self.ao_blur.view);
+    }
+
+    /// The shadow map view at `size`×`size`, (re)creating it when the size changes.
+    pub fn ensureShadow(self: *Post, size: u32) !c.WGPUTextureView {
+        if (self.shadow.tex != null and self.shadow_size == size) return self.shadow.view;
+        self.shadow.release();
+        self.shadow = try self.makeTargetSized("shadow map", depth_format, 0, size, size);
+        self.shadow_size = size;
+        if (self.width != 0) try self.makeBindGroups();
+        return self.shadow.view;
     }
 
     /// (Re)create the offscreen targets for a view of `w`×`h` pixels.
@@ -235,10 +294,8 @@ pub const Post = struct {
         self.ao = try self.makeTarget("ao", ao_format, 0);
         self.ao_blur = try self.makeTarget("ao blur", ao_format, 0);
         self.final = try self.makeTarget("final", color_format, c.WGPUTextureUsage_CopySrc);
-        self.bg_ao = try self.makeBindGroup("post ao", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view);
-        self.bg_blur = try self.makeBindGroup("post blur", self.color.view, self.normal.view, self.depth.view, self.ao.view);
-        self.bg_composite = try self.makeBindGroup("post composite", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view);
-        self.bg_present = try self.makeBindGroup("post present", self.final.view, self.normal.view, self.depth.view, self.ao_blur.view);
+        if (self.shadow.tex == null) _ = try self.ensureShadow(1);
+        try self.makeBindGroups();
     }
 
     /// Open the geometry pass: color (cleared to bg, alpha 0), normal and depth cleared.
@@ -283,6 +340,10 @@ pub const Post = struct {
             .bg = linearBg(p.bg),
             .flags = .{ if (p.ao) 1 else 0, if (p.outline) 1 else 0, if (p.fxaa) 1 else 0, if (p.ortho) 1 else 0 },
             .cam = .{ p.near, p.far, @floatFromInt(@max(p.ao_samples, 1)), p.outline_depth_threshold },
+            .shadow_mat = p.shadow orelse math.identity,
+            .light = .{ p.light_dir[0], p.light_dir[1], p.light_dir[2], p.ambient },
+            // x = on, y = map size, z = normal offset (Å), w = depth bias (0..1 units)
+            .shadow = .{ if (p.shadow != null) 1 else 0, @floatFromInt(@max(self.shadow_size, 1)), 0.35, 0.0015 },
         };
         c.wgpuQueueWriteBuffer(self.gpu.queue, self.uniform_buf, 0, &u, @sizeOf(Uniforms));
     }
