@@ -347,6 +347,16 @@ M0からM3までで「コマンドで操作できる美しいビューア」が�
 | M6 解析と保存 | surface、距離・水素結合・接触、重ね合わせ、セッション保存、SDF/MOL2、terminalタブ（OS既定シェル） | analysisタブの各機能が動き、セッションを保存・復元できる |
 | M7 トラジェクトリ | XTC/DCD/TRR、再生コントロール、フレーム補間、動画出力 | 10万原子のトラジェクトリを60 fpsで再生できる |
 
+M7 までで 10 章の性能目標はほぼ達成した（docs/bench.md）。M8 以降は docs/ROADMAP.md の棚卸し（① AI 用ビューア、② 高速・低メモリ、
+③ 美しい描画）を順に埋める。表の番号（A1 / P1 / R1 …）は ROADMAP の項目。
+
+| # | 内容 | 完了条件 |
+| --- | --- | --- |
+| M8 ヘッドレスと描画の土台 | 線形色空間（R2）、shadows の実装か削除（R1）、`zigmol mcp --headless`（A1）と描画専用経路の軽量化（P1、P2）、`--script` / 標準入力 / 終了コード / `--json`（A4）、ツール追加 render_to_file・get_measurements・get_view / set_view・list_tabs / describe_model（A2）、Windows の文字サイズ（A7） | ウィンドウのない環境で Claude Code が `zigmol mcp --headless` だけで構造を開き、計測し、PNG をファイルに書ける。同じコマンド列と view 値から同じ画像が出る（ゴールデン）。--render の起動が GUI 起動より速く RSS が小さい |
+| M9 動画と既定の絵 | turntable / rock / キーフレーム補間 / フェード、ffmpeg なしの GIF・APNG（A3）、出版向け preset とヘッドレスの既定（R3）、マルチスケール AO と法線輪郭（R4）、AGENTS.md のレシピ集（A5）、AlphaFold DB / PDBe / PubChem の取得とキャッシュ（A6） | LLM が「この結合部位を回転する動画にして」を 1 ターンで mp4 または GIF にできる。無指定のヘッドレス描画が preset 4 相当の絵になる |
+| M10 メモリと計測 | 原子あたりのバイト数削減とテンプレート結合（P3）、巨大構造の cartoon をワーカー化・LOD（P4）、Windows の mmap（P5）、ベンチの回帰検知（P6） | 3J3Q のピーク RSS が 350 MB 未満、cartoon 込みの表示まで 1.5 s 未満、Windows の 3J3Q 読み込みが Linux の 1.5 倍以内。bench の閾値超えがスクリプトで検出される |
+| M11 描画の仕上げ | surface の半透明（R5）、核酸のラダーと骨格リボン（R6）、surface の性質着色とスムージング（R7）、凡例・スケールバー・ラベルの縁取りと自動回避・色覚配慮パレット（R8） | 核酸を含む複合体（例 1KX5）と半透明 surface 付きの結合部位がゴールデン画像にあり、ChimeraX の既定表示と並べて遜色ない |
+
 **リスクと対策**
 
 - Zigの破壊的変更：バージョンを固定し、更新はマイルストーンの境目でだけ行う。

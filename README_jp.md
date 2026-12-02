@@ -69,6 +69,7 @@ save view.html           # 回転できる HTML として書き出し
 - [docs/commands.md](docs/commands.md): コマンド一覧（`zig build docs` で生成）
 - [docs/plugins.md](docs/plugins.md): プラグインの作り方
 - [docs/bench.md](docs/bench.md): ベンチマーク
+- [docs/ROADMAP.md](docs/ROADMAP.md): ロードマップ
 - [CLAUDE.md](CLAUDE.md): 開発の約束事
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): 依存ライブラリのライセンス
 
