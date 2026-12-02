@@ -162,7 +162,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - 原子データはSoA。原子ごとの構造体やポインタの木を作らない。
 - アロケータは引数で渡す。フレームごとのヒープ確保は禁止。構造ごとにアリーナを使う。
 - シーン状態を書くのはメインスレッドのみ。他スレッドはキューでコマンドを渡す。
-- LLM・MCP のツールは src/agent/tools.zig の表に足す（名前・説明・JSON Schema・実行）。ツールはメインスレッドでだけ実行され、
+- LLM・MCP のツールは src/agent/tools.zig の表に足す（名前・説明・JSON Schema・実行）。今あるもの: run_commands / get_scene /
+  describe_model（配列・二次構造文字列・リガンド）/ query / get_selection / get_measurements（scene.measures と解析ページの表）/
+  get_view / set_view（`camera` コマンド経由で undo 可）/ render_to_file（Host.render_file → app.saveImage、既存ファイルは
+  overwrite=true が無ければ拒否）/ capture_view / list_tabs（Host.tabs）/ get_command_help。ツールはメインスレッドでだけ実行され、
   ワーカースレッド（チャット、IPC 接続）は src/agent/bridge.zig 経由で依頼する。LLM の 1 ターンは engine.beginTurn/endTurn で 1 つの undo にまとまる。
 - プラグイン（src/plugin）: wasm_* 呼び出しは src/plugin/runtime.zig の中だけ。ホスト関数は src/plugin/host.zig の表（WAMR の
   シグネチャ文字列 `(i*~f)i`: `*` はポインタ（WAMR が境界検査してネイティブポインタに変換して渡す）、`~` はその長さ）。

@@ -57,6 +57,40 @@ pub const all = [_]Tool{
         .schema = "{\"type\":\"object\",\"properties\":{\"width\":{\"type\":\"integer\"},\"height\":{\"type\":\"integer\"}}}",
     },
     .{
+        .name = "render_to_file",
+        .description = "Render the current view to a PNG file on disk at any size (use this for figures; capture_view is only for looking). The file is not overwritten unless `overwrite` is true.",
+        .schema =
+        \\{"type":"object","properties":{"path":{"type":"string","description":"output file (.png, or .ppm)"},"width":{"type":"integer","description":"pixels (default 1600)"},"height":{"type":"integer","description":"pixels (default: keeps the view's aspect)"},"transparent":{"type":"boolean","description":"transparent background"},"supersample":{"type":"integer","description":"1-4: render larger and downsample (default 2)"},"overwrite":{"type":"boolean","description":"replace an existing file"}},"required":["path"]}
+        ,
+    },
+    .{
+        .name = "get_view",
+        .description = "The camera (target, distance, rotation quaternion, field of view, projection) and the view settings, in the form set_view / the `camera` command accept, so a view can be saved and reproduced.",
+        .schema = "{\"type\":\"object\",\"properties\":{}}",
+    },
+    .{
+        .name = "set_view",
+        .description = "Set the camera numerically (any subset of target, distance, rotation, fov, orthographic); runs the `camera` command so it is logged and undoable.",
+        .schema =
+        \\{"type":"object","properties":{"target":{"type":"array","items":{"type":"number"},"description":"[x, y, z] the point the camera looks at (Å)"},"distance":{"type":"number","description":"eye distance from the target (Å)"},"rotation":{"type":"array","items":{"type":"number"},"description":"[x, y, z, w] orientation quaternion"},"fov":{"type":"number","description":"vertical field of view in degrees"},"orthographic":{"type":"boolean"}}}
+        ,
+    },
+    .{
+        .name = "get_measurements",
+        .description = "Measurements drawn in the view (distances, angles, dihedrals, hydrogen bonds with their values) and the analysis tables (hbonds, contacts, superpose RMSD, SASA) as JSON rows.",
+        .schema = "{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":\"maximum rows per table (default 500)\"}}}",
+    },
+    .{
+        .name = "list_tabs",
+        .description = "The open tabs (independent sessions): index, name, number of models and which one is active. Commands act on the active tab; `tab <n>` switches.",
+        .schema = "{\"type\":\"object\",\"properties\":{}}",
+    },
+    .{
+        .name = "describe_model",
+        .description = "Chains of a model with their sequence (one-letter), secondary structure string (H helix, E strand, blank coil), residue numbering, ligands and ions; plus frames and B-factor range.",
+        .schema = "{\"type\":\"object\",\"properties\":{\"model\":{\"type\":\"string\",\"description\":\"model id such as \\\"#1\\\" (default: the first model)\"}}}",
+    },
+    .{
         .name = "get_command_help",
         .description = "Syntax help generated from the command registry: all commands, or one command in detail.",
         .schema = "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"command name (omit for the overview)\"}}}",
@@ -74,6 +108,10 @@ pub const Host = struct {
     scene: *Scene,
     capture_ctx: ?*anyopaque = null,
     capture: ?*const fn (ctx: ?*anyopaque, gpa: std.mem.Allocator, w: u32, h: u32) anyerror!png.Image = null,
+    /// Write the view to an image file (render_to_file); null without a GPU.
+    render_file: ?*const fn (ctx: ?*anyopaque, path: []const u8, w: u32, h: u32, transparent: bool, supersample: u32) anyerror!void = null,
+    /// Append the tab list as JSON objects (list_tabs); null when there is one session only.
+    tabs: ?*const fn (ctx: ?*anyopaque, js: *std.json.Stringify) anyerror!void = null,
     /// Which log source the commands are attributed to.
     source: @import("../log.zig").Source = .chat,
 };
@@ -215,6 +253,132 @@ pub fn call(host: Host, gpa: std.mem.Allocator, name: []const u8, args_json: []c
         js.endObject() catch return error.OutOfMemory;
         return .{ .json = try aw.toOwnedSlice(), .image = bytes };
     }
+    if (std.mem.eql(u8, name, "render_to_file")) {
+        const path_v = obj.get("path") orelse return errorResult(gpa, "missing 'path'");
+        if (path_v != .string or path_v.string.len == 0 or path_v.string.len > 500) return errorResult(gpa, "'path' must be a file name");
+        const path = path_v.string;
+        const ext = std.fs.path.extension(path);
+        if (!std.ascii.eqlIgnoreCase(ext, ".png") and !std.ascii.eqlIgnoreCase(ext, ".ppm")) return errorResult(gpa, "path must end in .png or .ppm");
+        const w: u32 = if (obj.get("width")) |v| (if (v == .integer and v.integer > 0) @intCast(@min(v.integer, 16384)) else 1600) else 1600;
+        const h: u32 = if (obj.get("height")) |v| (if (v == .integer and v.integer > 0) @intCast(@min(v.integer, 16384)) else 0) else 0;
+        const transparent = if (obj.get("transparent")) |v| v == .bool and v.bool else false;
+        const ss: u32 = if (obj.get("supersample")) |v| (if (v == .integer and v.integer > 0) @intCast(@min(v.integer, 4)) else 2) else 2;
+        const overwrite = if (obj.get("overwrite")) |v| v == .bool and v.bool else false;
+        const render = host.render_file orelse return errorResult(gpa, "no GPU available for render_to_file");
+        if (!overwrite) {
+            if (std.Io.Dir.cwd().access(host.engine.io, path, .{})) |_| {
+                aw.deinit();
+                const msg = try std.fmt.allocPrint(gpa, "'{s}' exists; ask the user, then call again with overwrite=true", .{path});
+                defer gpa.free(msg);
+                return errorResult(gpa, msg);
+            } else |_| {}
+        }
+        render(host.capture_ctx, path, w, h, transparent, ss) catch |e| {
+            aw.deinit();
+            const msg = try std.fmt.allocPrint(gpa, "render failed: {s}", .{@errorName(e)});
+            defer gpa.free(msg);
+            return errorResult(gpa, msg);
+        };
+        js.beginObject() catch return error.OutOfMemory;
+        js.objectField("path") catch return error.OutOfMemory;
+        js.write(path) catch return error.OutOfMemory;
+        js.objectField("width") catch return error.OutOfMemory;
+        js.write(w) catch return error.OutOfMemory;
+        if (h > 0) {
+            js.objectField("height") catch return error.OutOfMemory;
+            js.write(h) catch return error.OutOfMemory;
+        }
+        js.endObject() catch return error.OutOfMemory;
+        return .{ .json = try aw.toOwnedSlice() };
+    }
+    if (std.mem.eql(u8, name, "get_view")) {
+        writeView(&js, host) catch return error.OutOfMemory;
+        return .{ .json = try aw.toOwnedSlice() };
+    }
+    if (std.mem.eql(u8, name, "set_view")) {
+        var cmd: std.Io.Writer.Allocating = .init(arena);
+        const cw = &cmd.writer;
+        cw.writeAll("camera") catch return error.OutOfMemory;
+        var any = false;
+        if (obj.get("target")) |t| {
+            if (t != .array or t.array.items.len != 3) return errorResult(gpa, "'target' must be [x, y, z]");
+            cw.writeAll(" target") catch return error.OutOfMemory;
+            for (t.array.items) |v| cw.print(" {d}", .{numberOf(v) orelse return errorResult(gpa, "'target' must hold numbers")}) catch return error.OutOfMemory;
+            any = true;
+        }
+        if (obj.get("distance")) |d| {
+            cw.print(" distance {d}", .{numberOf(d) orelse return errorResult(gpa, "'distance' must be a number")}) catch return error.OutOfMemory;
+            any = true;
+        }
+        if (obj.get("rotation")) |r| {
+            if (r != .array or r.array.items.len != 4) return errorResult(gpa, "'rotation' must be [x, y, z, w]");
+            cw.writeAll(" rotation") catch return error.OutOfMemory;
+            for (r.array.items) |v| cw.print(" {d}", .{numberOf(v) orelse return errorResult(gpa, "'rotation' must hold numbers")}) catch return error.OutOfMemory;
+            any = true;
+        }
+        if (obj.get("fov")) |f| {
+            cw.print(" fov {d}", .{numberOf(f) orelse return errorResult(gpa, "'fov' must be a number")}) catch return error.OutOfMemory;
+            any = true;
+        }
+        if (obj.get("orthographic")) |o| {
+            if (o != .bool) return errorResult(gpa, "'orthographic' must be true or false");
+            cw.print("; set projection {s}", .{if (o.bool) "orthographic" else "perspective"}) catch return error.OutOfMemory;
+            any = true;
+        }
+        if (!any) return errorResult(gpa, "nothing to set (target, distance, rotation, fov or orthographic)");
+        const o = host.engine.run(host.source, cmd.written());
+        if (!o.ok) {
+            aw.deinit();
+            return errorResult(gpa, o.message);
+        }
+        writeView(&js, host) catch return error.OutOfMemory;
+        return .{ .json = try aw.toOwnedSlice() };
+    }
+    if (std.mem.eql(u8, name, "get_measurements")) {
+        const limit: usize = if (obj.get("limit")) |l| (if (l == .integer and l.integer > 0) @intCast(l.integer) else 500) else 500;
+        writeMeasurements(&js, host, limit) catch return error.OutOfMemory;
+        return .{ .json = try aw.toOwnedSlice() };
+    }
+    if (std.mem.eql(u8, name, "list_tabs")) {
+        js.beginObject() catch return error.OutOfMemory;
+        js.objectField("tabs") catch return error.OutOfMemory;
+        js.beginArray() catch return error.OutOfMemory;
+        if (host.tabs) |tabs| {
+            tabs(host.capture_ctx, &js) catch return error.OutOfMemory;
+        } else {
+            js.beginObject() catch return error.OutOfMemory;
+            js.objectField("index") catch return error.OutOfMemory;
+            js.write(1) catch return error.OutOfMemory;
+            js.objectField("name") catch return error.OutOfMemory;
+            js.write(if (host.scene.models.items.len > 0) host.scene.models.items[0].name else "untitled") catch return error.OutOfMemory;
+            js.objectField("models") catch return error.OutOfMemory;
+            js.write(host.scene.models.items.len) catch return error.OutOfMemory;
+            js.objectField("active") catch return error.OutOfMemory;
+            js.write(true) catch return error.OutOfMemory;
+            js.endObject() catch return error.OutOfMemory;
+        }
+        js.endArray() catch return error.OutOfMemory;
+        js.endObject() catch return error.OutOfMemory;
+        return .{ .json = try aw.toOwnedSlice() };
+    }
+    if (std.mem.eql(u8, name, "describe_model")) {
+        const models = host.scene.models.items;
+        if (models.len == 0) return errorResult(gpa, "no model is open");
+        var index: usize = 0;
+        if (obj.get("model")) |mv| {
+            const text: []const u8 = if (mv == .string) std.mem.trimStart(u8, mv.string, "#") else if (mv == .integer) "" else return errorResult(gpa, "'model' must be like \"#1\"");
+            const n: usize = if (mv == .integer) @intCast(@max(mv.integer, 0)) else std.fmt.parseInt(usize, text, 10) catch return errorResult(gpa, "'model' must be like \"#1\"");
+            if (n < 1 or n > models.len) {
+                aw.deinit();
+                const msg = try std.fmt.allocPrint(gpa, "no model #{d} ({d} open)", .{ n, models.len });
+                defer gpa.free(msg);
+                return errorResult(gpa, msg);
+            }
+            index = n - 1;
+        }
+        writeModel(&js, arena, index, models[index]) catch return error.OutOfMemory;
+        return .{ .json = try aw.toOwnedSlice() };
+    }
     if (std.mem.eql(u8, name, "get_command_help")) {
         const cmd: ?[]const u8 = if (obj.get("command")) |c| (if (c == .string and c.string.len > 0) c.string else null) else null;
         var help: std.Io.Writer.Allocating = .init(gpa);
@@ -251,6 +415,181 @@ fn irreversible(line: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, name, "save")) return "save writes a file";
     }
     return null;
+}
+
+fn numberOf(v: std.json.Value) ?f64 {
+    return switch (v) {
+        .integer => |i| @floatFromInt(i),
+        .float => |f| f,
+        else => null,
+    };
+}
+
+fn writeView(js: *std.json.Stringify, host: Host) !void {
+    const scene = host.scene;
+    const cam = scene.camera;
+    try js.beginObject();
+    try js.objectField("target");
+    try js.write([3]f32{ cam.target[0], cam.target[1], cam.target[2] });
+    try js.objectField("distance");
+    try js.write(cam.distance);
+    try js.objectField("rotation");
+    try js.write([4]f32{ cam.rot.x, cam.rot.y, cam.rot.z, cam.rot.w });
+    try js.objectField("fov");
+    try js.write(std.math.radiansToDegrees(cam.fov_y));
+    try js.objectField("orthographic");
+    try js.write(cam.ortho);
+    try js.objectField("command");
+    try js.print("\"camera target {d:.3} {d:.3} {d:.3} distance {d:.3} rotation {d:.5} {d:.5} {d:.5} {d:.5} fov {d:.2}\"", .{ cam.target[0], cam.target[1], cam.target[2], cam.distance, cam.rot.x, cam.rot.y, cam.rot.z, cam.rot.w, std.math.radiansToDegrees(cam.fov_y) });
+    try js.objectField("background");
+    try js.print("\"#{x:0>2}{x:0>2}{x:0>2}\"", .{ scene.view.bg[0], scene.view.bg[1], scene.view.bg[2] });
+    try js.objectField("effects");
+    try js.beginObject();
+    try js.objectField("ao");
+    try js.write(scene.view.ambient_occlusion);
+    try js.objectField("outline");
+    try js.write(scene.view.outline);
+    try js.objectField("depthcue");
+    try js.write(scene.view.depth_cue);
+    try js.objectField("shadows");
+    try js.write(scene.view.shadows);
+    try js.endObject();
+    try js.objectField("quality");
+    try js.write(@tagName(scene.view.quality));
+    try js.objectField("lighting");
+    try js.write(@tagName(scene.view.lighting));
+    try js.endObject();
+}
+
+fn writeMeasurements(js: *std.json.Stringify, host: Host, limit: usize) !void {
+    const scene = host.scene;
+    const models = scene.models.items;
+    try js.beginObject();
+    try js.objectField("measures");
+    try js.beginArray();
+    for (scene.measures.items) |m| {
+        try js.beginObject();
+        try js.objectField("kind");
+        try js.write(@tagName(m.kind));
+        try js.objectField("atoms");
+        try js.beginArray();
+        for (m.atoms[0..m.n]) |a| {
+            if (a.model >= models.len) continue;
+            var buf: [96]u8 = undefined;
+            try js.write(spec.atomSpec(&buf, a.model, models[a.model], a.atom));
+        }
+        try js.endArray();
+        try js.objectField("value");
+        try js.write(m.value);
+        try js.objectField("unit");
+        try js.write(if (m.kind == .distance or m.kind == .hbond) "Å" else "°");
+        try js.endObject();
+    }
+    try js.endArray();
+    try js.objectField("tables");
+    try js.beginArray();
+    for (host.engine.s.pages.items) |page| {
+        const r = page.results orelse continue;
+        if (r.ncols == 0) continue;
+        try js.beginObject();
+        try js.objectField("kind");
+        try js.write(@tagName(page.kind));
+        try js.objectField("title");
+        try js.write(r.title);
+        try js.objectField("command");
+        try js.write(r.command);
+        try js.objectField("columns");
+        try js.write(r.columns[0..r.ncols]);
+        try js.objectField("rows");
+        try js.beginArray();
+        for (r.rows.items, 0..) |row, i| {
+            if (i >= limit) break;
+            try js.beginArray();
+            for (row.cells[0..r.ncols]) |cell| try js.write(cell);
+            try js.endArray();
+        }
+        try js.endArray();
+        try js.objectField("row_count");
+        try js.write(r.rows.items.len);
+        try js.endObject();
+    }
+    try js.endArray();
+    try js.endObject();
+}
+
+fn writeModel(js: *std.json.Stringify, arena: std.mem.Allocator, index: usize, m: *const structure.Structure) !void {
+    try js.beginObject();
+    try js.objectField("id");
+    try js.print("\"#{d}\"", .{index + 1});
+    try js.objectField("name");
+    try js.write(m.name);
+    if (m.source.len > 0) {
+        try js.objectField("source");
+        try js.write(m.source);
+    }
+    try js.objectField("atoms");
+    try js.write(m.atomCount());
+    try js.objectField("residues");
+    try js.write(m.residues.len);
+    try js.objectField("frames");
+    try js.write(m.frameCount());
+    if (m.atomCount() > 0) {
+        var lo: f32 = std.math.inf(f32);
+        var hi: f32 = -std.math.inf(f32);
+        for (m.atom_bfactor) |b| {
+            lo = @min(lo, b);
+            hi = @max(hi, b);
+        }
+        try js.objectField("bfactor_range");
+        try js.write([2]f32{ lo, hi });
+    }
+    try js.objectField("chains");
+    try js.beginArray();
+    for (m.chains) |ch| {
+        const res = m.residues[ch.residue_start .. ch.residue_start + ch.residue_count];
+        var seq: std.ArrayList(u8) = .empty;
+        var ss: std.ArrayList(u8) = .empty;
+        var first: ?i32 = null;
+        var last: i32 = 0;
+        var polymer: usize = 0;
+        try js.beginObject();
+        try js.objectField("id");
+        try js.write(ch.name());
+        try js.objectField("ligands");
+        try js.beginArray();
+        for (res, 0..) |r, k| {
+            if (r.is_standard) {
+                polymer += 1;
+                if (first == null) first = r.seq;
+                last = r.seq;
+                try seq.append(arena, structure.oneLetter(r.compId()));
+                try ss.append(arena, switch (r.ss_code) {
+                    'H', 'G', 'I' => 'H',
+                    'E', 'B' => 'E',
+                    else => ' ',
+                });
+            } else if (!structure.isWater(r.compId())) {
+                var buf: [64]u8 = undefined;
+                try js.write(spec.residueSpec(&buf, index, m, ch.residue_start + k));
+            }
+        }
+        try js.endArray();
+        try js.objectField("polymer_residues");
+        try js.write(polymer);
+        if (first) |f| {
+            try js.objectField("first");
+            try js.write(f);
+            try js.objectField("last");
+            try js.write(last);
+            try js.objectField("sequence");
+            try js.write(seq.items);
+            try js.objectField("secondary_structure");
+            try js.write(ss.items);
+        }
+        try js.endObject();
+    }
+    try js.endArray();
+    try js.endObject();
 }
 
 fn writeScene(js: *std.json.Stringify, host: Host) !void {
@@ -496,6 +835,45 @@ test "tools run against a headless engine" {
     var cap = try call(host, gpa, "capture_view", "{}");
     defer cap.deinit(gpa);
     try std.testing.expect(cap.is_error);
+
+    var view = try call(host, gpa, "set_view", "{\"distance\":42.5,\"rotation\":[0,1,0,0],\"orthographic\":true}");
+    defer view.deinit(gpa);
+    try std.testing.expect(!view.is_error);
+    try std.testing.expect(std.mem.indexOf(u8, view.json, "\"distance\":42.5") != null);
+    try std.testing.expect(std.mem.indexOf(u8, view.json, "\"orthographic\":true") != null);
+    try std.testing.expectEqual(@as(f32, 42.5), scene.camera.distance);
+    var gv = try call(host, gpa, "get_view", "");
+    defer gv.deinit(gpa);
+    try std.testing.expect(std.mem.indexOf(u8, gv.json, "\"command\":\"camera target") != null);
+    var badv = try call(host, gpa, "set_view", "{\"target\":[1,2]}");
+    defer badv.deinit(gpa);
+    try std.testing.expect(badv.is_error);
+
+    var meas = try call(host, gpa, "run_commands", "{\"commands\":[\"hbonds\",\"select :1@N; select add :5@O\",\"measure distance sel\"]}");
+    defer meas.deinit(gpa);
+    var gm = try call(host, gpa, "get_measurements", "{\"limit\":2}");
+    defer gm.deinit(gpa);
+    try std.testing.expect(!gm.is_error);
+    try std.testing.expect(std.mem.indexOf(u8, gm.json, "\"kind\":\"distance\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, gm.json, "\"kind\":\"hbonds\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, gm.json, "\"row_count\":") != null);
+
+    var dm = try call(host, gpa, "describe_model", "{\"model\":\"#1\"}");
+    defer dm.deinit(gpa);
+    try std.testing.expect(!dm.is_error);
+    try std.testing.expect(std.mem.indexOf(u8, dm.json, "\"sequence\":\"TTCCPSIVARSNFNVCRLPGTPEAICATYTGCIIIPGATCPGDYAN\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, dm.json, "\"secondary_structure\":\"") != null);
+    var dm2 = try call(host, gpa, "describe_model", "{\"model\":\"#7\"}");
+    defer dm2.deinit(gpa);
+    try std.testing.expect(dm2.is_error);
+
+    var tabs = try call(host, gpa, "list_tabs", "");
+    defer tabs.deinit(gpa);
+    try std.testing.expect(std.mem.indexOf(u8, tabs.json, "\"active\":true") != null);
+
+    var rf = try call(host, gpa, "render_to_file", "{\"path\":\"x.png\"}");
+    defer rf.deinit(gpa);
+    try std.testing.expect(rf.is_error);
 
     var aw: std.Io.Writer.Allocating = .init(gpa);
     defer aw.deinit();

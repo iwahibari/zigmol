@@ -76,7 +76,8 @@ printf 'open 1crn.pdb\ncolor rainbow\nsave view.png\n' | zigmol --headless --scr
 ```
 
 `zigmol mcp` は起動中のウィンドウがあればそこへ中継し、なければ自分のプロセスで処理します。
-MCP ツールは run_commands / get_scene / query / get_selection / capture_view / get_command_help です。
+MCP ツール: run_commands、get_scene、describe_model、query、get_selection、get_measurements、
+get_view / set_view（数値でのカメラ指定。`camera` コマンドでも同じ）、render_to_file、capture_view、list_tabs、get_command_help。
 
 ## ドキュメント
 

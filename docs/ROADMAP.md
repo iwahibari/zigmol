@@ -25,7 +25,7 @@ M8 以降のマイルストーン（docs/SPEC.md §11）に割り当てる。
 | # | 課題 | 現状 | やること | MS |
 | --- | --- | --- | --- | --- |
 | A1 | MCP がヘッドレスで動かない | **済（2026-12-02）**: `zigmol mcp --headless`（窓が無ければ自動）。app.serveMcp がプロセス内でツールを実行 | — | M8 |
-| A2 | ツールが 6 個しかない | run_commands / get_scene / query / get_selection / capture_view / get_command_help | render_to_file（パス・サイズ・透過・supersample）、get_measurements（measure / hbonds / contacts / sasa を JSON）、get_view / set_view（カメラの数値の読み書き）、list_tabs / describe_model | M8 |
+| A2 | ツールが 6 個しかない | **済（2026-12-02）**: render_to_file、get_measurements、get_view / set_view（`camera` コマンド）、list_tabs、describe_model を追加（12 ツール） | — | M8 |
 | A3 | 動画がトラジェクトリ再生だけ | `movie` は frame の連番と ffmpeg の mp4 | turntable、rock、カメラのキーフレーム補間、表示切替のフェード。GIF / APNG は自前で書き ffmpeg なしでも完結 | M9 |
 | A4 | バッチ実行の作法が弱い | **済（2026-12-02）**: `--headless`、`--script <file|->`、`--json`、失敗時は終了コード 1 | — | M8 |
 | A5 | エージェント向け文書がない | docs/commands.md は人間向け | AGENTS.md（または SKILL.md）に典型的な図のレシピ集（結合部位、B-factor 着色、重ね合わせ、配列差） | M9 |

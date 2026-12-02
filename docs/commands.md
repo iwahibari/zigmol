@@ -20,6 +20,7 @@
 | `label` | `label [spec] [residues|atoms|off]` | Show residue or atom labels, or remove labels | ○ |
 | `view` | `view [center] [spec]` | Fit the view to atoms, or move the center of rotation to them | ○ |
 | `turn` | `turn <x|y|z> [degrees]` | Rotate the view about a screen axis | ○ |
+| `camera` | `camera [target X Y Z] [distance D] [rotation X Y Z W] [fov DEG]` | Print or set the camera numerically (target, distance, rotation quaternion, field of view) so a view can be reproduced exactly | ○ |
 | `zoom` | `zoom <factor>` | Zoom by a factor (> 1 zooms in) | ○ |
 | `set` | `set <key> <value>` | Change a view setting for this session (not saved; use `setting` to persist) | ○ |
 | `setting` | `setting [key [value]]` | Show or change persistent settings (setting.json); the setting screen issues this command | ○ |
@@ -225,6 +226,25 @@ Rotate the view about a screen axis
 ```
 turn y 90
 turn x -30
+```
+
+### camera
+
+`camera [target X Y Z] [distance D] [rotation X Y Z W] [fov DEG]`
+
+Print or set the camera numerically (target, distance, rotation quaternion, field of view) so a view can be reproduced exactly
+
+| 引数 | 種類 | 説明 |
+| --- | --- | --- |
+| `key`（省略可） | choice: `target` / `distance` / `rotation` / `fov` | what to set (repeatable); with no arguments the current values are printed in the same form |
+| `value`（省略可） | number | numbers for that key: 3 for target (Å), 1 for distance (Å), 4 for rotation (x y z w), 1 for fov (degrees) |
+
+例:
+
+```
+camera
+camera target 10.5 3.2 -4.0 distance 60
+camera rotation 0 0.7071 0 0.7071 fov 30
 ```
 
 ### zoom

@@ -128,6 +128,17 @@ pub const all = [_]Command{
         .run = cmdTurn,
     },
     .{
+        .name = "camera",
+        .summary = "Print or set the camera numerically (target, distance, rotation quaternion, field of view) so a view can be reproduced exactly",
+        .usage = "camera [target X Y Z] [distance D] [rotation X Y Z W] [fov DEG]",
+        .args = &.{
+            .{ .name = "key", .kind = .choice, .optional = true, .choices = &.{ "target", "distance", "rotation", "fov" }, .desc = "what to set (repeatable); with no arguments the current values are printed in the same form" },
+            .{ .name = "value", .kind = .number, .optional = true, .desc = "numbers for that key: 3 for target (Å), 1 for distance (Å), 4 for rotation (x y z w), 1 for fov (degrees)" },
+        },
+        .examples = &.{ "camera", "camera target 10.5 3.2 -4.0 distance 60", "camera rotation 0 0.7071 0 0.7071 fov 30" },
+        .run = cmdCamera,
+    },
+    .{
         .name = "zoom",
         .summary = "Zoom by a factor (> 1 zooms in)",
         .usage = "zoom <factor>",
@@ -907,6 +918,40 @@ fn cmdTurn(ctx: *Context, args: *Args) RunError!Result {
     ctx.scene().camera.turn(axis, std.math.degreesToRadians(deg));
     ctx.redraw();
     return ctx.ok(0, "turned {s} {d:.0}°", .{ axis_tok.text, deg });
+}
+
+fn cmdCamera(ctx: *Context, args: *Args) RunError!Result {
+    const cam = &ctx.scene().camera;
+    if (args.atEnd()) {
+        return ctx.ok(0, "camera target {d:.3} {d:.3} {d:.3} distance {d:.3} rotation {d:.5} {d:.5} {d:.5} {d:.5} fov {d:.2} ({s})", .{
+            cam.target[0], cam.target[1], cam.target[2], cam.distance, cam.rot.x, cam.rot.y, cam.rot.z, cam.rot.w, std.math.radiansToDegrees(cam.fov_y), if (cam.ortho) "orthographic" else "perspective",
+        });
+    }
+    ctx.beginCamera();
+    while (args.next()) |key| {
+        const n: usize = if (std.mem.eql(u8, key.text, "target")) 3 else if (std.mem.eql(u8, key.text, "distance")) 1 else if (std.mem.eql(u8, key.text, "rotation")) 4 else if (std.mem.eql(u8, key.text, "fov")) 1 else return ctx.failUnknown(key, "camera key", spec.closest(key.text, &.{ "target", "distance", "rotation", "fov" }, 2));
+        var vals: [4]f32 = undefined;
+        for (vals[0..n]) |*v| {
+            const t = args.next() orelse return ctx.fail(args.i, "camera {s}: expected {d} number(s)", .{ key.text, n });
+            v.* = std.fmt.parseFloat(f32, t.text) catch return ctx.fail(t.pos, "expected a number, got '{s}'", .{t.text});
+            if (!std.math.isFinite(v.*)) return ctx.fail(t.pos, "camera {s}: not a finite number", .{key.text});
+        }
+        if (std.mem.eql(u8, key.text, "target")) {
+            cam.target = .{ vals[0], vals[1], vals[2] };
+        } else if (std.mem.eql(u8, key.text, "distance")) {
+            if (!(vals[0] > 0)) return ctx.fail(key.pos, "camera distance must be positive", .{});
+            cam.distance = vals[0];
+        } else if (std.mem.eql(u8, key.text, "rotation")) {
+            const len = @sqrt(vals[0] * vals[0] + vals[1] * vals[1] + vals[2] * vals[2] + vals[3] * vals[3]);
+            if (!(len > 1e-6)) return ctx.fail(key.pos, "camera rotation: the quaternion must not be zero", .{});
+            cam.rot = (math.Quat{ .x = vals[0], .y = vals[1], .z = vals[2], .w = vals[3] }).normalized();
+        } else {
+            if (!(vals[0] > 0 and vals[0] < 179)) return ctx.fail(key.pos, "camera fov must be between 0 and 179 degrees", .{});
+            cam.fov_y = std.math.degreesToRadians(vals[0]);
+        }
+    }
+    ctx.redraw();
+    return ctx.ok(0, "camera set", .{});
 }
 
 fn cmdZoom(ctx: *Context, args: *Args) RunError!Result {

@@ -465,7 +465,37 @@ pub const App = struct {
 
     /// Tool execution context for the bridge (chat worker and MCP connections).
     fn toolHost(self: *App) tools.Host {
-        return .{ .engine = &self.engine, .scene = self.scene, .capture_ctx = self, .capture = captureForTools, .source = .chat };
+        return .{ .engine = &self.engine, .scene = self.scene, .capture_ctx = self, .capture = captureForTools, .render_file = renderFileForTools, .tabs = tabsForTools, .source = .chat };
+    }
+
+    fn renderFileForTools(ctx: ?*anyopaque, path: []const u8, w: u32, h: u32, transparent: bool, supersample: u32) anyerror!void {
+        const self: *App = @ptrCast(@alignCast(ctx));
+        var req: SaveRequest = .{ .width = w, .height = h, .transparent = transparent, .supersample = supersample };
+        if (path.len > req.path_buf.len) return error.NameTooLong;
+        @memcpy(req.path_buf[0..path.len], path);
+        req.path_len = path.len;
+        try self.saveImage(req);
+    }
+
+    fn tabsForTools(ctx: ?*anyopaque, js: *std.json.Stringify) anyerror!void {
+        const self: *App = @ptrCast(@alignCast(ctx));
+        for (self.sessions.items, 0..) |s, i| {
+            const info = s.info();
+            try js.beginObject();
+            try js.objectField("index");
+            try js.write(i + 1);
+            try js.objectField("name");
+            try js.write(info.name);
+            try js.objectField("models");
+            try js.write(info.models);
+            try js.objectField("active");
+            try js.write(i == self.active);
+            if (info.loading) |l| {
+                try js.objectField("loading");
+                try js.write(l);
+            }
+            try js.endObject();
+        }
     }
 
     /// `zigmol mcp --headless`: serve the MCP tools in this process (no window; commands run

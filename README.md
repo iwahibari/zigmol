@@ -86,7 +86,9 @@ printf 'open 1crn.pdb\ncolor rainbow\nsave view.png\n' | zigmol --headless --scr
 ```
 
 `zigmol mcp` relays to a running window when one is open and otherwise serves from its own process.
-The MCP tools are run_commands, get_scene, query, get_selection, capture_view and get_command_help.
+The MCP tools: run_commands, get_scene, describe_model, query, get_selection, get_measurements,
+get_view / set_view (numeric camera, also the `camera` command), render_to_file, capture_view,
+list_tabs and get_command_help.
 
 ## Documentation
 
