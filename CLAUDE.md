@@ -6,7 +6,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - ビルド: zig build
 - 実行: zig build run -- tests/fixtures/1crn.pdb
 - テスト: zig build test
-- ベンチ: zig build bench -Doptimize=ReleaseFast（1crn/4hhb/1aon/3j3q を RCSB から取得して計測。結果は docs/bench.md に記録）
+- ベンチ: zig build bench -Doptimize=ReleaseFast（1crn/4hhb/1aon/3j3q を RCSB から取得して計測。結果は docs/bench.md に記録）。
+  回帰検知: python3 tools/bench_check.py（docs/bench_baseline.json と比較、閾値超えで終了コード 1。性能を意図して変えたら --update）
 - 単体テスト用フィクスチャは tests/fixtures/fixtures.zig 経由で @import("fixtures")（@embedFile はモジュール外を参照できない）
 - 画面確認: zigmol <file> --frames 10 --screenshot out.ppm（GPU 読み戻し）。ピッキング確認: --pick x,y、ID バッファのダンプは環境変数 ZIGMOL_DEBUG_PICK=out.pgm。
   ドラッグ確認: --drag x0,y0,x1,y1（論理 px、フレーム 3〜23 で左ドラッグを合成し、終了後にドック幅をログに出す）
@@ -28,7 +29,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   `open x.xtc|.dcd|.nc` は最後のモデルに付く（原子数一致、structure.traj = trajectory.Lazy: ファイルを開いたまま索引を持ち、
   frameCoords(k) が位置指定読み＋LRU キャッシュで返す。coords() はその現在フレーム。frames.len ではなく frameCount() を使う）。
   cartoon は再生中はワーカー（render/cartoon_jobs.zig、cartoon.Source のスナップショット）で作り 1〜2 フレーム遅れで差し替え、
-  停止時は同期で元の精度に戻す。フレームが変わると scene.refreshMeasures が計測値を計算し直す。`frame`・`play`・
+  停止時は同期で元の精度に戻す。静止時も 5,000 残基以上（MolRenderer.defer_cartoon_from）は uploadModel が cartoon を飛ばして
+  Model.cartoon_deferred を立て、app.syncRenderer がジョブを出し collectCartoons が差し替える（非アクティブなタブに届いたら
+  dirty.geometry で作り直し）。画像出力は waitCartoons で待つ。--bench は同期のまま。フレームが変わると scene.refreshMeasures が計測値を計算し直す。`frame`・`play`・
   `movie` は undo 対象外。再生は engine.tickPlayback（app.frame が毎フレーム呼ぶ）、補間は app.lerp_buf（確保は 1 回）、
   座標が変わると renderer.updateCoords（位置と cartoon メッシュ）。surface は再生中は作り直さない。movie は SaveRequest.frame
   付きの連番 PNG、.mp4 なら ffmpeg を起動（engine.pending_movies → app.encodeMovie）。UI は layout.drawTransport（情報行の右）。
@@ -42,7 +45,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   src/render/geometry.zig（mol_renderer と共用、wgpu 非依存）、計測・欠損の破線は overlay.addMeasures / addGaps（app と共用）、
   cartoon は cartoon.Options.fromView、surface は同期的に surface.build。色は scene.displayColors（選択のティント込み）。
   ページの JS は WebGL2 で同じインポスター（球・円柱）と照明式を持つ。効果・プラグイン描画は含まない。確認は CI の m6.log。
-- 読み込みの高速化: 1 MB 以上のファイルは mmap（loader.readText / FileText、Windows は読み込み）。mmCIF の atom_site は
+- 読み込みの高速化: 1 MB 以上のファイルは mmap（loader.readText / FileText。Windows は CreateFileMappingW の読み取り専用ビュー、
+  復号済みページの破棄は POSIX のみ）。原子の bfactor / occupancy は f16、ファイルの serial は保持しない。mmCIF の atom_site は
   4 MB 以上・1 行 1 原子・単一モデルなら全コアで復号（mmcif.parseAtomsParallel: 行境界で分割、pass A で行数、pass B で
   原子配列へ直接書き、Builder.groupAtom で鎖・残基をまとめる。前提が崩れたら従来の逐次パス）。結合推定は 5 万原子以上で
   原子範囲を並列に探索し（bonds.Part）、候補を逐次の順でマージするので結果は逐次と同じ。性能の数値は docs/bench.md。
@@ -115,6 +119,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   丸い縁に頂点を集める。既定は残基あたり 16 サンプル × 断面 32 頂点（2,000 残基超から段階的に落とす、Options.forResidueCount）。
   核酸は C4'（無ければ P）を通る筒に、塩基ごとの板（cartoon.addBaseSlab: 環原子の平面法線、骨格点から環の遠端＋0.2 Å、
   幅は環の 75%、厚さ Options.ladder_thickness、頂点の atom は C1'）を足す。Options.ladders で切れる。フィクスチャは 1BNA。
+- ラベルの SDF アトラス（JetBrains Mono、生成 150 ms）は Labels.init がスレッドで作り、最初のラベル／描画で ensureAtlas が
+  待ってテクスチャとバインドグループを作る（起動の最初のフレームが 230 → 90 ms）。
 - アイコンのツールチップは w.itemTooltip（0.5 s の遅延、style.HoverDelayNormal）。遅延中は ctx.keep_awake で描画を続ける。
 - Setting メニューはドロップダウン（ライトテーマのトグル、setting.json のパスをコピー、Open settings）。設定画面は
   中央のタブ（layout.State.settings_tab / settings_active、SettingsWindow.drawInline）。配色は src/ui/theme.zig の

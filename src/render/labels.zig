@@ -59,12 +59,18 @@ pub const ModelLabels = struct {
 pub const Labels = struct {
     gpa: std.mem.Allocator,
     gpu: *Gpu,
-    atlas: sdf_font.Atlas,
-    texture: c.WGPUTexture,
-    texture_view: c.WGPUTextureView,
+    /// The SDF atlas takes ~150 ms to build, most of the start-up: a thread builds it while the
+    /// window comes up and `ensureAtlas` (first label or draw) joins it and uploads the texture.
+    atlas: sdf_font.Atlas = undefined,
+    atlas_thread: ?std.Thread = null,
+    /// Heap slot the builder thread writes into (Labels itself is returned by value from init).
+    atlas_slot: ?*AtlasSlot = null,
+    atlas_ready: bool = false,
+    texture: c.WGPUTexture = null,
+    texture_view: c.WGPUTextureView = null,
     sampler: c.WGPUSampler,
     uniform_buf: c.WGPUBuffer,
-    bind_group: c.WGPUBindGroup,
+    bind_group: c.WGPUBindGroup = null,
     pipeline: c.WGPURenderPipeline,
     shader: c.WGPUShaderModule,
     layout: c.WGPUBindGroupLayout,
@@ -76,24 +82,6 @@ pub const Labels = struct {
 
     pub fn init(gpa: std.mem.Allocator, gpu: *Gpu) !Labels {
         const dev = gpu.device;
-        var atlas = try sdf_font.build(gpa, atlas_px);
-        errdefer atlas.deinit(gpa);
-
-        const texture = c.wgpuDeviceCreateTexture(dev, &.{
-            .label = gpu_mod.str("sdf atlas"),
-            .usage = c.WGPUTextureUsage_TextureBinding | c.WGPUTextureUsage_CopyDst,
-            .dimension = c.WGPUTextureDimension_2D,
-            .size = .{ .width = atlas.width, .height = atlas.height, .depthOrArrayLayers = 1 },
-            .format = c.WGPUTextureFormat_R8Unorm,
-            .mipLevelCount = 1,
-            .sampleCount = 1,
-        }) orelse return error.Texture;
-        errdefer c.wgpuTextureRelease(texture);
-        const dst: c.WGPUTexelCopyTextureInfo = .{ .texture = texture, .mipLevel = 0, .origin = .{}, .aspect = c.WGPUTextureAspect_All };
-        const layout_info: c.WGPUTexelCopyBufferLayout = .{ .offset = 0, .bytesPerRow = atlas.width, .rowsPerImage = atlas.height };
-        c.wgpuQueueWriteTexture(gpu.queue, &dst, atlas.pixels.ptr, atlas.pixels.len, &layout_info, &.{ .width = atlas.width, .height = atlas.height, .depthOrArrayLayers = 1 });
-        const texture_view = c.wgpuTextureCreateView(texture, null);
-
         const sampler = c.wgpuDeviceCreateSampler(dev, &.{
             .label = gpu_mod.str("sdf sampler"),
             .addressModeU = c.WGPUAddressMode_ClampToEdge,
@@ -124,13 +112,6 @@ pub const Labels = struct {
         errdefer c.wgpuPipelineLayoutRelease(pipeline_layout);
         const uniform_buf = c.wgpuDeviceCreateBuffer(dev, &.{ .label = gpu_mod.str("label uniforms"), .usage = c.WGPUBufferUsage_Uniform | c.WGPUBufferUsage_CopyDst, .size = @sizeOf(Uniforms) }) orelse return error.Buffer;
         errdefer c.wgpuBufferRelease(uniform_buf);
-        const bg_entries = [_]c.WGPUBindGroupEntry{
-            .{ .binding = 0, .buffer = uniform_buf, .offset = 0, .size = @sizeOf(Uniforms) },
-            .{ .binding = 1, .textureView = texture_view },
-            .{ .binding = 2, .sampler = sampler },
-        };
-        const bind_group = c.wgpuDeviceCreateBindGroup(dev, &.{ .label = gpu_mod.str("labels"), .layout = layout, .entryCount = bg_entries.len, .entries = &bg_entries }) orelse return error.Layout;
-        errdefer c.wgpuBindGroupRelease(bind_group);
 
         const attrs = [_]c.WGPUVertexAttribute{
             .{ .format = c.WGPUVertexFormat_Float32x3, .offset = 0, .shaderLocation = 0 },
@@ -165,20 +146,71 @@ pub const Labels = struct {
         };
         const pipeline = c.wgpuDeviceCreateRenderPipeline(dev, &desc) orelse return error.Pipeline;
 
-        return .{
+        var self: Labels = .{
             .gpa = gpa,
             .gpu = gpu,
-            .atlas = atlas,
-            .texture = texture,
-            .texture_view = texture_view,
             .sampler = sampler,
             .uniform_buf = uniform_buf,
-            .bind_group = bind_group,
             .pipeline = pipeline,
             .shader = shader,
             .layout = layout,
             .pipeline_layout = pipeline_layout,
         };
+        const slot = try gpa.create(AtlasSlot);
+        slot.* = .{};
+        self.atlas_slot = slot;
+        self.atlas_thread = std.Thread.spawn(.{}, buildAtlasThread, .{ gpa, slot }) catch null;
+        if (self.atlas_thread == null) slot.result = sdf_font.build(gpa, atlas_px);
+        return self;
+    }
+
+    const AtlasSlot = struct { result: ?anyerror!sdf_font.Atlas = null };
+
+    fn buildAtlasThread(gpa: std.mem.Allocator, slot: *AtlasSlot) void {
+        slot.result = sdf_font.build(gpa, atlas_px);
+    }
+
+    /// Wait for the atlas and create its texture and bind group (first use).
+    fn ensureAtlas(self: *Labels) !void {
+        if (self.atlas_ready) return;
+        if (self.atlas_thread) |t| {
+            t.join();
+            self.atlas_thread = null;
+        }
+        const slot = self.atlas_slot orelse return error.NoAtlas;
+        const result = slot.result orelse return error.NoAtlas;
+        slot.result = null;
+        self.gpa.destroy(slot);
+        self.atlas_slot = null;
+        self.atlas = try result;
+        errdefer self.atlas.deinit(self.gpa);
+        const atlas = &self.atlas;
+        const dev = self.gpu.device;
+        const texture = c.wgpuDeviceCreateTexture(dev, &.{
+            .label = gpu_mod.str("sdf atlas"),
+            .usage = c.WGPUTextureUsage_TextureBinding | c.WGPUTextureUsage_CopyDst,
+            .dimension = c.WGPUTextureDimension_2D,
+            .size = .{ .width = atlas.width, .height = atlas.height, .depthOrArrayLayers = 1 },
+            .format = c.WGPUTextureFormat_R8Unorm,
+            .mipLevelCount = 1,
+            .sampleCount = 1,
+        }) orelse return error.Texture;
+        errdefer c.wgpuTextureRelease(texture);
+        const dst: c.WGPUTexelCopyTextureInfo = .{ .texture = texture, .mipLevel = 0, .origin = .{}, .aspect = c.WGPUTextureAspect_All };
+        const layout_info: c.WGPUTexelCopyBufferLayout = .{ .offset = 0, .bytesPerRow = atlas.width, .rowsPerImage = atlas.height };
+        c.wgpuQueueWriteTexture(self.gpu.queue, &dst, atlas.pixels.ptr, atlas.pixels.len, &layout_info, &.{ .width = atlas.width, .height = atlas.height, .depthOrArrayLayers = 1 });
+        const texture_view = c.wgpuTextureCreateView(texture, null);
+        errdefer c.wgpuTextureViewRelease(texture_view);
+        const bg_entries = [_]c.WGPUBindGroupEntry{
+            .{ .binding = 0, .buffer = self.uniform_buf, .offset = 0, .size = @sizeOf(Uniforms) },
+            .{ .binding = 1, .textureView = texture_view },
+            .{ .binding = 2, .sampler = self.sampler },
+        };
+        const bind_group = c.wgpuDeviceCreateBindGroup(dev, &.{ .label = gpu_mod.str("labels"), .layout = self.layout, .entryCount = bg_entries.len, .entries = &bg_entries }) orelse return error.Layout;
+        self.texture = texture;
+        self.texture_view = texture_view;
+        self.bind_group = bind_group;
+        self.atlas_ready = true;
     }
 
     pub fn deinit(self: *Labels) void {
@@ -186,15 +218,25 @@ pub const Labels = struct {
         for (self.models.items) |*m| m.release();
         self.models.deinit(self.gpa);
         c.wgpuRenderPipelineRelease(self.pipeline);
-        c.wgpuBindGroupRelease(self.bind_group);
+        if (self.bind_group != null) c.wgpuBindGroupRelease(self.bind_group);
         c.wgpuBufferRelease(self.uniform_buf);
         c.wgpuPipelineLayoutRelease(self.pipeline_layout);
         c.wgpuBindGroupLayoutRelease(self.layout);
         c.wgpuShaderModuleRelease(self.shader);
         c.wgpuSamplerRelease(self.sampler);
-        c.wgpuTextureViewRelease(self.texture_view);
-        c.wgpuTextureRelease(self.texture);
-        self.atlas.deinit(self.gpa);
+        if (self.texture_view != null) c.wgpuTextureViewRelease(self.texture_view);
+        if (self.texture != null) c.wgpuTextureRelease(self.texture);
+        if (self.atlas_thread) |t| t.join();
+        if (self.atlas_slot) |slot| {
+            if (slot.result) |r| {
+                if (r) |a| {
+                    var atlas = a;
+                    atlas.deinit(self.gpa);
+                } else |_| {}
+            }
+            self.gpa.destroy(slot);
+        }
+        if (self.atlas_ready) self.atlas.deinit(self.gpa);
         self.* = undefined;
     }
 
@@ -218,6 +260,7 @@ pub const Labels = struct {
 
     /// Append the quads of one text anchored at `p` (offset in logical px, scaled).
     fn appendText(self: *Labels, verts: *std.ArrayList(Vertex), idx: *std.ArrayList(u32), p: [3]f32, text: []const u8, scale: f32, centered: bool) !void {
+        try self.ensureAtlas();
         const k = self.style.px_height * scale / atlas_px;
         const Pen = struct {
             labels: *Labels,
@@ -320,6 +363,7 @@ pub const Labels = struct {
     /// Draw into an overlay pass (final color + scene depth). `light_bg` picks dark text.
     pub fn draw(self: *Labels, pass: c.WGPURenderPassEncoder, camera: *const Camera, proj: math.Mat4, width: u32, height: u32, bg: [3]f32) void {
         if (!self.anyLabels()) return;
+        self.ensureAtlas() catch return;
         const lum = 0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2];
         const light = lum > 0.5;
         const u: Uniforms = .{

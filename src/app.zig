@@ -333,12 +333,17 @@ pub const App = struct {
         errdefer self.gpu.deinit();
         errdefer if (!opts.headless) self.window.deinit();
 
+        const t_pipes = loader.nowMs(io);
         self.renderer = try MolRenderer.init(gpa, &self.gpu);
         errdefer self.renderer.deinit();
+        if (opts.bench) self.renderer.defer_cartoon_from = std.math.maxInt(usize); // keep load-to-frame comparable
+        const t_post = loader.nowMs(io);
         self.post = try Post.init(gpa, &self.gpu);
         errdefer self.post.deinit();
+        const t_labels = loader.nowMs(io);
         self.labels = try Labels.init(gpa, &self.gpu);
         errdefer self.labels.deinit();
+        log.info("gpu: pipelines in {d:.0} ms (molecules {d:.0}, post {d:.0}, labels {d:.0})", .{ loader.nowMs(io) - t_pipes, t_post - t_pipes, t_labels - t_post, loader.nowMs(io) - t_labels });
 
         if (!opts.headless) {
             self.window.installCallbacks(); // before ImGui, which chains to these
@@ -1043,6 +1048,7 @@ pub const App = struct {
     pub fn renderImage(self: *App, w: u32, h: u32, transparent: bool, ss: u32) !gpu_mod.Image {
         try self.syncRenderer();
         self.waitSurfaces();
+        self.waitCartoons();
         const rw = w * ss;
         const rh = h * ss;
         const tile: u32 = 4096;
@@ -1194,7 +1200,14 @@ pub const App = struct {
         if (d.models or d.geometry) {
             while (self.renderer.models.items.len > self.scene.models.items.len) self.renderer.removeModel(self.renderer.models.items.len - 1);
             const t0 = Window.time();
-            for (self.scene.models.items, 0..) |m, i| try self.renderer.uploadModel(i, m);
+            for (self.scene.models.items, 0..) |m, i| {
+                try self.renderer.uploadModel(i, m);
+                // large structures: the cartoon (seconds on the biggest files) comes from a worker
+                if (self.renderer.cartoonDeferred(i) and !self.cartoon_jobs.inflight(@intFromPtr(m))) {
+                    const opts = cartoon_mod.Options.fromView(self.scene.view, m.residues.len);
+                    self.cartoon_jobs.submit(@intFromPtr(m), m.current_frame, m, opts) catch |e| log.err("cartoon job: {s}", .{@errorName(e)});
+                }
+            }
             self.upload_ms = (Window.time() - t0) * 1000;
             d.models = false;
             d.geometry = false;
@@ -1429,10 +1442,26 @@ pub const App = struct {
             defer mesh.deinit(self.gpa);
             if (done.failed) continue;
             const owner = self.sessionOfStructure(done.key) orelse continue;
-            if (owner.idx != self.active or !self.engine.s.playback.playing) continue;
+            if (owner.idx != self.active) {
+                // the tab is not showing: rebuild when it comes back
+                owner.sess.scene.dirty.geometry = true;
+                continue;
+            }
+            const m = owner.sess.scene.models.items[owner.model];
+            const deferred = self.renderer.cartoonDeferred(owner.model);
+            if (!self.engine.s.playback.playing and !(deferred and done.gen == m.current_frame)) continue;
             self.renderer.setCartoonMesh(owner.model, mesh.vertices.items, mesh.indices.items) catch |e| log.err("cartoon: upload failed: {s}", .{@errorName(e)});
+            if (deferred) log.info("cartoon: #{d} built on a worker in {d:.0} ms", .{ owner.model + 1, done.ms });
             self.pending_frames = @max(self.pending_frames, 1);
         }
+    }
+
+    /// Block until deferred cartoons are in (image export, headless runs).
+    fn waitCartoons(self: *App) void {
+        while (self.cartoon_jobs.pending()) {
+            std.Io.Timeout.sleep(.{ .duration = .{ .raw = .fromMilliseconds(2), .clock = .awake } }, self.io) catch {};
+        }
+        self.collectCartoons();
     }
 
     /// Upload finished surface builds that are still current.
@@ -1890,9 +1919,11 @@ pub const App = struct {
         const model: ?*structure.Structure = if (self.scene.models.items.len > 0) self.scene.models.items[0] else null;
         const t = self.engine.s.last_timing;
         std.debug.print(
-            "{{\"app\":\"zigmol\",\"file\":\"{s}\",\"atoms\":{d},\"bonds\":{d},\"backend\":\"{s}\",\"adapter\":\"{s}\",\"startup_ms\":{?d:.1},\"read_ms\":{d:.1},\"parse_ms\":{d:.1},\"bonds_ms\":{d:.1},\"upload_ms\":{d:.1},\"open_to_frame_ms\":{d:.1},\"rss_kb\":{?d},\"frames\":{d},\"avg_frame_ms\":{d:.3},\"fps\":{d:.1}}}\n",
+            "{{\"app\":\"zigmol\",\"file\":\"{s}\",\"playback_frames\":{d},\"repr\":\"{s}\",\"atoms\":{d},\"bonds\":{d},\"backend\":\"{s}\",\"adapter\":\"{s}\",\"startup_ms\":{?d:.1},\"read_ms\":{d:.1},\"parse_ms\":{d:.1},\"bonds_ms\":{d:.1},\"upload_ms\":{d:.1},\"open_to_frame_ms\":{d:.1},\"rss_kb\":{?d},\"frames\":{d},\"avg_frame_ms\":{d:.3},\"fps\":{d:.1}}}\n",
             .{
                 if (model) |m| m.name else "",
+                self.opts.bench_frames,
+                if (self.opts.repr != null) "lines" else "default",
                 if (model) |m| m.atomCount() else 0,
                 if (model) |m| m.bonds.len else 0,
                 self.gpu.backendName(),

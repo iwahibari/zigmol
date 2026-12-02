@@ -76,6 +76,8 @@ pub const Model = struct {
     surf_key: usize = 0,
     /// Some atom has alpha < 255: the surface is drawn blended after the composite instead.
     surf_alpha: bool = false,
+    /// `uploadModel` skipped the cartoon (large structure): the app builds it on a worker.
+    cartoon_deferred: bool = false,
 
     pub fn release(m: *Model) void {
         inline for (.{ "positions", "colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms", "sel_line_atoms", "info", "mesh_vb", "mesh_ib" }) |f| {
@@ -139,6 +141,9 @@ pub const MolRenderer = struct {
     style: Style = .{},
     /// Cartoon generation options (set by the app from the view settings before uploads).
     cartoon_opts: cartoon.Options = .{},
+    /// Structures with at least this many residues get their cartoon from a worker (the app
+    /// submits a cartoon job after `uploadModel`; see `cartoon_deferred`). maxInt = always inline.
+    defer_cartoon_from: usize = 5_000,
     models: std.ArrayList(Model) = .empty,
 
     pub fn init(gpa: std.mem.Allocator, gpu: *Gpu) !MolRenderer {
@@ -338,7 +343,11 @@ pub const MolRenderer = struct {
         m.sphere_atoms = try self.makeStorage("sphere_atoms", std.mem.sliceAsBytes(sphere_atoms.items));
         m.bond_atoms = try self.makeStorage("bond_atoms", std.mem.sliceAsBytes(bond_atoms.items));
         m.line_atoms = try self.makeStorage("line_atoms", std.mem.sliceAsBytes(line_atoms.items));
-        try self.buildCartoon(m, s, false);
+        m.cartoon_deferred = false;
+        if (s.residues.len >= self.defer_cartoon_from and anyCartoon(s)) {
+            try self.uploadCartoon(m, &.{}, &.{});
+            m.cartoon_deferred = true;
+        } else try self.buildCartoon(m, s, false);
         const info = [4]u32{ id_base, 0, 0, 0 };
         m.info = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("model_info"), .usage = c.WGPUBufferUsage_Uniform | c.WGPUBufferUsage_CopyDst, .size = 16 }) orelse return error.Buffer;
         c.wgpuQueueWriteBuffer(self.gpu.queue, m.info, 0, &info, 16);
@@ -359,14 +368,19 @@ pub const MolRenderer = struct {
         try self.updateSelectionLines(index, s);
     }
 
+    fn anyCartoon(s: *const Structure) bool {
+        for (s.atom_repr) |r| if (r.cartoon) return true;
+        return false;
+    }
+
+    /// Models whose cartoon is still to come from a worker (cleared by setCartoonMesh).
+    pub fn cartoonDeferred(self: *const MolRenderer, index: usize) bool {
+        return index < self.models.items.len and self.models.items[index].cartoon_deferred;
+    }
+
     /// (Re)build the cartoon mesh buffers of `m` from the structure's current frame.
     fn buildCartoon(self: *MolRenderer, m: *Model, s: *const Structure, _: bool) !void {
-        var any_cartoon = false;
-        for (s.atom_repr) |r| if (r.cartoon) {
-            any_cartoon = true;
-            break;
-        };
-        if (!any_cartoon) return try self.uploadCartoon(m, &.{}, &.{});
+        if (!anyCartoon(s)) return try self.uploadCartoon(m, &.{}, &.{});
         var copts = cartoon.Options.forResidueCount(s.residues.len);
         copts.xsection = self.cartoon_opts.xsection;
         copts.helix_width = self.cartoon_opts.helix_width;
@@ -398,6 +412,7 @@ pub const MolRenderer = struct {
 
     /// Replace the cartoon mesh of model `index` with one built elsewhere (cartoon_jobs).
     pub fn setCartoonMesh(self: *MolRenderer, index: usize, vertices: []const cartoon.Vertex, indices: []const u32) !void {
+        if (index < self.models.items.len) self.models.items[index].cartoon_deferred = false;
         if (index >= self.models.items.len) return;
         try self.uploadCartoon(&self.models.items[index], vertices, indices);
     }

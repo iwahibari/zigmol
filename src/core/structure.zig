@@ -81,9 +81,10 @@ pub const Structure = struct {
     atom_name: [][4]u8 = &.{}, // NUL padded (mmCIF names up to 4 chars)
     atom_element: []u8 = &.{},
     atom_residue: []u32 = &.{},
-    atom_serial: []u32 = &.{},
-    atom_bfactor: []f32 = &.{},
-    atom_occupancy: []f32 = &.{},
+    /// B-factor and occupancy as half floats (0.25 steps above 256: enough for coloring; the
+    /// file's serial numbers are not kept at all). 8 bytes per atom less on 3J3Q-sized files.
+    atom_bfactor: []f16 = &.{},
+    atom_occupancy: []f16 = &.{},
     atom_hetero: []bool = &.{}, // HETATM
 
     // --- per-atom display data
@@ -171,9 +172,8 @@ pub const Structure = struct {
         self.atom_name = try a.alloc([4]u8, n);
         self.atom_element = try a.alloc(u8, n);
         self.atom_residue = try a.alloc(u32, n);
-        self.atom_serial = try a.alloc(u32, n);
-        self.atom_bfactor = try a.alloc(f32, n);
-        self.atom_occupancy = try a.alloc(f32, n);
+        self.atom_bfactor = try a.alloc(f16, n);
+        self.atom_occupancy = try a.alloc(f16, n);
         self.atom_hetero = try a.alloc(bool, n);
         self.atom_color = try a.alloc([4]u8, n);
         self.atom_repr = try a.alloc(Repr, n);
@@ -344,9 +344,8 @@ pub const Builder = struct {
         s.atom_name[i] = fixed(4, in.name);
         s.atom_element[i] = in.element;
         s.atom_residue[i] = @intCast(b.cur_residue.?);
-        s.atom_serial[i] = in.serial;
-        s.atom_bfactor[i] = in.bfactor;
-        s.atom_occupancy[i] = in.occupancy;
+        s.atom_bfactor[i] = @floatCast(in.bfactor);
+        s.atom_occupancy[i] = @floatCast(in.occupancy);
         s.atom_hetero[i] = in.hetero;
         const c = s.frames[0];
         c[3 * i] = in.x;
@@ -405,7 +404,6 @@ pub const Builder = struct {
             s.atom_name = s.atom_name[0..n];
             s.atom_element = s.atom_element[0..n];
             s.atom_residue = s.atom_residue[0..n];
-            s.atom_serial = s.atom_serial[0..n];
             s.atom_bfactor = s.atom_bfactor[0..n];
             s.atom_occupancy = s.atom_occupancy[0..n];
             s.atom_hetero = s.atom_hetero[0..n];

@@ -34,27 +34,50 @@ pub const FileText = struct {
 
     pub fn deinit(self: FileText, gpa: std.mem.Allocator) void {
         if (self.mapped) {
-            if (@import("builtin").os.tag != .windows) std.posix.munmap(@alignCast(self.bytes));
+            if (@import("builtin").os.tag == .windows) {
+                _ = win.UnmapViewOfFile(self.bytes.ptr);
+            } else std.posix.munmap(@alignCast(self.bytes));
         } else gpa.free(self.bytes);
+    }
+};
+
+/// Windows file mapping (the POSIX path uses mmap). Read-only views; pages are reclaimable
+/// like on Linux, though decoded pages are not dropped early there (madvise has no equivalent).
+const win = struct {
+    const HANDLE = *anyopaque;
+    extern "kernel32" fn CreateFileMappingW(file: HANDLE, attrs: ?*anyopaque, protect: u32, size_hi: u32, size_lo: u32, name: ?[*:0]const u16) callconv(.winapi) ?HANDLE;
+    extern "kernel32" fn MapViewOfFile(mapping: HANDLE, access: u32, off_hi: u32, off_lo: u32, bytes: usize) callconv(.winapi) ?[*]u8;
+    extern "kernel32" fn UnmapViewOfFile(base: *const anyopaque) callconv(.winapi) c_int;
+    extern "kernel32" fn CloseHandle(h: HANDLE) callconv(.winapi) c_int;
+    const PAGE_READONLY: u32 = 0x02;
+    const FILE_MAP_READ: u32 = 0x04;
+
+    fn map(handle: HANDLE, size: usize) ?[]const u8 {
+        const mapping = CreateFileMappingW(handle, null, PAGE_READONLY, 0, 0, null) orelse return null;
+        defer _ = CloseHandle(mapping); // the view keeps the mapping alive
+        const view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, size) orelse return null;
+        return view[0..size];
     }
 };
 
 /// Read `path` for parsing (see `mmap_from`). A missing file is `error.FileNotFound`.
 pub fn readText(gpa: std.mem.Allocator, io: std.Io, path: []const u8) !FileText {
     const cwd = std.Io.Dir.cwd();
-    if (@import("builtin").os.tag != .windows) {
-        const file = try cwd.openFile(io, path, .{});
-        defer file.close(io);
-        const size = try file.length(io);
-        if (size >= mmap_from and size <= max_file_size) {
-            if (std.posix.mmap(null, @intCast(size), .{ .READ = true }, .{ .TYPE = .PRIVATE }, file.handle, 0)) |m| {
-                // the parallel parser reads it from many places: ask for readahead now
-                std.posix.madvise(m.ptr, m.len, std.posix.MADV.WILLNEED) catch {};
-                return .{ .bytes = m, .mapped = true };
-            } else |_| {}
-        }
+    const file = try cwd.openFile(io, path, .{});
+    defer file.close(io);
+    const size = try file.length(io);
+    if (size >= mmap_from and size <= max_file_size) {
+        if (@import("builtin").os.tag == .windows) {
+            if (win.map(file.handle, @intCast(size))) |m| return .{ .bytes = m, .mapped = true };
+        } else if (std.posix.mmap(null, @intCast(size), .{ .READ = true }, .{ .TYPE = .PRIVATE }, file.handle, 0)) |m| {
+            // the parallel parser reads it from many places: ask for readahead now
+            std.posix.madvise(m.ptr, m.len, std.posix.MADV.WILLNEED) catch {};
+            return .{ .bytes = m, .mapped = true };
+        } else |_| {}
     }
-    return .{ .bytes = try cwd.readFileAlloc(io, path, gpa, .limited(max_file_size)) };
+    var rbuf: [64 * 1024]u8 = undefined;
+    var reader = file.reader(io, &rbuf);
+    return .{ .bytes = try reader.interface.allocRemaining(gpa, .limited(max_file_size)) };
 }
 
 /// Structures with at least this many atoms are shown before their bonds are inferred

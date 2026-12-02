@@ -537,8 +537,8 @@ fn writeModel(js: *std.json.Stringify, arena: std.mem.Allocator, index: usize, m
         var lo: f32 = std.math.inf(f32);
         var hi: f32 = -std.math.inf(f32);
         for (m.atom_bfactor) |b| {
-            lo = @min(lo, b);
-            hi = @max(hi, b);
+            lo = @min(lo, @as(f32, @floatCast(b)));
+            hi = @max(hi, @as(f32, @floatCast(b)));
         }
         try js.objectField("bfactor_range");
         try js.write([2]f32{ lo, hi });

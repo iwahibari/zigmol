@@ -1,5 +1,20 @@
 # ベンチマーク
 
+## 起動・メモリ・巨大構造の cartoon（2026-12-02、ROADMAP P2〜P6）
+
+同じ機械、ReleaseFast。変更前は直前のコミットを別ワークツリーでビルドして同じ方法で計測。
+
+| 項目 | 前 | 後 | 変更 |
+|---|---|---|---|
+| 起動（最初のフレームまで、--bench の startup_ms） | 230 ms | 90 ms | ラベルの SDF アトラス（146 ms）をワーカーで作り初回使用時に載せる |
+| GPU パイプライン作成 | 154 ms（うちラベル 146） | 10 ms | 同上。CJK フォントは mmap 済みで 0 ms、後処理 3 ms |
+| 3J3Q 読み込み→最初の描画 | 950 ms | 840 ms | f16 の bfactor / occupancy、serial 廃止（復号と結合の書き込みが減る） |
+| 3J3Q ピーク RSS（/usr/bin/time） | 528 MB | 510 MB | −8 B/原子 |
+| 1AON の cartoon | 表示を 285 ms 止める | ワーカーで作って差し替え | 5,000 残基以上は cartoon を後から |
+
+ベースライン: docs/bench_baseline.json（tools/bench_check.py）。この時点の値: 1CRN 0.57 ms / 1,753 fps、1AON 2.88 ms / 342 fps
+（cartoon＋sticks、RSS 206 MB）、3J3Q 読み込み→描画 0.84 s、RSS 241 MB。
+
 ## 2 スケール AO と 8 近傍の輪郭（2026-12-02）
 
 - 5F2B（cartoon＋sticks、640×480、`set ao on; set outline on`、ReleaseFast、Iris Xe）: 0.94 ms / 1,069 fps → 1.10 ms / 907 fps。

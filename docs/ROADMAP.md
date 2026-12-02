@@ -37,11 +37,11 @@ M8 以降のマイルストーン（docs/SPEC.md §11）に割り当てる。
 | # | 課題 | 現状 | やること | MS |
 | --- | --- | --- | --- | --- |
 | P1 | ヘッドレスでも GUI の資源を作る | ImGui とフォントは既に作らない。計測（2026-12-02、1CRN）: ヘッドレス 0.18 s / 84 MB、GUI 0.23 s / 92 MB | 残りは P2（パイプラインの遅延作成）で | M8 |
-| P2 | 起動の小物 | CJK フォントの読み込み、後処理パイプラインの事前作成 | CJK を遅延読み込み（−50 ms）、後処理は初回使用時に作成（−30〜50 ms）。アイドル RSS の内訳（フォント・wgpu・WAMR）を測って削る | M8 |
-| P3 | 原子あたりのバイト数 | serial u32、bfactor / occupancy f32、hetero bool | serial を捨てる、f16 に落とす、hetero をビットセットに。結合は標準残基のテンプレートで推定を 1/3 に | M10 |
-| P4 | 巨大構造の cartoon | 3J3Q の cartoon 生成が約 3 s（読み込みより長い） | 静止時も再生用ワーカー（cartoon_jobs）で 1〜2 フレーム遅れの差し替えにし、残基数に応じた LOD を広げる | M10 |
-| P5 | Windows の読み込み | mmap は POSIX のみ | CreateFileMapping で同じ経路に乗せる | M10 |
-| P6 | 性能の回帰検知 | CI 停止中、手動で docs/bench.md と見比べる | `zig build bench` の結果を前回値と比較して閾値超えで失敗するスクリプト | M10 |
+| P2 | 起動の小物 | **済（2026-12-02）**: 計測すると CJK は mmap 済みで 0 ms、パイプラインは 10 ms、ラベルの SDF アトラス生成が 146 ms だった。アトラスをワーカースレッドで作り初回使用時に GPU へ載せる（labels.ensureAtlas）。最初のフレームまで 230 → 90 ms | — | M8 |
+| P3 | 原子あたりのバイト数 | **済（2026-12-02）**: serial を保持しない、bfactor / occupancy を f16（−8 B/原子）。3J3Q のピーク RSS 528 → 510 MB。テンプレート結合は並列化で 220 ms まで下がったので見送り | — | M10 |
+| P4 | 巨大構造の cartoon | **済（2026-12-02）**: 5,000 残基以上は uploadModel が cartoon を飛ばし、cartoon_jobs が作って差し替える（Model.cartoon_deferred、ヘッドレスは waitCartoons）。1AON の cartoon 285 ms が表示を止めない。--bench は従来どおり同期 | — | M10 |
+| P5 | Windows の読み込み | **済（2026-12-02）**: CreateFileMappingW / MapViewOfFile で同じ経路（loader.win）。クロスコンパイルで確認、実機未検証 | — | M10 |
+| P6 | 性能の回帰検知 | **済（2026-12-02）**: tools/bench_check.py が bench を回して docs/bench_baseline.json と比較（起動 +40 %、読み込み・フレーム +30 %、RSS +20 % で失敗）。`--update` で基準を更新 | — | M10 |
 
 ## ③ 美しい描画で足りないもの
 

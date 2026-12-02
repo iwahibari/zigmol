@@ -323,9 +323,8 @@ const Chunk = struct {
             inline for (.{ f.x, f.y, f.z }) |v| if (!std.math.isFinite(v) or @abs(v) > structure.max_coordinate) return error.InvalidCoordinate;
             s.atom_name[i] = structure.fixed(4, f.name);
             s.atom_element[i] = f.element;
-            s.atom_serial[i] = f.serial;
-            s.atom_bfactor[i] = f.bfactor;
-            s.atom_occupancy[i] = f.occupancy;
+            s.atom_bfactor[i] = @floatCast(f.bfactor);
+            s.atom_occupancy[i] = @floatCast(f.occupancy);
             s.atom_hetero[i] = f.hetero;
             coords[3 * i] = f.x;
             coords[3 * i + 1] = f.y;
@@ -781,7 +780,6 @@ test "parallel atom decoding matches the sequential parser" {
         try std.testing.expectEqualSlices(u8, &a.atom_name[i], &b.atom_name[i]);
         try std.testing.expectEqual(a.atom_element[i], b.atom_element[i]);
         try std.testing.expectEqual(a.atom_residue[i], b.atom_residue[i]);
-        try std.testing.expectEqual(a.atom_serial[i], b.atom_serial[i]);
         try std.testing.expectEqual(a.atom_hetero[i], b.atom_hetero[i]);
         try std.testing.expectEqual(a.atom_bfactor[i], b.atom_bfactor[i]);
         try std.testing.expectEqual(a.atom_occupancy[i], b.atom_occupancy[i]);

@@ -118,8 +118,8 @@ fn applyBfactor(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) void {
     var hi: f32 = -std.math.inf(f32);
     for (0..s.atomCount()) |i| {
         if (!inMask(mask, i)) continue;
-        lo = @min(lo, s.atom_bfactor[i]);
-        hi = @max(hi, s.atom_bfactor[i]);
+        lo = @min(lo, @as(f32, @floatCast(s.atom_bfactor[i])));
+        hi = @max(hi, @as(f32, @floatCast(s.atom_bfactor[i])));
     }
     if (!(hi > lo)) {
         lo = 0;
@@ -127,7 +127,7 @@ fn applyBfactor(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) void {
     }
     for (0..s.atomCount()) |i| {
         if (!inMask(mask, i)) continue;
-        const t = (s.atom_bfactor[i] - lo) / (hi - lo);
+        const t = (@as(f32, @floatCast(s.atom_bfactor[i])) - lo) / (hi - lo);
         const c = ramp3(.{ 0x1e, 0x4f, 0xd8 }, .{ 0xff, 0xff, 0xff }, .{ 0xe5, 0x2b, 0x2b }, t);
         s.atom_color[i] = .{ c[0], c[1], c[2], s.atom_color[i][3] };
     }
@@ -148,7 +148,7 @@ pub fn plddtColor(v: f32) [3]u8 {
 fn applyPlddt(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) void {
     for (0..s.atomCount()) |i| {
         if (!inMask(mask, i)) continue;
-        const c = plddtColor(s.atom_bfactor[i]);
+        const c = plddtColor(@floatCast(s.atom_bfactor[i]));
         s.atom_color[i] = .{ c[0], c[1], c[2], s.atom_color[i][3] };
     }
 }

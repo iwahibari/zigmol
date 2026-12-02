@@ -637,7 +637,7 @@ pub const Manager = struct {
                                 .residue_index => m.atom_residue[i],
                                 .chain_index => m.residueOfAtom(i).chain,
                                 .residue_seq => @bitCast(m.residueOfAtom(i).seq),
-                                else => @bitCast(m.atom_bfactor[i]),
+                                else => @bitCast(@as(f32, @floatCast(m.atom_bfactor[i]))),
                             };
                             std.mem.writeInt(u32, x.out[i * 4 ..][0..4], v, .little);
                         }
