@@ -103,9 +103,12 @@ pub const Post = struct {
     /// Glow ping-pong at half resolution (extract -> a, blur a -> b -> a, twice).
     bloom_a: Target = .{},
     bloom_b: Target = .{},
+    /// The first (tight) blur, kept so the halo has a bright core and a wide skirt.
+    bloom_t: Target = .{},
     bg_glow_extract: c.WGPUBindGroup = null,
     bg_glow_h: c.WGPUBindGroup = null,
     bg_glow_v: c.WGPUBindGroup = null,
+    bg_glow_h2: c.WGPUBindGroup = null,
     /// Shadow map (Depth32Float, `shadow_size` square); a 1x1 placeholder until shadows are used.
     shadow: Target = .{},
     shadow_size: u32 = 0,
@@ -132,6 +135,7 @@ pub const Post = struct {
             .{ .binding = 6, .visibility = c.WGPUShaderStage_Fragment, .texture = .{ .sampleType = c.WGPUTextureSampleType_Depth, .viewDimension = c.WGPUTextureViewDimension_2D } },
             .{ .binding = 7, .visibility = c.WGPUShaderStage_Fragment, .sampler = .{ .type = c.WGPUSamplerBindingType_Comparison } },
             .{ .binding = 8, .visibility = c.WGPUShaderStage_Fragment, .texture = .{ .sampleType = c.WGPUTextureSampleType_Float, .viewDimension = c.WGPUTextureViewDimension_2D } },
+            .{ .binding = 9, .visibility = c.WGPUShaderStage_Fragment, .texture = .{ .sampleType = c.WGPUTextureSampleType_Float, .viewDimension = c.WGPUTextureViewDimension_2D } },
         };
         const layout = c.wgpuDeviceCreateBindGroupLayout(dev, &.{ .label = gpu_mod.str("post"), .entryCount = entries.len, .entries = &entries }) orelse return error.Layout;
         errdefer c.wgpuBindGroupLayoutRelease(layout);
@@ -241,11 +245,11 @@ pub const Post = struct {
     }
 
     fn releaseTargets(self: *Post) void {
-        inline for (.{ "bg_ao", "bg_blur", "bg_composite", "bg_present", "bg_glow_extract", "bg_glow_h", "bg_glow_v" }) |f| {
+        inline for (.{ "bg_ao", "bg_blur", "bg_composite", "bg_present", "bg_glow_extract", "bg_glow_h", "bg_glow_v", "bg_glow_h2" }) |f| {
             if (@field(self, f) != null) c.wgpuBindGroupRelease(@field(self, f));
             @field(self, f) = null;
         }
-        inline for (.{ "color", "normal", "depth", "ao", "ao_blur", "final", "bloom_a", "bloom_b" }) |f| @field(self, f).release();
+        inline for (.{ "color", "normal", "depth", "ao", "ao_blur", "final", "bloom_a", "bloom_b", "bloom_t" }) |f| @field(self, f).release();
         self.width = 0;
         self.height = 0;
     }
@@ -268,10 +272,11 @@ pub const Post = struct {
     }
 
     fn makeBindGroup(self: *Post, label: [:0]const u8, color: c.WGPUTextureView, normal: c.WGPUTextureView, depth: c.WGPUTextureView, ao: c.WGPUTextureView) !c.WGPUBindGroup {
-        return self.makeBindGroupBloom(label, color, normal, depth, ao, self.bloom_a.view);
+        return self.makeBindGroupBloom(label, color, normal, depth, ao, self.bloom_a.view, self.bloom_t.view);
     }
 
-    fn makeBindGroupBloom(self: *Post, label: [:0]const u8, color: c.WGPUTextureView, normal: c.WGPUTextureView, depth: c.WGPUTextureView, ao: c.WGPUTextureView, bloom: c.WGPUTextureView) !c.WGPUBindGroup {
+    /// `bloom` / `tight` must not be the pass's own target (a texture cannot be read and written in one pass).
+    fn makeBindGroupBloom(self: *Post, label: [:0]const u8, color: c.WGPUTextureView, normal: c.WGPUTextureView, depth: c.WGPUTextureView, ao: c.WGPUTextureView, bloom: c.WGPUTextureView, tight: c.WGPUTextureView) !c.WGPUBindGroup {
         const entries = [_]c.WGPUBindGroupEntry{
             .{ .binding = 0, .buffer = self.uniform_buf, .offset = 0, .size = @sizeOf(Uniforms) },
             .{ .binding = 1, .sampler = self.sampler },
@@ -282,12 +287,13 @@ pub const Post = struct {
             .{ .binding = 6, .textureView = self.shadow.view },
             .{ .binding = 7, .sampler = self.sampler_cmp },
             .{ .binding = 8, .textureView = bloom },
+            .{ .binding = 9, .textureView = tight },
         };
         return c.wgpuDeviceCreateBindGroup(self.gpu.device, &.{ .label = gpu_mod.str(label), .layout = self.layout, .entryCount = entries.len, .entries = &entries }) orelse error.Layout;
     }
 
     fn makeBindGroups(self: *Post) !void {
-        inline for (.{ "bg_ao", "bg_blur", "bg_composite", "bg_present", "bg_glow_extract", "bg_glow_h", "bg_glow_v" }) |f| {
+        inline for (.{ "bg_ao", "bg_blur", "bg_composite", "bg_present", "bg_glow_extract", "bg_glow_h", "bg_glow_v", "bg_glow_h2" }) |f| {
             if (@field(self, f) != null) c.wgpuBindGroupRelease(@field(self, f));
             @field(self, f) = null;
         }
@@ -295,9 +301,11 @@ pub const Post = struct {
         self.bg_blur = try self.makeBindGroup("post blur", self.color.view, self.normal.view, self.depth.view, self.ao.view);
         self.bg_composite = try self.makeBindGroup("post composite", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view);
         self.bg_present = try self.makeBindGroup("post present", self.final.view, self.normal.view, self.depth.view, self.ao_blur.view);
-        self.bg_glow_extract = try self.makeBindGroupBloom("glow extract", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view, self.bloom_b.view);
-        self.bg_glow_h = try self.makeBindGroupBloom("glow h", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view, self.bloom_a.view);
-        self.bg_glow_v = try self.makeBindGroupBloom("glow v", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view, self.bloom_b.view);
+        // targets: extract -> a, h -> b, v -> t, h2 -> b, v2 -> a
+        self.bg_glow_extract = try self.makeBindGroupBloom("glow extract", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view, self.bloom_b.view, self.bloom_b.view);
+        self.bg_glow_h = try self.makeBindGroupBloom("glow h", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view, self.bloom_a.view, self.bloom_a.view);
+        self.bg_glow_v = try self.makeBindGroupBloom("glow v", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view, self.bloom_b.view, self.bloom_b.view);
+        self.bg_glow_h2 = try self.makeBindGroupBloom("glow h2", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view, self.bloom_t.view, self.bloom_a.view);
     }
 
     /// The shadow map view at `size`×`size`, (re)creating it when the size changes.
@@ -325,6 +333,7 @@ pub const Post = struct {
         self.final = try self.makeTarget("final", color_format, c.WGPUTextureUsage_CopySrc);
         self.bloom_a = try self.makeTargetSized("bloom a", bloom_format, 0, @max(w / 2, 1), @max(h / 2, 1));
         self.bloom_b = try self.makeTargetSized("bloom b", bloom_format, 0, @max(w / 2, 1), @max(h / 2, 1));
+        self.bloom_t = try self.makeTargetSized("bloom tight", bloom_format, 0, @max(w / 2, 1), @max(h / 2, 1));
         if (self.shadow.tex == null) _ = try self.ensureShadow(1);
         try self.makeBindGroups();
     }
@@ -411,11 +420,12 @@ pub const Post = struct {
             fullscreen(encoder, "ao blur", self.ao_blur.view, self.pipe_blur, self.bg_blur, null, null);
         }
         if (p.glow > 0) {
+            // extract -> a; tight blur a -> b -> t; wide blur t -> b -> a (composite reads t and a)
             fullscreen(encoder, "glow extract", self.bloom_a.view, self.pipe_glow_extract, self.bg_glow_extract, null, null);
-            for (0..2) |_| {
-                fullscreen(encoder, "glow h", self.bloom_b.view, self.pipe_glow_h, self.bg_glow_h, null, null);
-                fullscreen(encoder, "glow v", self.bloom_a.view, self.pipe_glow_v, self.bg_glow_v, null, null);
-            }
+            fullscreen(encoder, "glow h", self.bloom_b.view, self.pipe_glow_h, self.bg_glow_h, null, null);
+            fullscreen(encoder, "glow v", self.bloom_t.view, self.pipe_glow_v, self.bg_glow_v, null, null);
+            fullscreen(encoder, "glow h2", self.bloom_b.view, self.pipe_glow_h, self.bg_glow_h2, null, null);
+            fullscreen(encoder, "glow v2", self.bloom_a.view, self.pipe_glow_v, self.bg_glow_v, null, null);
         }
         fullscreen(encoder, "composite", self.final.view, self.pipe_composite, self.bg_composite, null, null);
     }

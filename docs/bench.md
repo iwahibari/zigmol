@@ -2,7 +2,7 @@
 
 ## グロー（2026-12-02、ROADMAP R9）
 
-- `glow ligand`（半解像度の抽出＋ガウス 2 回）: 5F2B preset 2、640×480、ReleaseFast で 0.69 → 0.85 ms/フレーム。
+- `glow ligand`（半解像度の抽出＋ガウス 2 回、近傍と広域の 2 段）: 5F2B preset 2、640×480、ReleaseFast で 0.69 → 0.85 ms/フレーム。
   光る原子が無いフレームでは走らない。
 
 ## 起動・メモリ・巨大構造の cartoon（2026-12-02、ROADMAP P2〜P6）

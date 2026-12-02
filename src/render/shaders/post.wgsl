@@ -25,6 +25,7 @@ struct PostUniforms {
 @group(0) @binding(6) var tex_shadow: texture_depth_2d;
 @group(0) @binding(7) var samp_cmp: sampler_comparison;
 @group(0) @binding(8) var tex_bloom: texture_2d<f32>;
+@group(0) @binding(9) var tex_bloom_tight: texture_2d<f32>;
 
 struct Vary {
     @builtin(position) pos: vec4<f32>,
@@ -177,8 +178,10 @@ fn fs_glow_extract(in: Vary) -> @location(0) vec4<f32> {
             let q = clamp(base + vec2<i32>(dx, dy), vec2<i32>(0), vec2<i32>(u.size.xy) - 1);
             let g = textureLoad(tex_normal, q, 0).a;
             if (g > 0.0) {
+                // the light has the atom's hue at full intensity, not the shaded (darkened) color
                 let col = textureLoad(tex_color, q, 0).rgb;
-                acc += vec4<f32>(col * g, g);
+                let hue = col / max(max(col.r, max(col.g, col.b)), 0.05);
+                acc += vec4<f32>(hue * g, g);
             }
         }
     }
@@ -210,7 +213,8 @@ fn fs_glow_blur_v(in: Vary) -> @location(0) vec4<f32> {
 fn fs_composite(in: Vary) -> @location(0) vec4<f32> {
     // sampled first (uniform control flow); it is a blurred coverage, so it also reaches
     // the background around a glowing object
-    let bloom = textureSample(tex_bloom, samp, in.uv);
+    let wide = textureSample(tex_bloom, samp, in.uv);
+    let tight = textureSample(tex_bloom_tight, samp, in.uv);
     let p = pixel_of(in.uv);
     let d = load_depth(p);
     var col = u.bg.rgb;
@@ -294,16 +298,20 @@ fn fs_composite(in: Vary) -> @location(0) vec4<f32> {
         }
     }
 
-    if (u.glow.x > 0.5 && bloom.a > 0.002) {
-        // Halo color: brightened on a dark background, saturated on a light one. The glowing
-        // object itself keeps most of its shading (its own glow value tempers the blend).
-        let gc = bloom.rgb / bloom.a;
-        let lum = dot(u.bg.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let halo = mix(gc + (vec3<f32>(1.0) - gc) * 0.4, gc * 0.8, smoothstep(0.25, 0.6, lum));
-        let own = textureLoad(tex_normal, p, 0).a;
-        let k = clamp(bloom.a * u.glow.y * 1.8, 0.0, 1.0) * 0.9 * (1.0 - 0.7 * own);
-        col = mix(col, halo, k);
-        alpha = max(alpha, k);
+    if (u.glow.x > 0.5) {
+        // Light emitted by the glowing atoms: a bright core (tight blur) and a wide skirt.
+        // Dark background: added as light (and the object itself brightens). Light background:
+        // the light cannot brighten white, so it shows as a saturated aura of the hue.
+        let light = (tight.rgb * 1.0 + wide.rgb * 1.2) * u.glow.y;
+        let cov = clamp((tight.a * 1.0 + wide.a * 1.2) * u.glow.y, 0.0, 1.0);
+        if (cov > 0.003) {
+            let lum = dot(u.bg.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+            let added = vec3<f32>(1.0) - (vec3<f32>(1.0) - col) * exp(-light * 1.4); // soft additive, never clips
+            let hue = light / max(max(light.r, max(light.g, light.b)), 1e-3);
+            let aura = mix(col, hue * 0.9, cov * 0.85);
+            col = mix(added, aura, smoothstep(0.25, 0.6, lum));
+            alpha = max(alpha, cov);
+        }
     }
     return vec4<f32>(col, alpha);
 }

@@ -211,9 +211,11 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   surface は src/render/surface.zig（CPU、ガウス密度 + surface nets）を src/render/surface_jobs.zig のワーカーで作り、
   app.requestSurfaces/collectSurfaces が世代を照合してアップロードする。
   グロー: `glow [spec] [0-100|off]` が Structure.atom_glow（EditKind.glow、dirty.colors）を書き、renderer.updateGlow が
-  モデルのバインド 7（u32/原子）に載せる。mol.wgsl は G バッファの法線 α にグローを書き、post が半解像度で
-  抽出（fs_glow_extract: 色×グロー と被覆）→ 9 タップのガウスを縦横 2 回（bloom_a/b、RGBA16Float）→ 合成で
-  被覆に応じてハロー色（暗い背景では明るく、白では彩度高め）へブレンドする。強さは `set glow <0-3>`、quality low では無効。
+  モデルのバインド 7（u32/原子）に載せる。mol.wgsl は光る原子を自己発光（shade_glow: 陰影を明るい原子色へ寄せる）で描き、
+  G バッファの法線 α にグローを書く。post は半解像度で抽出（fs_glow_extract: 原子の色相を最大輝度にしたもの×グロー と被覆）→
+  9 タップのガウス縦横（bloom_t: 近傍の強い光）→ もう 1 回（bloom_a: 広い光）→ 合成で、暗い背景では光として加算
+  （1 − (1 − col)·e^(−light) で飽和しない）、白背景では色相のオーラへブレンド（背景輝度で補間）。強さは `set glow <0-3>`、
+  quality low では無効。ぼかしのパスは対象テクスチャを同じパスで読めないので、bg_glow_* は書き先以外を束ねる。
   半透明: `transparency [spec] <0-100>` が atom_color の α を書く（schemes の色付けは α を保つ）。α < 255 の原子を含む
   モデルの surface（Model.surf_alpha、updateColors で判定）は G バッファに描かず、合成後のオーバーレイパスで
   mol_renderer.drawTransparent が背面（cull front）→前面（cull back）の順に fs_mesh_alpha でブレンドする（深度書き込みなし、

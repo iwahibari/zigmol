@@ -59,6 +59,13 @@ fn shade(albedo_srgb: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return albedo * (ambient + (1.0 - ambient) * diffuse) + vec3<f32>(spec);
 }
 
+// Glowing atoms are self-lit: their shading flattens toward a bright version of their color.
+fn shade_glow(albedo_srgb: vec3<f32>, n: vec3<f32>, g: f32) -> vec3<f32> {
+    let lit = shade(albedo_srgb, n);
+    let emissive = srgb_to_linear(albedo_srgb) * 1.3 + vec3<f32>(0.03);
+    return mix(lit, emissive, g * 0.6);
+}
+
 fn depth_of(hit_v: vec3<f32>) -> f32 {
     let clip = u.proj * vec4<f32>(hit_v, 1.0);
     return clip.z / clip.w;
@@ -138,7 +145,7 @@ fn fs_sphere(in: SphereVary) -> FragOut {
     if (h.w < 0.0) { discard; }
     let n = (h.xyz - in.center) / in.radius;
     var o: FragOut;
-    o.color = vec4<f32>(shade(in.color.rgb, n), 1.0);
+    o.color = vec4<f32>(shade_glow(in.color.rgb, n, in.glow), 1.0);
     o.normal = encode_normal(n, in.glow);
     o.depth = depth_of(h.xyz);
     return o;
@@ -263,9 +270,10 @@ fn fs_cylinder(in: CylVary) -> FragOut {
     let rel = h.xyz - in.pa;
     let n = normalize(rel - dot(rel, axis) * axis);
     let col = select(in.color_b, in.color_a, h.w < 0.5);
+    let g = select(in.glow_b, in.glow_a, h.w < 0.5);
     var o: FragOut;
-    o.color = vec4<f32>(shade(col.rgb, n), 1.0);
-    o.normal = encode_normal(n, select(in.glow_b, in.glow_a, h.w < 0.5));
+    o.color = vec4<f32>(shade_glow(col.rgb, n, g), 1.0);
+    o.normal = encode_normal(n, g);
     o.depth = depth_of(h.xyz);
     return o;
 }
@@ -396,7 +404,7 @@ fn fs_mesh(in: MeshVary) -> LineOut {
     let to_eye = select(normalize(-in.vpos), vec3<f32>(0.0, 0.0, 1.0), is_ortho());
     if (dot(n, to_eye) < 0.0) { n = -n; }
     var o: LineOut;
-    o.color = vec4<f32>(shade(in.color.rgb, n), 1.0);
+    o.color = vec4<f32>(shade_glow(in.color.rgb, n, in.glow), 1.0);
     o.normal = encode_normal(n, in.glow);
     return o;
 }
