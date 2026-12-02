@@ -103,6 +103,8 @@ pub const Options = struct {
     script: ?[]const u8 = null,
     /// `--json`: headless runs print one JSON line per statement on stdout.
     json: bool = false,
+    /// `--strict`: stop running --cmd / --script statements at the first failure.
+    strict: bool = false,
     /// Headless figure runs (--render, --headless, mcp --headless): start from the publication look
     /// (white background, outline, AO, shadows) instead of the interactive defaults.
     figure_defaults: bool = false,
@@ -389,7 +391,7 @@ pub const App = struct {
             }
         }
         if (opts.cmd) |line| self.runStartupLine(line);
-        if (opts.script) |path| self.runScriptFile(path) catch |e| {
+        if (opts.script) |path| if (!(opts.strict and self.failed_commands > 0)) self.runScriptFile(path) catch |e| {
             log.err("--script {s}: {s}", .{ path, @errorName(e) });
             self.failed_commands += 1;
         };
@@ -881,7 +883,9 @@ pub const App = struct {
         // one encoder per queued gif / apng movie, created with its first frame
         var encs: [8]?MovieEncoder = @splat(null);
         defer for (&encs) |*e| if (e.*) |*w| w.deinit();
-        for (self.engine.pending_saves.items) |req| {
+        const total = self.engine.pending_saves.items.len;
+        for (self.engine.pending_saves.items, 0..) |req, done| {
+            if (total > 1) mcp.progress(done, total);
             if (req.frame) |f| {
                 self.engine.setFrame(f);
                 self.syncRenderer() catch |err| log.err("movie: {s}", .{@errorName(err)});
@@ -1021,6 +1025,7 @@ pub const App = struct {
         while (it.next()) |st| {
             const text = std.mem.trim(u8, st.text, " \t\r\n");
             if (text.len == 0) continue;
+            if (self.opts.strict and self.failed_commands > 0) return;
             const o = self.engine.run(.cmd, text);
             if (!o.ok) self.failed_commands += 1;
             self.printJsonOutcome(text, o);
@@ -1057,6 +1062,7 @@ pub const App = struct {
         while (lines.next()) |raw| {
             const line = Engine.stripComment(raw);
             if (line.len == 0) continue;
+            if (self.opts.strict and self.failed_commands > 0) return;
             self.runStartupLine(line);
         }
     }

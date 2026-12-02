@@ -46,6 +46,7 @@ const usage =
     \\  --script <file|->                   run commands from a file, one per line (# comments); - = stdin
     \\  --json                              headless: print one JSON line per command on stdout
     \\                                      (exit status 1 when a command failed)
+    \\  --strict                            headless: stop at the first failing command
     \\  --golden <dir> [--update-golden]    headless: run the golden image tests in <dir>
     \\  --write-commands-doc <file.md>      write docs/commands.md from the registry and exit
     \\  --install-desktop / --uninstall-desktop   Linux: add / remove the desktop entry and icons (~/.local/share)
@@ -240,6 +241,8 @@ pub fn parseArgs(args: []const [:0]const u8) ParseError!Cli {
             opts.headless = true;
         } else if (std.mem.eql(u8, a, "--json")) {
             opts.json = true;
+        } else if (std.mem.eql(u8, a, "--strict")) {
+            opts.strict = true;
         } else if (std.mem.eql(u8, a, "--plugin-dir")) {
             i += 1;
             if (i >= args.len) return error.MissingValue;
@@ -327,8 +330,8 @@ test "parseArgs" {
     try std.testing.expectEqualStrings("x.md", d.commands_doc.?);
     const h = try parseArgs(&.{ "mcp", "--headless" });
     try std.testing.expect(h.mcp and h.app.headless);
-    const sc = try parseArgs(&.{ "1crn.pdb", "--headless", "--script", "-", "--json" });
-    try std.testing.expect(sc.app.headless and sc.app.json);
+    const sc = try parseArgs(&.{ "1crn.pdb", "--headless", "--script", "-", "--json", "--strict" });
+    try std.testing.expect(sc.app.headless and sc.app.json and sc.app.strict);
     try std.testing.expectEqualStrings("-", sc.app.script.?);
 }
 

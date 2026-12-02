@@ -9,6 +9,74 @@ const build_options = @import("build_options");
 
 pub const protocol_version = "2024-11-05";
 
+/// Recipes offered as MCP prompts (Claude Code shows them as slash commands). Each expands
+/// to one user message built from the arguments.
+pub const Prompt = struct {
+    name: []const u8,
+    description: []const u8,
+    args: []const Arg,
+    /// `{name}` placeholders are replaced by the arguments.
+    template: []const u8,
+    pub const Arg = struct { name: []const u8, description: []const u8, required: bool = true };
+};
+
+pub const prompts = [_]Prompt{
+    .{
+        .name = "binding_site_figure",
+        .description = "Figure of a ligand in its binding site: cartoon context, ligand and nearby residues as sticks, glow on the ligand, rendered to a PNG",
+        .args = &.{ .{ .name = "structure", .description = "PDB id, af:ACC, pubchem:name or a file path" }, .{ .name = "ligand", .description = "specifier of the ligand (default: ligand)", .required = false }, .{ .name = "output", .description = "PNG path (default: site.png)", .required = false } },
+        .template = "Open {structure} in zigmol and make a binding-site figure of {ligand}: `preset 2; hide solvent; color protein lightgray; color {ligand} byelement; label {ligand} residues; glow {ligand}; view {ligand}`. Check the framing with check_framing (fix with view / zoom / turn until most of the target is visible), look once with capture_view, then render_to_file to {output} at 1600 px wide, transparent background. Reply with what the figure shows.",
+    },
+    .{
+        .name = "confidence_figure",
+        .description = "AlphaFold model colored by pLDDT (or any structure by B-factor) with a legend",
+        .args = &.{.{ .name = "structure", .description = "af:ACC (AlphaFold) or a PDB id / file" }},
+        .template = "Open {structure} in zigmol, color it by confidence (`color plddt` for an AlphaFold model, else `color bfactor`), `set legend on; set lighting soft`, check it with capture_view and render it with render_to_file. Summarize which regions are low confidence (describe_model gives residue ranges).",
+    },
+    .{
+        .name = "superposition",
+        .description = "Superpose two structures (Cα RMSD) and color them apart",
+        .args = &.{ .{ .name = "mobile", .description = "structure to move (PDB id or file)" }, .{ .name = "reference", .description = "structure to align onto" } },
+        .template = "In zigmol open {reference} then {mobile}, run `align #2 #1`, color them `color #1 cornflowerblue; color #2 salmon`, `view`, capture the view, and report the RMSD and the number of aligned atoms from get_measurements.",
+    },
+    .{
+        .name = "turntable_movie",
+        .description = "A turntable movie (GIF or MP4) of a structure in the figure look",
+        .args = &.{ .{ .name = "structure", .description = "PDB id, af:ACC or a file path" }, .{ .name = "output", .description = "movie path (.gif, .apng or .mp4)" } },
+        .template = "Open {structure} in zigmol, style it (`preset 2; hide solvent`, chains by `color bychain`), add a caption with `text \"…\" top-left`, then `movie {output} turntable frames 90 width 960`. Tell me where the file is and how long it took.",
+    },
+    .{
+        .name = "explain_structure",
+        .description = "A short explanation of a structure with figures: overview, chains, ligands and a binding site",
+        .args = &.{.{ .name = "structure", .description = "PDB id or file path" }},
+        .template = "Open {structure} in zigmol, call describe_model and get_scene, then produce three figures with render_to_file: (1) overview colored by chain with `set legend on` if a gradient is used, (2) secondary structure (`color rainbow` on one chain), (3) the main ligand's site (`preset 2; glow ligand; view ligand`, check_framing). Write a paragraph explaining the structure using what you saw.",
+    },
+};
+
+/// Resources an MCP client can read without calling a tool: the live scene, the command log,
+/// the replay script and the agent guide.
+pub const Resource = struct { uri: []const u8, name: []const u8, description: []const u8, mime: []const u8, tool: ?[]const u8 };
+pub const resources = [_]Resource{
+    .{ .uri = "zigmol://scene", .name = "Scene", .description = "What is open (get_scene as JSON)", .mime = "application/json", .tool = "get_scene" },
+    .{ .uri = "zigmol://log", .name = "Command log", .description = "Commands run in the active tab (get_log)", .mime = "application/json", .tool = "get_log" },
+    .{ .uri = "zigmol://script", .name = "Replay script", .description = "The commands that rebuild the scene (export_script)", .mime = "application/json", .tool = "export_script" },
+    .{ .uri = "zigmol://view", .name = "Camera", .description = "The camera and view settings (get_view)", .mime = "application/json", .tool = "get_view" },
+    .{ .uri = "zigmol://guide", .name = "Agent guide", .description = "AGENTS.md: tools, specifiers, recipes", .mime = "text/markdown", .tool = null },
+};
+
+/// Progress notifications for long tool calls (movies): set by `handle` for the duration of a
+/// call whose request carried `_meta.progressToken`; the app reports frames through `progress`.
+var progress_token: ?[]const u8 = null;
+var progress_writer: ?*std.Io.Writer = null;
+
+/// Called by the app while rendering movie frames; a no-op outside an MCP call with a token.
+pub fn progress(done: usize, total: usize) void {
+    const tok = progress_token orelse return;
+    const w = progress_writer orelse return;
+    w.print("{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{{\"progressToken\":{s},\"progress\":{d},\"total\":{d}}}}}\n", .{ tok, done, total }) catch return;
+    w.flush() catch {};
+}
+
 /// How tool calls reach zigmol (the IPC client in production, a stub in tests).
 pub const Caller = struct {
     ctx: ?*anyopaque,
@@ -50,6 +118,12 @@ pub fn handle(gpa: std.mem.Allocator, line: []const u8, caller: Caller) !?[]u8 {
         try js.objectField("tools");
         try js.beginObject();
         try js.endObject();
+        try js.objectField("prompts");
+        try js.beginObject();
+        try js.endObject();
+        try js.objectField("resources");
+        try js.beginObject();
+        try js.endObject();
         try js.endObject();
         try js.objectField("serverInfo");
         try js.beginObject();
@@ -81,6 +155,11 @@ pub fn handle(gpa: std.mem.Allocator, line: []const u8, caller: Caller) !?[]u8 {
             return try rpcError(gpa, rid, -32602, "unknown tool");
         }
         const args_text = if (params.object.get("arguments")) |a| try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(a, .{})}) else "{}";
+        // progress notifications go out while the call runs (movies report their frames)
+        if (params.object.get("_meta")) |meta| if (meta == .object) if (meta.object.get("progressToken")) |tok| {
+            progress_token = try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(tok, .{})});
+        };
+        defer progress_token = null;
         var resp = caller.call(caller.ctx, gpa, name_v.string, args_text) catch |e| {
             // zigmol is not running (or the socket is stale): report as a tool error, not a protocol error
             var js: std.json.Stringify = .{ .writer = w };
@@ -132,6 +211,130 @@ pub fn handle(gpa: std.mem.Allocator, line: []const u8, caller: Caller) !?[]u8 {
             try js.write(true);
         }
         try js.endObject();
+    } else if (std.mem.eql(u8, method, "prompts/list")) {
+        var js: std.json.Stringify = .{ .writer = w };
+        try js.beginObject();
+        try js.objectField("prompts");
+        try js.beginArray();
+        for (prompts) |p| {
+            try js.beginObject();
+            try js.objectField("name");
+            try js.write(p.name);
+            try js.objectField("description");
+            try js.write(p.description);
+            try js.objectField("arguments");
+            try js.beginArray();
+            for (p.args) |a| {
+                try js.beginObject();
+                try js.objectField("name");
+                try js.write(a.name);
+                try js.objectField("description");
+                try js.write(a.description);
+                try js.objectField("required");
+                try js.write(a.required);
+                try js.endObject();
+            }
+            try js.endArray();
+            try js.endObject();
+        }
+        try js.endArray();
+        try js.endObject();
+    } else if (std.mem.eql(u8, method, "prompts/get")) {
+        const name_v = if (params == .object) params.object.get("name") else null;
+        const p = blk: {
+            if (name_v) |nv| if (nv == .string) for (&prompts) |*p| if (std.mem.eql(u8, p.name, nv.string)) break :blk p;
+            aw.deinit();
+            return try rpcError(gpa, rid, -32602, "unknown prompt");
+        };
+        const args_v = if (params == .object) params.object.get("arguments") else null;
+        var text: std.Io.Writer.Allocating = .init(arena);
+        var rest = p.template;
+        while (std.mem.indexOfScalar(u8, rest, '{')) |open| {
+            try text.writer.writeAll(rest[0..open]);
+            const close = std.mem.indexOfScalarPos(u8, rest, open, '}') orelse break;
+            const key = rest[open + 1 .. close];
+            var value: ?[]const u8 = null;
+            if (args_v) |av| if (av == .object) if (av.object.get(key)) |v| if (v == .string) {
+                value = v.string;
+            };
+            if (value == null) for (p.args) |a| if (std.mem.eql(u8, a.name, key) and !a.required) {
+                // defaults are spelled in the description as "(default: x)"
+                const d = a.description;
+                if (std.mem.indexOf(u8, d, "(default: ")) |i| value = d[i + 10 .. std.mem.indexOfScalarPos(u8, d, i, ')') orelse d.len];
+            };
+            try text.writer.writeAll(value orelse key);
+            rest = rest[close + 1 ..];
+        }
+        try text.writer.writeAll(rest);
+        var js: std.json.Stringify = .{ .writer = w };
+        try js.beginObject();
+        try js.objectField("description");
+        try js.write(p.description);
+        try js.objectField("messages");
+        try js.beginArray();
+        try js.beginObject();
+        try js.objectField("role");
+        try js.write("user");
+        try js.objectField("content");
+        try js.beginObject();
+        try js.objectField("type");
+        try js.write("text");
+        try js.objectField("text");
+        try js.write(text.written());
+        try js.endObject();
+        try js.endObject();
+        try js.endArray();
+        try js.endObject();
+    } else if (std.mem.eql(u8, method, "resources/list")) {
+        var js: std.json.Stringify = .{ .writer = w };
+        try js.beginObject();
+        try js.objectField("resources");
+        try js.beginArray();
+        for (resources) |r| {
+            try js.beginObject();
+            try js.objectField("uri");
+            try js.write(r.uri);
+            try js.objectField("name");
+            try js.write(r.name);
+            try js.objectField("description");
+            try js.write(r.description);
+            try js.objectField("mimeType");
+            try js.write(r.mime);
+            try js.endObject();
+        }
+        try js.endArray();
+        try js.endObject();
+    } else if (std.mem.eql(u8, method, "resources/read")) {
+        const uri_v = if (params == .object) params.object.get("uri") else null;
+        const r = blk: {
+            if (uri_v) |uv| if (uv == .string) for (&resources) |*r| if (std.mem.eql(u8, r.uri, uv.string)) break :blk r;
+            aw.deinit();
+            return try rpcError(gpa, rid, -32002, "unknown resource");
+        };
+        var text: []const u8 = guide.full;
+        var owned: ?ipc.Response = null;
+        defer if (owned) |*o| o.deinit(gpa);
+        if (r.tool) |tool| {
+            owned = caller.call(caller.ctx, gpa, tool, "{}") catch |e| {
+                aw.deinit();
+                return try rpcError(gpa, rid, -32603, @errorName(e));
+            };
+            text = owned.?.text;
+        }
+        var js: std.json.Stringify = .{ .writer = w };
+        try js.beginObject();
+        try js.objectField("contents");
+        try js.beginArray();
+        try js.beginObject();
+        try js.objectField("uri");
+        try js.write(r.uri);
+        try js.objectField("mimeType");
+        try js.write(r.mime);
+        try js.objectField("text");
+        try js.write(text);
+        try js.endObject();
+        try js.endArray();
+        try js.endObject();
     } else {
         aw.deinit();
         return try rpcError(gpa, rid, -32601, "method not found");
@@ -174,6 +377,8 @@ pub fn serveWith(gpa: std.mem.Allocator, io: std.Io, caller: Caller) !void {
     var stdin = std.Io.File.stdin().readerStreaming(io, rbuf);
     var wbuf: [64 * 1024]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(io, &wbuf);
+    progress_writer = &stdout.interface;
+    defer progress_writer = null;
     while (true) {
         const line = (try stdin.interface.takeDelimiter('\n')) orelse return;
         const trimmed = std.mem.trim(u8, line, " \t\r");
@@ -232,6 +437,24 @@ test "mcp handshake, tool listing and calls" {
     defer gpa.free(down);
     try std.testing.expect(std.mem.indexOf(u8, down, "cannot reach zigmol") != null);
     try std.testing.expect(std.mem.indexOf(u8, down, "\"isError\":true") != null);
+
+    const pl = (try handle(gpa, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"prompts/list\"}", caller)).?;
+    defer gpa.free(pl);
+    try std.testing.expect(std.mem.indexOf(u8, pl, "\"name\":\"binding_site_figure\"") != null);
+    const pg = (try handle(gpa, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"prompts/get\",\"params\":{\"name\":\"binding_site_figure\",\"arguments\":{\"structure\":\"4hhb\"}}}", caller)).?;
+    defer gpa.free(pg);
+    try std.testing.expect(std.mem.indexOf(u8, pg, "Open 4hhb in zigmol") != null);
+    try std.testing.expect(std.mem.indexOf(u8, pg, "glow ligand") != null); // default filled in
+    try std.testing.expect(std.mem.indexOf(u8, pg, "to site.png") != null);
+    const rl = (try handle(gpa, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"resources/list\"}", caller)).?;
+    defer gpa.free(rl);
+    try std.testing.expect(std.mem.indexOf(u8, rl, "zigmol://scene") != null);
+    const rr = (try handle(gpa, "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"resources/read\",\"params\":{\"uri\":\"zigmol://guide\"}}", caller)).?;
+    defer gpa.free(rr);
+    try std.testing.expect(std.mem.indexOf(u8, rr, "text/markdown") != null and std.mem.indexOf(u8, rr, "# zigmol for AI agents") != null);
+    const rs = (try handle(gpa, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"resources/read\",\"params\":{\"uri\":\"zigmol://scene\"}}", caller)).?;
+    defer gpa.free(rs);
+    try std.testing.expect(std.mem.indexOf(u8, rs, "\\\"echo\\\"") != null);
 
     const bad = (try handle(gpa, "not json", caller)).?;
     defer gpa.free(bad);
