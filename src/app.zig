@@ -102,6 +102,9 @@ pub const Options = struct {
     script: ?[]const u8 = null,
     /// `--json`: headless runs print one JSON line per statement on stdout.
     json: bool = false,
+    /// Headless figure runs (--render, --headless, mcp --headless): start from the publication look
+    /// (white background, outline, AO, shadows) instead of the interactive defaults.
+    figure_defaults: bool = false,
 };
 
 const SurfaceState = struct { hash: u64, gen: u32, pending: bool };
@@ -547,6 +550,14 @@ pub const App = struct {
         const bg = st.getColor("render.background");
         if (force_bg or !std.mem.eql(u8, &bg, &scene.view.bg)) scene.view.bg = bg;
         scene.view.quality = std.meta.stringToEnum(scene_mod.Quality, st.getKey("render.quality").?.choice) orelse .high;
+        if (self.opts.figure_defaults and force_bg) {
+            // headless figure runs: the publication look (commands in --cmd / --script still override it)
+            scene.view.bg = .{ 255, 255, 255 };
+            scene.view.outline = true;
+            scene.view.ambient_occlusion = true;
+            scene.view.shadows = true;
+            scene.view.quality = .high;
+        }
     }
 
     // ---------------------------------------------------------------- tabs (sessions)
@@ -946,7 +957,9 @@ pub const App = struct {
     pub fn runHeadless(self: *App) !void {
         self.flushSaves();
         if (self.opts.render) |path| {
-            var req: SaveRequest = .{ .width = self.opts.width, .height = self.opts.height };
+            // figures: supersample x2 unless the size is already large
+            const ss: u32 = if (self.opts.width * self.opts.height <= 2048 * 2048) 2 else 1;
+            var req: SaveRequest = .{ .width = self.opts.width, .height = self.opts.height, .supersample = ss };
             @memcpy(req.path_buf[0..path.len], path);
             req.path_len = path.len;
             try self.saveImage(req);

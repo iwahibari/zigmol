@@ -186,6 +186,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   2048²（quality medium は 1024²）の Depth32Float に描き（球・円柱は fs_*_shadow、メッシュはフラグメント無し、線と
   オーバーレイは落とさない）、post.wgsl の合成が比較サンプラの 3×3 PCF で「遮られた分だけ ambient に戻す」。錐台は
   app.sceneBounds（座標が変わるまでキャッシュ）の外接球。5F2B で 0.62 → 1.00 ms/フレーム。
+  AO は 2 スケール（post.wgsl occlusion_at: 半径 0.3r と r、各 count サンプル）の積、輪郭は 8 近傍の深度差を smoothstep で
+  立ち上げ（閾値 outline_depth_threshold）、同じ深さで法線が折れた所を弱い線にする。
+  ヘッドレス（--render / --headless / mcp --headless）は AppOptions.figure_defaults で白背景・輪郭・AO・影・quality high から
+  始まる（app.applyViewSettings）。ゴールデンと GUI は従来の既定のまま。
   surface は src/render/surface.zig（CPU、ガウス密度 + surface nets）を src/render/surface_jobs.zig のワーカーで作り、
   app.requestSurfaces/collectSurfaces が世代を照合してアップロードする。
 - terminal タブのシェルに入力できるのはユーザーのキー入力だけ（LLM・プラグイン・コマンドからは書き込まない）。

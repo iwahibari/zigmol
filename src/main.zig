@@ -41,7 +41,8 @@ const usage =
     \\  --bench                             open, rotate 300 frames without vsync, print JSON
     \\  --bench-frames <N>                  with --bench: play N synthetic trajectory frames at 60 fps
     \\  --render <file.png|.ppm>            headless: render the view at --size, write it, exit
-    \\  --headless                          no window: run --cmd / --script (and --render), then exit
+    \\  --headless                          no window: run --cmd / --script (and --render), then exit.
+    \\                                      Headless runs start with the figure look (white, outline, AO, shadows)
     \\  --script <file|->                   run commands from a file, one per line (# comments); - = stdin
     \\  --json                              headless: print one JSON line per command on stdout
     \\                                      (exit status 1 when a command failed)
@@ -152,6 +153,8 @@ pub fn main(init: std.process.Init) !void {
         opts.headless = true;
         opts.socket_path = null; // no IPC server of our own
     }
+    // headless figure runs start from the publication look (golden tests above keep the interactive defaults)
+    if (opts.headless) opts.figure_defaults = true;
     const app = try App.init(init.gpa, init.io, opts);
     defer app.deinit();
     if (cli.mcp) {

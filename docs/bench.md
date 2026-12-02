@@ -1,5 +1,10 @@
 # ベンチマーク
 
+## 2 スケール AO と 8 近傍の輪郭（2026-12-02）
+
+- 5F2B（cartoon＋sticks、640×480、`set ao on; set outline on`、ReleaseFast、Iris Xe）: 0.94 ms / 1,069 fps → 1.10 ms / 907 fps。
+  AO のサンプル数は同じ（count を 2 つの半径で回す）、輪郭は 4 → 8 近傍。
+
 ## ヘッドレス実行（2026-12-02）
 
 - `zigmol 1crn.pdb --headless --cmd "color red"`（ReleaseFast、/usr/bin/time）: 0.18 s、RSS 84 MB。GUI の `--frames 3` は 0.23 s、92 MB。

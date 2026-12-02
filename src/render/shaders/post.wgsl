@@ -96,9 +96,18 @@ fn fs_ao(in: Vary) -> @location(0) vec4<f32> {
     let t = normalize(rvec - n * dot(rvec, n));
     let b = cross(n, t);
     let count = u32(u.cam.z);
+    // Two scales (docs/ROADMAP.md R4): a fine radius darkens the crevices between atoms and under
+    // side chains, the full radius the pockets and the space between domains.
+    let fine = occlusion_at(pos, n, t, b, radius * 0.3, count, 0u);
+    let coarse = occlusion_at(pos, n, t, b, radius, count, 7u);
+    let ao = (1.0 - fine * 0.8) * (1.0 - coarse * 0.8);
+    return vec4<f32>(ao, ao, ao, 1.0);
+}
+
+fn occlusion_at(pos: vec3<f32>, n: vec3<f32>, t: vec3<f32>, b: vec3<f32>, radius: f32, count: u32, phase: u32) -> f32 {
     var occlusion = 0.0;
     for (var i = 0u; i < count; i = i + 1u) {
-        let k = KERNEL[i % 16u];
+        let k = KERNEL[(i + phase) % 16u];
         // more samples near the origin
         let scale = mix(0.1, 1.0, f32(i + 1u) / f32(count));
         let s = (t * k.x + b * k.y + n * k.z) * radius * scale;
@@ -116,8 +125,7 @@ fn fs_ao(in: Vary) -> @location(0) vec4<f32> {
             occlusion += range;
         }
     }
-    let ao = 1.0 - occlusion / f32(count);
-    return vec4<f32>(ao, ao, ao, 1.0);
+    return occlusion / f32(count);
 }
 
 // 4x4 box blur of the AO term (removes the rotation pattern).
@@ -196,25 +204,37 @@ fn fs_composite(in: Vary) -> @location(0) vec4<f32> {
     }
 
     if (u.flags.y > 0.5) {
-        // silhouette: depth jump to any neighbour; crease: normal change
-        let w = i32(max(u.params.z, 1.0));
+        // Silhouette: a neighbour that lies farther back than the threshold; the strength ramps
+        // with the depth gap so the line is anti-aliased instead of a hard step. Crease: a
+        // neighbour at about the same depth whose normal turns away. Eight neighbours at the
+        // line width; a fractional width blends the second ring in.
+        let wf = max(u.params.z, 0.5);
+        let w = i32(ceil(wf));
         let n = load_normal(p);
         var edge = 0.0;
         let thresh = u.cam.w;
-        let offs = array<vec2<i32>, 4>(vec2<i32>(w, 0), vec2<i32>(-w, 0), vec2<i32>(0, w), vec2<i32>(0, -w));
-        for (var i = 0; i < 4; i = i + 1) {
-            let q = p + offs[i];
+        let offs = array<vec2<i32>, 8>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1), vec2<i32>(1, 1), vec2<i32>(-1, 1), vec2<i32>(1, -1), vec2<i32>(-1, -1));
+        for (var i = 0; i < 8; i = i + 1) {
+            let o = offs[i] * w;
+            let q = p + o;
             let qz = linear_z(q);
+            let diag = select(1.0, 0.7, i >= 4);
             // only the nearer surface draws the line (keeps lines one-sided)
-            if (qz < z - thresh) {
-                edge = 1.0;
-            } else if (qz > -1e8) {
-                let qn = load_normal(q);
-                if (dot(n, qn) < 0.35 && qz > z - thresh && qz <= z) {
-                    edge = max(edge, 0.6);
+            if (qz > -1e8) {
+                let gap = z - qz;
+                let sil = smoothstep(thresh * 0.5, thresh * 1.5, gap);
+                var crease = 0.0;
+                if (gap > -thresh && gap <= thresh) {
+                    let qn = load_normal(q);
+                    crease = smoothstep(0.45, 0.75, 1.0 - dot(n, qn)) * 0.6;
                 }
+                edge = max(edge, max(sil, crease) * diag);
+            } else {
+                edge = max(edge, diag); // background behind: silhouette
             }
         }
+        // thin lines: soften by the fractional part of the width
+        edge = edge * clamp(wf, 0.5, 1.0);
         let line = vec3<f32>(0.003, 0.0035, 0.004); // ≈ sRGB (0.04, 0.045, 0.05)
         col = mix(col, line, edge * 0.9);
     }
