@@ -1,6 +1,6 @@
 .{
     .name = .zigmol,
-    .version = "0.5.5",
+    .version = "0.5.6",
     .fingerprint = 0xcfc657ea1e424f66,
     .minimum_zig_version = "0.17.1",
     .dependencies = .{

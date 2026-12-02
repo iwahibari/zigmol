@@ -58,7 +58,7 @@ pub fn build(b: *std.Build) void {
     // ---- build-time options visible to the program
     const opts = b.addOptions();
     opts.addOption(bool, "imgui_demo", with_demo);
-    opts.addOption([]const u8, "version", "0.5.5"); // keep in step with build.zig.zon (packaging/release.sh reads that)
+    opts.addOption([]const u8, "version", "0.5.6"); // keep in step with build.zig.zon (packaging/release.sh reads that)
 
     // ---- main executable
     const assets_mod = b.createModule(.{ .root_source_file = b.path("assets/assets.zig"), .target = target, .optimize = optimize });
