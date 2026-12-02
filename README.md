@@ -9,8 +9,8 @@ commands and from an LLM chat, all of which go through one command layer.
 ## Features
 
 - Opens PDB / mmCIF / SDF / MOL2, or fetches a PDB ID from RCSB (`zigmol 4hhb`)
-- cartoon, sticks, spheres, ballstick, lines and surface representations, color schemes, labels,
-  effects (ambient occlusion, outlines, depth cueing)
+- cartoon, sticks, spheres, ballstick, lines and surface representations (surfaces can be
+  transparent), color schemes, labels, effects (ambient occlusion, outlines, shadows, depth cueing)
 - Selection-centred workflow: `select` then `color` / `show` / `label`, with the sequence panel and
   the 3D view selecting each other
 - Analysis: distances, angles, dihedrals, hydrogen bonds, contacts, superposition (RMSD), and SASA

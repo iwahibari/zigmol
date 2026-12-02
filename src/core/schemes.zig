@@ -88,9 +88,9 @@ pub fn apply(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged, scheme: Sc
 pub fn fill(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged, rgb: [3]u8) void {
     if (mask) |m| {
         var it = m.iterator(.{});
-        while (it.next()) |i| s.atom_color[i] = .{ rgb[0], rgb[1], rgb[2], 255 };
+        while (it.next()) |i| s.atom_color[i] = .{ rgb[0], rgb[1], rgb[2], s.atom_color[i][3] };
     } else {
-        @memset(s.atom_color, .{ rgb[0], rgb[1], rgb[2], 255 });
+        for (s.atom_color) |*c| c.* = .{ rgb[0], rgb[1], rgb[2], c[3] };
     }
 }
 
@@ -99,12 +99,12 @@ fn forEach(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged, comptime f: 
         var it = m.iterator(.{});
         while (it.next()) |i| {
             const c = f(s, i);
-            s.atom_color[i] = .{ c[0], c[1], c[2], 255 };
+            s.atom_color[i] = .{ c[0], c[1], c[2], s.atom_color[i][3] };
         }
     } else {
         for (0..s.atomCount()) |i| {
             const c = f(s, i);
-            s.atom_color[i] = .{ c[0], c[1], c[2], 255 };
+            s.atom_color[i] = .{ c[0], c[1], c[2], s.atom_color[i][3] };
         }
     }
 }
@@ -129,7 +129,7 @@ fn applyBfactor(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) void {
         if (!inMask(mask, i)) continue;
         const t = (s.atom_bfactor[i] - lo) / (hi - lo);
         const c = ramp3(.{ 0x1e, 0x4f, 0xd8 }, .{ 0xff, 0xff, 0xff }, .{ 0xe5, 0x2b, 0x2b }, t);
-        s.atom_color[i] = .{ c[0], c[1], c[2], 255 };
+        s.atom_color[i] = .{ c[0], c[1], c[2], s.atom_color[i][3] };
     }
 }
 
@@ -149,7 +149,7 @@ fn applyPlddt(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) void {
     for (0..s.atomCount()) |i| {
         if (!inMask(mask, i)) continue;
         const c = plddtColor(s.atom_bfactor[i]);
-        s.atom_color[i] = .{ c[0], c[1], c[2], 255 };
+        s.atom_color[i] = .{ c[0], c[1], c[2], s.atom_color[i][3] };
     }
 }
 
@@ -168,7 +168,7 @@ fn applyRainbow(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) void {
             const c = rainbow(t);
             for (r.atom_start..r.atom_start + r.atom_count) |i| {
                 if (!inMask(mask, i)) continue;
-                s.atom_color[i] = .{ c[0], c[1], c[2], 255 };
+                s.atom_color[i] = .{ c[0], c[1], c[2], s.atom_color[i][3] };
             }
         }
     }

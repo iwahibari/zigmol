@@ -389,6 +389,16 @@ fn fs_mesh_pick(in: MeshVary) -> @location(0) u32 {
     return in.atom_id;
 }
 
+// Transparent surfaces: forward shaded and blended over the composited image
+// (no AO / outline / shadow on them), back faces then front faces.
+@fragment
+fn fs_mesh_alpha(in: MeshVary) -> @location(0) vec4<f32> {
+    var n = normalize(in.n);
+    let to_eye = select(normalize(-in.vpos), vec3<f32>(0.0, 0.0, 1.0), is_ortho());
+    if (dot(n, to_eye) < 0.0) { n = -n; }
+    return vec4<f32>(shade(in.color.rgb, n), in.color.a);
+}
+
 // ---------------------------------------------------------------- plugin overlay geometry
 
 struct OverlayIn {

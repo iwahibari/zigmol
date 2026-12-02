@@ -1082,9 +1082,10 @@ pub const App = struct {
                 params.proj = proj;
                 params.shadow = shadow;
                 self.post.process(fr.encoder, params);
-                if (self.labels.anyLabels()) {
+                if (self.labels.anyLabels() or self.renderer.anyTransparent()) {
                     const overlay = self.post.beginOverlayPass(fr.encoder);
-                    self.labels.draw(overlay, cam, proj, tw, th, .{ bgf[0], bgf[1], bgf[2] });
+                    self.renderer.drawTransparent(overlay, .{ .x = 0, .y = 0, .w = tw, .h = th });
+                    if (self.labels.anyLabels()) self.labels.draw(overlay, cam, proj, tw, th, .{ bgf[0], bgf[1], bgf[2] });
                     self.gpu.endPass(overlay);
                 }
                 self.post.present(fr.encoder, fr.view, false, .{ .x = 0, .y = 0, .w = tw, .h = th }, .{ bgf[0], bgf[1], bgf[2], bgf[3] });
@@ -1779,9 +1780,10 @@ pub const App = struct {
         var pp = self.postParams(rect, bgf);
         pp.shadow = shadow;
         self.post.process(fr.encoder, pp);
-        if (self.labels.anyLabels()) {
+        if (self.labels.anyLabels() or self.renderer.anyTransparent()) {
             const overlay = self.post.beginOverlayPass(fr.encoder);
-            self.labels.draw(overlay, &self.scene.camera, pp.proj, rect.w, rect.h, .{ bgf[0], bgf[1], bgf[2] });
+            self.renderer.drawTransparent(overlay, .{ .x = 0, .y = 0, .w = rect.w, .h = rect.h });
+            if (self.labels.anyLabels()) self.labels.draw(overlay, &self.scene.camera, pp.proj, rect.w, rect.h, .{ bgf[0], bgf[1], bgf[2] });
             self.gpu.endPass(overlay);
         }
         self.post.present(fr.encoder, fr.view, true, .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h }, .{ bgf[0], bgf[1], bgf[2], 1 });

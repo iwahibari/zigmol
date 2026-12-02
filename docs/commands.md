@@ -16,6 +16,7 @@
 | `show` | `show [spec] [sticks|spheres|ballstick|lines|cartoon|surface]` | Show atoms in a representation | ○ |
 | `hide` | `hide [spec] [repr]` | Hide a representation (all representations when none is given) | ○ |
 | `color` | `color [spec] <color|scheme>` | Color atoms with a single color or a scheme | ○ |
+| `transparency` | `transparency [spec] <percent>` | Make the molecular surface of atoms see-through (0 = opaque, 100 = invisible); colors keep it | ○ |
 | `renumber` | `renumber <spec> <+n|-n|start N>` | Shift the residue numbers of the chains touched by spec (+n / -n), or start them at N | ○ |
 | `label` | `label [spec] [residues|atoms|off]` | Show residue or atom labels, or remove labels | ○ |
 | `view` | `view [center] [spec]` | Fit the view to atoms, or move the center of rotation to them | ○ |
@@ -151,6 +152,25 @@ color /A red
 color sel #ffaa00
 color bychain
 color ligand :< 5 byhetero
+```
+
+### transparency
+
+`transparency [spec] <percent>`
+
+Make the molecular surface of atoms see-through (0 = opaque, 100 = invisible); colors keep it
+
+| 引数 | 種類 | 説明 |
+| --- | --- | --- |
+| `spec`（省略可） | spec | atoms (default: the selection, else all) |
+| `percent` | number | 0-100 |
+
+例:
+
+```
+show surface; transparency 60
+transparency /A 50
+transparency 0
 ```
 
 ### renumber

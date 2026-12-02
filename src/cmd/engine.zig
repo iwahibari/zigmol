@@ -1220,6 +1220,21 @@ test "trajectory: open, frame, play, movie" {
     env.engine.pending_movies.clearRetainingCapacity();
 }
 
+test "transparency sets the alpha channel, color keeps it, undo restores it" {
+    const gpa = std.testing.allocator;
+    var env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    const s = env.scene.models.items[0];
+    try std.testing.expect(env.run("transparency :1-3 50").ok);
+    try std.testing.expectEqual(@as(u8, 128), s.atom_color[0][3]);
+    try std.testing.expect(env.run("color :1-3 red").ok);
+    try std.testing.expectEqual(@as(u8, 128), s.atom_color[0][3]);
+    try std.testing.expectEqual(@as(u8, 255), s.atom_color[0][0]);
+    try std.testing.expect(!env.run("transparency 120").ok);
+    try std.testing.expect(env.run("undo; undo").ok);
+    try std.testing.expectEqual(@as(u8, 255), s.atom_color[0][3]);
+}
+
 test "renumber shifts a chain and undoes" {
     const gpa = std.testing.allocator;
     var env = try TestEnv.init(gpa);

@@ -85,6 +85,17 @@ pub const all = [_]Command{
         .run = cmdColor,
     },
     .{
+        .name = "transparency",
+        .summary = "Make the molecular surface of atoms see-through (0 = opaque, 100 = invisible); colors keep it",
+        .usage = "transparency [spec] <percent>",
+        .args = &.{
+            .{ .name = "spec", .kind = .spec, .optional = true, .desc = "atoms (default: the selection, else all)" },
+            .{ .name = "percent", .kind = .number, .desc = "0-100" },
+        },
+        .examples = &.{ "show surface; transparency 60", "transparency /A 50", "transparency 0" },
+        .run = cmdTransparency,
+    },
+    .{
         .name = "renumber",
         .summary = "Shift the residue numbers of the chains touched by spec (+n / -n), or start them at N",
         .usage = "renumber <spec> <+n|-n|start N>",
@@ -875,6 +886,26 @@ fn cmdHide(ctx: *Context, args: *Args) RunError!Result {
     try ctx.rejectExtra(args);
     const n = try applyRepr(ctx, set, repr, false);
     return ctx.ok(n, "{d} atoms hidden ({s})", .{ n, name });
+}
+
+fn cmdTransparency(ctx: *Context, args: *Args) RunError!Result {
+    try ctx.requireModels();
+    const set = try ctx.target(args);
+    const tok = args.next() orelse return ctx.fail(args.i, "expected a percentage (0-100)", .{});
+    const pct = std.fmt.parseFloat(f32, tok.text) catch return ctx.fail(tok.pos, "expected a percentage, got '{s}'", .{tok.text});
+    if (!(pct >= 0 and pct <= 100)) return ctx.fail(tok.pos, "percentage must be between 0 and 100", .{});
+    try ctx.rejectExtra(args);
+    const alpha: u8 = @intFromFloat(@round(255.0 * (1.0 - pct / 100.0)));
+    var n: usize = 0;
+    for (ctx.models(), 0..) |m, mi| {
+        if (set.masks[mi].count() == 0) continue;
+        try ctx.beginEdit(mi, .colors);
+        var it = set.masks[mi].iterator(.{});
+        while (it.next()) |i| m.atom_color[i][3] = alpha;
+        n += set.masks[mi].count();
+    }
+    ctx.scene().dirty.colors = true;
+    return ctx.ok(n, "{d} atoms {d:.0}% transparent (surfaces)", .{ n, pct });
 }
 
 fn cmdColor(ctx: *Context, args: *Args) RunError!Result {

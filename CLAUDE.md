@@ -192,6 +192,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   始まる（app.applyViewSettings）。ゴールデンと GUI は従来の既定のまま。
   surface は src/render/surface.zig（CPU、ガウス密度 + surface nets）を src/render/surface_jobs.zig のワーカーで作り、
   app.requestSurfaces/collectSurfaces が世代を照合してアップロードする。
+  半透明: `transparency [spec] <0-100>` が atom_color の α を書く（schemes の色付けは α を保つ）。α < 255 の原子を含む
+  モデルの surface（Model.surf_alpha、updateColors で判定）は G バッファに描かず、合成後のオーバーレイパスで
+  mol_renderer.drawTransparent が背面（cull front）→前面（cull back）の順に fs_mesh_alpha でブレンドする（深度書き込みなし、
+  AO・輪郭・影は掛からない）。球・棒は不透明のまま。
 - terminal タブのシェルに入力できるのはユーザーのキー入力だけ（LLM・プラグイン・コマンドからは書き込まない）。
 - 依存ライブラリを追加する前に必ず確認を取る。
 
