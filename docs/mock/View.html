@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="ja"><head>
+<meta charset="utf-8">
+<title>zigmol view パネル（案）</title>
+<style>
+/* 値は src/ui/theme.zig の dark パレットと同じ */
+:root{
+  --app:#333333;--panel:#2b2b2b;--field:#1e1e1e;--border:#474747;--border-mid:#777777;--border-active:#8a8a8a;
+  --text:#ececec;--strong:#ffffff;--soft:#c4c4c4;--muted:#b0b0b0;--dim:#8f8f8f;
+  --hover:#444444;--chip-on:#bdbdbd;--accent:#e5c07b;--sel:#39ff14;--ok:#9fd89f;
+  --ui:15.5px;--small:13px;--mono:14px;
+}
+body{margin:0;background:#1a1a1a;color:var(--text);font:var(--ui)/1.3 Inter,"Noto Sans JP","Noto Sans",system-ui,sans-serif;display:flex;gap:36px;padding:24px;align-items:flex-start}
+.mono{font-family:"JetBrains Mono","DejaVu Sans Mono",monospace;font-size:var(--mono)}
+.panel{width:300px;background:var(--app);border:1px solid var(--border);box-sizing:border-box;flex:none}
+.bar{height:34px;display:flex;align-items:center;gap:10px;padding:0 8px;background:var(--panel);border-bottom:1px solid var(--border)}
+.bar .ib{width:24px;height:22px;display:inline-flex;align-items:center;justify-content:center;border-radius:2px;color:var(--soft)}
+.bar .ib.on{background:#5e5e5e;color:var(--strong)}
+.sec{border-bottom:1px solid var(--border);padding:8px 10px 12px}
+.sec:last-child{border-bottom:0}
+.h{display:flex;align-items:center;gap:6px;height:26px;margin-bottom:6px;font-size:17px;font-weight:600;color:var(--strong)}
+.h .chev{width:12px;height:12px;color:var(--soft)}
+.h .right{margin-left:auto;font-size:var(--small);font-weight:400;color:var(--dim)}
+.lab{font-size:var(--small);color:var(--muted);margin:8px 0 4px}
+.flow{display:flex;flex-wrap:wrap;gap:4px 3px;align-items:center}
+.chip{height:26px;padding:0 9px;border-radius:2px;border:1px solid transparent;color:var(--soft);display:inline-flex;align-items:center;gap:5px;white-space:nowrap;box-sizing:border-box}
+.chip.on{border-color:var(--chip-on);color:var(--strong)}
+.chip.k{color:var(--dim)}
+.btn{height:26px;padding:0 10px;border-radius:2px;border:1px solid var(--border-active);color:var(--text);display:inline-flex;align-items:center;white-space:nowrap;box-sizing:border-box}
+.fld{background:var(--field);border:1px solid var(--border-active);border-radius:2px;height:30px;display:flex;align-items:center;padding:0 8px;gap:8px;color:var(--text)}
+.fld .ph{color:var(--dim)}
+.fld .end{margin-left:auto;color:var(--dim);font-size:var(--small)}
+.sum{font-size:var(--small);color:var(--muted);margin-top:5px;display:flex;gap:6px;align-items:center}
+.dot{width:8px;height:8px;background:var(--sel);display:inline-block}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 6px}
+.rep{display:flex;align-items:center;height:28px;gap:0;padding-left:6px;border-radius:2px}
+.rep .nm{flex:1;color:var(--soft)}
+.rep.on .nm{color:var(--strong)}
+.rep.on{box-shadow:inset 3px 0 0 var(--accent)}
+.ib{width:26px;height:24px;display:inline-flex;align-items:center;justify-content:center;border-radius:2px;color:var(--soft)}
+.ib.hi{background:#4a4a4a;color:var(--strong)}
+.sl{display:flex;align-items:center;gap:8px;height:26px}
+.sl .track{flex:1;height:4px;background:#555;border-radius:2px;position:relative}
+.sl .track i{position:absolute;top:-5px;width:8px;height:14px;background:#cfcfcf;border-radius:1px}
+.sl .val{width:44px;text-align:right;color:var(--muted);font-size:var(--small)}
+.sw{width:20px;height:20px;border:1px solid #bdbdbd;box-sizing:border-box;flex:none}
+.swrow{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+.hex{height:24px;padding:0 5px;background:var(--field);border:1px solid var(--border-active);border-radius:2px;display:inline-flex;align-items:center;color:var(--text)}
+.row{display:flex;align-items:center;gap:8px;min-height:26px}
+svg{display:block}
+.notes{max-width:560px;color:var(--soft);font-size:14.5px;line-height:1.55}
+.notes h1{font-size:18px;color:var(--strong);margin:0 0 10px}
+.notes h2{font-size:15px;color:var(--strong);margin:18px 0 6px}
+.notes ul{margin:0;padding-left:20px}
+.notes li{margin:4px 0}
+.notes code{font-family:"JetBrains Mono","DejaVu Sans Mono",monospace;font-size:13px;color:var(--accent)}
+.notes .tag{display:inline-block;padding:0 6px;border:1px solid var(--border-mid);border-radius:2px;font-size:12px;color:var(--muted);margin-right:6px}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute">
+ <symbol id="eye" viewBox="0 0 16 16"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
+ <symbol id="eye-off" viewBox="0 0 16 16"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M2.5 13.5l11-11" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
+ <symbol id="chev-down" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+ <symbol id="chev-right" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+ <symbol id="plus" viewBox="0 0 12 12"><path d="M6 1v10M1 6h10" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></symbol>
+ <symbol id="pick" viewBox="0 0 16 16"><path d="M9.5 2.5l4 4-6.5 6.5H3v-4z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M8 4l4 4" stroke="currentColor" stroke-width="1.2"/></symbol>
+</svg>
+
+<div class="panel">
+  <div class="bar">
+    <span class="ib on"><svg width="16" height="16"><use href="#eye"/></svg></span>
+    <span class="ib">⋮⋮</span><span class="ib">&gt;_</span><span class="ib">▣</span><span class="ib">▤</span><span class="ib">✚</span>
+  </div>
+
+  <!-- Select -->
+  <div class="sec">
+    <div class="h"><svg class="chev"><use href="#chev-down"/></svg>Select<span class="right">38 atoms</span></div>
+    <div class="flow">
+      <span class="chip">all</span><span class="chip">protein</span><span class="chip on">ligand</span><span class="chip">solvent</span><span class="chip">nucleic</span>
+      <span class="chip">chain <svg width="10" height="10"><use href="#chev-down"/></svg></span>
+      <span class="chip k">invert</span><span class="chip k">clear</span>
+    </div>
+    <div class="fld mono" style="margin-top:6px"><span>/A:35-39</span><span class="end">↵</span></div>
+    <div class="sum"><span class="dot"></span>38 atoms · 5 residues &nbsp;<span style="color:var(--dim)">HEM 201 (ligand)</span></div>
+    <div class="lab">Apply to</div>
+    <div class="flow"><span class="chip on">selection</span><span class="chip">everything</span></div>
+  </div>
+
+  <!-- Show -->
+  <div class="sec">
+    <div class="h"><svg class="chev"><use href="#chev-down"/></svg>Show<span class="right">hide all</span></div>
+    <div class="grid">
+      <div class="rep on"><span class="nm">cartoon</span><span class="ib hi"><svg width="16" height="16"><use href="#eye"/></svg></span><span class="ib"><svg width="16" height="16"><use href="#eye-off"/></svg></span></div>
+      <div class="rep on"><span class="nm">sticks</span><span class="ib hi"><svg width="16" height="16"><use href="#eye"/></svg></span><span class="ib"><svg width="16" height="16"><use href="#eye-off"/></svg></span></div>
+      <div class="rep"><span class="nm">spheres</span><span class="ib"><svg width="16" height="16"><use href="#eye"/></svg></span><span class="ib"><svg width="16" height="16"><use href="#eye-off"/></svg></span></div>
+      <div class="rep"><span class="nm">ballstick</span><span class="ib"><svg width="16" height="16"><use href="#eye"/></svg></span><span class="ib"><svg width="16" height="16"><use href="#eye-off"/></svg></span></div>
+      <div class="rep"><span class="nm">lines</span><span class="ib"><svg width="16" height="16"><use href="#eye"/></svg></span><span class="ib"><svg width="16" height="16"><use href="#eye-off"/></svg></span></div>
+      <div class="rep on"><span class="nm">surface</span><span class="ib hi"><svg width="16" height="16"><use href="#eye"/></svg></span><span class="ib"><svg width="16" height="16"><use href="#eye-off"/></svg></span></div>
+    </div>
+    <div class="lab">Surface transparency</div>
+    <div class="sl"><div class="track"><i style="left:38%"></i></div><span class="val">40 %</span></div>
+  </div>
+
+  <!-- Color -->
+  <div class="sec">
+    <div class="h"><svg class="chev"><use href="#chev-down"/></svg>Color</div>
+    <div class="swrow">
+      <span class="sw" style="background:#e5484d"></span><span class="sw" style="background:#f28c28"></span><span class="sw" style="background:#e5c07b"></span>
+      <span class="sw" style="background:#46a758"></span><span class="sw" style="background:#3bc1c4"></span><span class="sw" style="background:#5b8def"></span>
+      <span class="sw" style="background:#8b6cf0"></span><span class="sw" style="background:#d65db1"></span><span class="sw" style="background:#ffffff"></span><span class="sw" style="background:#9a9a9a"></span>
+      <span class="ib" title="picker"><svg width="16" height="16"><use href="#pick"/></svg></span>
+      <span class="hex mono">#f08a7e</span>
+    </div>
+    <div class="lab">Colored by</div>
+    <div class="flow">
+      <span class="chip on">chain</span><span class="chip">element</span><span class="chip">heteroatom</span><span class="chip">secondary structure</span>
+      <span class="chip">rainbow</span><span class="chip">B-factor</span><span class="chip">pLDDT</span><span class="chip">hydrophobic</span><span class="chip">electrostatic</span>
+    </div>
+    <div class="lab">Background</div>
+    <div class="row"><span class="sw" style="background:#000000"></span><span class="hex mono">#000000</span>
+      <span class="chip k" style="height:24px;padding:0 6px">black</span><span class="chip k" style="height:24px;padding:0 6px">white</span><span class="chip k" style="height:24px;padding:0 6px">navy</span></div>
+  </div>
+
+  <!-- Label -->
+  <div class="sec">
+    <div class="h"><svg class="chev"><use href="#chev-down"/></svg>Label</div>
+    <div class="flow"><span class="chip">atoms</span><span class="chip on">residues</span><span class="chip">residue + number</span><span class="chip">chain</span><span class="chip k">off</span></div>
+    <div class="fld" style="margin-top:6px"><span class="ph">custom text at the selection…</span><span class="end">add</span></div>
+  </div>
+
+  <!-- Effects -->
+  <div class="sec">
+    <div class="h"><svg class="chev"><use href="#chev-down"/></svg>Effects</div>
+    <div class="flow"><span class="chip on">ambient occlusion</span><span class="chip on">outline</span><span class="chip">depth cue</span><span class="chip on">shadows</span><span class="chip">glow</span></div>
+    <div class="lab">Quality</div>
+    <div class="flow"><span class="chip">low</span><span class="chip">medium</span><span class="chip on">high</span></div>
+  </div>
+
+  <!-- Projection -->
+  <div class="sec">
+    <div class="h"><svg class="chev"><use href="#chev-down"/></svg>Projection</div>
+    <div class="flow"><span class="chip on">perspective</span><span class="chip">orthographic</span></div>
+    <div class="lab">Camera</div>
+    <div class="flow"><span class="btn">fit</span><span class="btn">reset</span><span class="btn">front</span><span class="btn">top</span></div>
+  </div>
+
+  <!-- Preset -->
+  <div class="sec">
+    <div class="h"><svg class="chev"><use href="#chev-right"/></svg>Preset<span class="right">1 · 2 · 3 · 4 · +</span></div>
+  </div>
+</div>
+
+<div class="notes">
+  <h1>view パネル案（線図からの変更点）</h1>
+
+  <h2>Select</h2>
+  <ul>
+    <li>チップは <code>all / protein / ligand / solvent / nucleic / chain ▾</code>。水は <code>solvent</code>（イオンも含む指定子名に合わせる）、核酸を追加。</li>
+    <li><code>invert / clear</code> を薄い文字で同じ行に。指定子の欄は等幅で、Enter で <code>select &lt;spec&gt;</code>。</li>
+    <li>欄の下に現在の選択の要約（残基数・原子数・鎖、リガンドなら名前）。見出し右端にも原子数。</li>
+    <li><span class="tag">追加</span><b>Apply to</b>: 下の Show / Color / Label を「選択」に効かせるか「全体」に効かせるかの切替。今のパネルは暗黙に全体に効くので、選択して色を変えたいときにコマンドを打つしかない。</li>
+  </ul>
+
+  <h2>Show</h2>
+  <ul>
+    <li>線図どおり表現ごとに 👁（show）と 👁̸（hide）の 2 ボタン。<b>3 列だと 300 px に収まらない</b>（線図でも ballstick がはみ出ている）ので 2 列 × 3 行。</li>
+    <li>いま表示中の表現は左に黄色の縦線、show ボタンが明るくなる。<code>hide all</code> を見出し右端に。</li>
+    <li><span class="tag">追加</span>surface の透明度スライダー（<code>transparency &lt;spec&gt; N</code> は既にある）。</li>
+  </ul>
+
+  <h2>Color</h2>
+  <ul>
+    <li><b>線図のカラーピッカー（Photoshop 風）はパネルの幅と高さを食い過ぎる</b>ので、よく使う 10 色のスウォッチ ＋ ピッカーを開くボタン ＋ hex 欄に。スウォッチを押すと即 <code>color sel &lt;hex&gt;</code>。</li>
+    <li>Colored by は今の 5 つに <code>element / secondary structure / rainbow / pLDDT</code> を足す（コマンドは全部ある）。チップは折り返すので「⋮」は不要。</li>
+    <li>Background は Color の下にスウォッチ ＋ hex ＋ 黒 / 白 / 紺の近道。</li>
+  </ul>
+
+  <h2>Label</h2>
+  <ul>
+    <li><code>atoms / residues / residue + number / chain / off</code>。今の <code>label residues</code> は既に「名前＋番号」なので、名前だけの <code>residues</code> と区別するなら <code>label residues name</code> のような引数が要る。</li>
+    <li><span class="tag">要コマンド</span>Custom は選択位置に任意の文字列を置くもの。<code>label sel text "…"</code> を足す必要がある（アトラスは Latin-1 のみ）。</li>
+  </ul>
+
+  <h2>Effects / Projection / Preset</h2>
+  <ul>
+    <li>Effects に <code>glow</code> を足し、Quality をその中に入れる（今は別セクション）。</li>
+    <li>Projection の下に Camera: <code>fit</code>（= <code>view</code>）、<code>reset</code>（= <code>view reset</code>）、<code>front / top</code>（= <code>turn</code> で正面・上面）。</li>
+    <li>Preset は線図に無いが、今のパネルの先頭にある。使う頻度が低いので畳んだ状態で最後に。</li>
+  </ul>
+
+  <h2>全体</h2>
+  <ul>
+    <li>各セクションは見出しのシェブロンで折りたたみ可能（状態は setting に保存）。</li>
+    <li>見出し 17 px、チップ 15.5 px、指定子・hex は等幅 14 px。色・寸法は theme.zig の値。</li>
+  </ul>
+</div>
+</body></html>

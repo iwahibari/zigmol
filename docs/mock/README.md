@@ -27,3 +27,10 @@ reference a script puts together while the page runs (for example
 
 Serve the folder (e.g. `python3 -m http.server`) and open `Main.dc.html`;
 some browsers block the scripts over file://.
+
+## View.html
+
+`View.html` is a hand-written static mock of the left dock's view panel (2026-12-02 proposal:
+select chips and specifier field, show/hide per representation, swatch palette, label and
+effect chips). It needs no scripts; open it directly. The notes beside the panel list the
+changes from the sketch it was drawn from.
