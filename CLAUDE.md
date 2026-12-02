@@ -110,6 +110,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   residue.ss_code に文字、residue.ss は描画用（H/G/I→helix、E→strand）。cartoon は既定で Cα を通る
   （`set cartoon trace off` で従来の平滑化）。cartoon の断面頂点（cartoon.resample）は弧長＋曲がり角（turn_weight）で配り、
   丸い縁に頂点を集める。既定は残基あたり 16 サンプル × 断面 32 頂点（2,000 残基超から段階的に落とす、Options.forResidueCount）。
+  核酸は C4'（無ければ P）を通る筒に、塩基ごとの板（cartoon.addBaseSlab: 環原子の平面法線、骨格点から環の遠端＋0.2 Å、
+  幅は環の 75%、厚さ Options.ladder_thickness、頂点の atom は C1'）を足す。Options.ladders で切れる。フィクスチャは 1BNA。
 - アイコンのツールチップは w.itemTooltip（0.5 s の遅延、style.HoverDelayNormal）。遅延中は ctx.keep_awake で描画を続ける。
 - Setting メニューはドロップダウン（ライトテーマのトグル、setting.json のパスをコピー、Open settings）。設定画面は
   中央のタブ（layout.State.settings_tab / settings_active、SettingsWindow.drawInline）。配色は src/ui/theme.zig の

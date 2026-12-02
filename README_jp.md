@@ -8,7 +8,7 @@ English: [README.md](README.md)
 ## できること
 
 - PDB / mmCIF / SDF / MOL2 の読み込み、PDB ID から RCSB 取得（`zigmol 4hhb`）
-- cartoon・sticks・spheres・ballstick・lines・surface、配色スキーム、ラベル、効果（AO・輪郭線・深度キュー）
+- cartoon・sticks・spheres・ballstick・lines・surface（半透明可）、核酸の塩基ラダー、配色スキーム、ラベル、効果（AO・輪郭線・影・深度キュー）
 - 選択中心の操作: `select` → `color` / `show` / `label`、sequence パネルと 3D の双方向選択
 - 解析: 距離・角度・二面角、水素結合、接触、重ね合わせ（RMSD）、SASA（[zsasa](https://github.com/N283T/zsasa)）
 - トラジェクトリ（DCD・XTC・NetCDF）の再生と動画書き出し

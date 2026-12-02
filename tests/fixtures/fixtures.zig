@@ -12,3 +12,5 @@ pub const ala2_pdb = @embedFile("ala2.pdb");
 pub const ala2_xtc = @embedFile("ala2.xtc");
 pub const ala2_dcd = @embedFile("ala2.dcd");
 pub const ala2_nc = @embedFile("ala2.nc");
+/// B-DNA dodecamer (1BNA, 486 atoms, 24 nucleotides): nucleic acid cartoon / base ladders.
+pub const bna_pdb = @embedFile("1bna.pdb");

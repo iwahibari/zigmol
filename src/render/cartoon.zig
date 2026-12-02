@@ -60,6 +60,9 @@ pub const Options = struct {
     /// Coils and helices pass through the Cα atoms; strands are always smoothed (a sheet through
     /// the Cα zigzag looks crumpled). False also smooths the coils.
     trace: bool = true,
+    /// Nucleic acids: a flat slab per base from the backbone to the far edge of the ring(s).
+    ladders: bool = true,
+    ladder_thickness: f32 = 0.3,
 
     /// Options for a structure from the view settings (`set cartoon …`) and its size.
     pub fn fromView(v: @import("../core/scene.zig").ViewSettings, residues: usize) Options {
@@ -180,10 +183,82 @@ pub fn buildFrom(gpa: std.mem.Allocator, src: Source, opts: Options) !Mesh {
                 has_side = true;
             }
             try trace.append(gpa, .{ .pos = pos, .side = side, .has_side = has_side, .ss = if (nucleic) .none else r.ss, .atom = ca, .arrow = false, .nucleic = nucleic });
+            if (nucleic and opts.ladders) try addBaseSlab(gpa, &mesh, s, r, pos, ca, opts);
         }
         try ext.flush(&mesh, trace.items);
     }
     return mesh;
+}
+
+const purine_ring = [_][]const u8{ "N9", "C8", "N7", "C5", "C6", "N1", "C2", "N3", "C4" };
+const pyrimidine_ring = [_][]const u8{ "N1", "C2", "N3", "C4", "C5", "C6" };
+
+/// A base as a thin rectangular slab in the plane of its ring(s), running from the backbone
+/// trace point `start` (C4' / P) past the glycosidic bond to the far edge of the base.
+/// Vertices carry the C1' atom (the residue's color; picking lands on the residue).
+fn addBaseSlab(gpa: std.mem.Allocator, mesh: *Mesh, s: *const Source, r: *const structure.Residue, start: Vec3, trace_atom: u32, opts: Options) !void {
+    const names: []const []const u8 = if (findAtom(s, r, "N9") != null) &purine_ring else &pyrimidine_ring;
+    var ring: [9]Vec3 = undefined;
+    var n: usize = 0;
+    for (names) |nm| if (findAtom(s, r, nm)) |i| {
+        ring[n] = posOf(s, i);
+        n += 1;
+    };
+    if (n < 5) return;
+    var center: Vec3 = .{ 0, 0, 0 };
+    for (ring[0..n]) |p| center += p;
+    center = math.scale(center, 1.0 / @as(f32, @floatFromInt(n)));
+    // plane normal: sum of the cross products around the ring (robust to a missing atom)
+    var normal: Vec3 = .{ 0, 0, 0 };
+    for (0..n) |i| normal += math.cross(ring[i] - center, ring[(i + 1) % n] - center);
+    if (math.length(normal) < 1e-4) return;
+    normal = math.normalize(normal);
+    const c1: u32 = findAtom(s, r, "C1'") orelse trace_atom;
+    const glyco = posOf(s, c1);
+    var axis = center - glyco;
+    axis -= math.scale(normal, math.dot(axis, normal));
+    if (math.length(axis) < 1e-3) return;
+    axis = math.normalize(axis);
+    const across = math.normalize(math.cross(normal, axis));
+    var far: f32 = 0;
+    var half_w: f32 = 0;
+    for (ring[0..n]) |p| {
+        far = @max(far, math.dot(p - center, axis));
+        half_w = @max(half_w, @abs(math.dot(p - center, across)));
+    }
+    const end = center + math.scale(axis, far + 0.2);
+    half_w = half_w * 0.75; // a little narrower than the ring so neighbouring slabs stay apart
+    const ht = opts.ladder_thickness / 2;
+    // the slab starts inside the backbone tube so it never floats
+    const dir = end - start;
+    if (math.length(dir) < 1e-3) return;
+    const corners = [8]Vec3{
+        start - math.scale(across, half_w) - math.scale(normal, ht),
+        start + math.scale(across, half_w) - math.scale(normal, ht),
+        start + math.scale(across, half_w) + math.scale(normal, ht),
+        start - math.scale(across, half_w) + math.scale(normal, ht),
+        end - math.scale(across, half_w) - math.scale(normal, ht),
+        end + math.scale(across, half_w) - math.scale(normal, ht),
+        end + math.scale(across, half_w) + math.scale(normal, ht),
+        end - math.scale(across, half_w) + math.scale(normal, ht),
+    };
+    // faces: (corner indices, outward normal)
+    const faces = [6]struct { i: [4]u8, nrm: Vec3 }{
+        .{ .i = .{ 3, 2, 6, 7 }, .nrm = normal },
+        .{ .i = .{ 0, 4, 5, 1 }, .nrm = -normal },
+        .{ .i = .{ 1, 5, 6, 2 }, .nrm = across },
+        .{ .i = .{ 0, 3, 7, 4 }, .nrm = -across },
+        .{ .i = .{ 4, 7, 6, 5 }, .nrm = math.normalize(dir) },
+        .{ .i = .{ 0, 1, 2, 3 }, .nrm = -math.normalize(dir) },
+    };
+    for (faces) |f| {
+        const base: u32 = @intCast(mesh.vertices.items.len);
+        for (f.i) |ci| {
+            const p = corners[ci];
+            try mesh.vertices.append(gpa, .{ .pos = .{ p[0], p[1], p[2] }, .normal = .{ f.nrm[0], f.nrm[1], f.nrm[2] }, .atom = c1 });
+        }
+        try mesh.indices.appendSlice(gpa, &.{ base, base + 1, base + 2, base, base + 2, base + 3 });
+    }
 }
 
 // ---------------------------------------------------------------- cross-sections
@@ -777,6 +852,24 @@ fn capRing(gpa: std.mem.Allocator, mesh: *Mesh, ring_start: u32, ring_n: u32, nr
 
 const fixtures = @import("fixtures");
 const pdb = @import("../io/pdb.zig");
+
+test "DNA cartoon: a base slab per nucleotide" {
+    const gpa = std.testing.allocator;
+    var s = Structure.init(gpa);
+    defer s.deinit();
+    try pdb.parse(gpa, &s, fixtures.bna_pdb);
+    @memset(s.atom_repr, .{ .cartoon = true });
+    var with = try build(gpa, &s, .{});
+    defer with.deinit(gpa);
+    var without = try build(gpa, &s, .{ .ladders = false });
+    defer without.deinit(gpa);
+    // 24 nucleotides × 6 faces × 4 vertices
+    try std.testing.expectEqual(@as(usize, 24 * 24), with.vertices.items.len - without.vertices.items.len);
+    for (with.vertices.items) |v| {
+        for (v.pos) |x| try std.testing.expect(std.math.isFinite(x));
+        try std.testing.expect(v.atom < s.atomCount());
+    }
+}
 
 test "crambin cartoon mesh" {
     const gpa = std.testing.allocator;
