@@ -24,7 +24,7 @@ pub const Error = error{
     OutOfMemory,
 };
 
-const signature = [8]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+pub const signature = [8]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
 
 const ColorType = enum(u8) {
     rgb = 2,
@@ -83,7 +83,7 @@ pub fn encode(gpa: std.mem.Allocator, img: Image) ![]u8 {
     return out.toOwnedSlice(gpa);
 }
 
-fn writeChunk(out: *std.ArrayList(u8), gpa: std.mem.Allocator, kind: *const [4]u8, data: []const u8) !void {
+pub fn writeChunk(out: *std.ArrayList(u8), gpa: std.mem.Allocator, kind: *const [4]u8, data: []const u8) !void {
     var be: [4]u8 = undefined;
     std.mem.writeInt(u32, &be, @intCast(data.len), .big);
     try out.appendSlice(gpa, &be);
@@ -96,7 +96,7 @@ fn writeChunk(out: *std.ArrayList(u8), gpa: std.mem.Allocator, kind: *const [4]u
     try out.appendSlice(gpa, &be);
 }
 
-fn zlibCompress(gpa: std.mem.Allocator, data: []const u8) ![]u8 {
+pub fn zlibCompress(gpa: std.mem.Allocator, data: []const u8) ![]u8 {
     const window = try gpa.alloc(u8, flate.max_window_len);
     defer gpa.free(window);
     // Compress.init asserts the output writer has some buffer capacity.

@@ -31,7 +31,12 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   停止時は同期で元の精度に戻す。フレームが変わると scene.refreshMeasures が計測値を計算し直す。`frame`・`play`・
   `movie` は undo 対象外。再生は engine.tickPlayback（app.frame が毎フレーム呼ぶ）、補間は app.lerp_buf（確保は 1 回）、
   座標が変わると renderer.updateCoords（位置と cartoon メッシュ）。surface は再生中は作り直さない。movie は SaveRequest.frame
-  付きの連番 PNG、.mp4 なら ffmpeg を起動（engine.pending_movie → app.encodeMovie）。UI は layout.drawTransport（情報行の右）。
+  付きの連番 PNG、.mp4 なら ffmpeg を起動（engine.pending_movies → app.encodeMovie）。UI は layout.drawTransport（情報行の右）。
+  カメラの動画（`movie out.gif turntable [deg] | rock [deg] | keyframes [frames N]`）は SaveRequest.camera に 1 フレームずつ
+  カメラを積み、app.flushSaves が描画後に元のカメラへ戻す。keyframes は `camera keyframe add|clear|list`（engine.s.keyframes）を
+  区間ごとに smoothstep＋slerp（math.Quat.slerp、commands.interpCamera）で補間。.gif / .apng は外部ツールなしで
+  src/io/gif.zig（フレームごとの median cut 256 色＋LZW）/ src/io/apng.zig（IDAT＋fdAT）が組み立てる（SaveRequest.movie が
+  pending_movies の添字。1 行に最大 8 本）。トラジェクトリの from/to と組み合わせると再生しながらカメラが動く。
   フィクスチャは tests/fixtures/ala2.*（mdtraj の 22 原子 × 501 フレーム）。ベンチは `--bench --bench-frames 100`。
 - Web 書き出し: save view.html（src/io/html_export.zig + src/io/view_template.html）。球・棒・線のインスタンス列挙は
   src/render/geometry.zig（mol_renderer と共用、wgpu 非依存）、計測・欠損の破線は overlay.addMeasures / addGaps（app と共用）、

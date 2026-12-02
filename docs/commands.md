@@ -20,7 +20,7 @@
 | `label` | `label [spec] [residues|atoms|off]` | Show residue or atom labels, or remove labels | ○ |
 | `view` | `view [center] [spec]` | Fit the view to atoms, or move the center of rotation to them | ○ |
 | `turn` | `turn <x|y|z> [degrees]` | Rotate the view about a screen axis | ○ |
-| `camera` | `camera [target X Y Z] [distance D] [rotation X Y Z W] [fov DEG]` | Print or set the camera numerically (target, distance, rotation quaternion, field of view) so a view can be reproduced exactly | ○ |
+| `camera` | `camera [target X Y Z] [distance D] [rotation X Y Z W] [fov DEG] | camera keyframe add|clear|list` | Print or set the camera numerically (target, distance, rotation quaternion, field of view) so a view can be reproduced exactly | ○ |
 | `zoom` | `zoom <factor>` | Zoom by a factor (> 1 zooms in) | ○ |
 | `set` | `set <key> <value>` | Change a view setting for this session (not saved; use `setting` to persist) | ○ |
 | `setting` | `setting [key [value]]` | Show or change persistent settings (setting.json); the setting screen issues this command | ○ |
@@ -28,7 +28,7 @@
 | `save` | `save <file.png|.html|.zms> [width W] [height H] [transparent] [supersample N]` | Save the 3D view as an image (.png or .ppm) at any size, as an interactive web page (.html), or the session (.zms) | — |
 | `frame` | `frame [<n>|first|last|next|prev]` | Show a trajectory frame (1-based), or step through the frames | — |
 | `play` | `play [fps N] [loop on|off] [interpolate on|off] | play stop | play toggle` | Play the trajectory (frames per second, looping, interpolation), or stop | — |
-| `movie` | `movie <dir|out.mp4> [from A] [to B] [step S] [fps F] [width W] [height H]` | Render trajectory frames to numbered PNGs in a directory, or to an .mp4 (needs ffmpeg) | — |
+| `movie` | `movie <out.gif|out.apng|out.mp4|dir> [turntable [DEG]] [rock [DEG]] [keyframes] [frames N] [from A] [to B] [step S] [fps F] [width W] [height H]` | Render an animation: trajectory frames and/or a camera move (turntable, rock, keyframes) to a .gif, .apng (no external tools), .mp4 (needs ffmpeg) or numbered PNGs | — |
 | `undo` | `undo` | Undo the last command | — |
 | `redo` | `redo` | Redo the last undone command | — |
 | `help` | `help [command]` | List commands, or show the syntax of one command | — |
@@ -230,13 +230,13 @@ turn x -30
 
 ### camera
 
-`camera [target X Y Z] [distance D] [rotation X Y Z W] [fov DEG]`
+`camera [target X Y Z] [distance D] [rotation X Y Z W] [fov DEG] | camera keyframe add|clear|list`
 
 Print or set the camera numerically (target, distance, rotation quaternion, field of view) so a view can be reproduced exactly
 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
-| `key`（省略可） | choice: `target` / `distance` / `rotation` / `fov` | what to set (repeatable); with no arguments the current values are printed in the same form |
+| `key`（省略可） | choice: `target` / `distance` / `rotation` / `fov` / `keyframe` | what to set (repeatable); with no arguments the current values are printed in the same form. keyframe add|clear|list keeps cameras for `movie keyframes` |
 | `value`（省略可） | number | numbers for that key: 3 for target (Å), 1 for distance (Å), 4 for rotation (x y z w), 1 for fov (degrees) |
 
 例:
@@ -245,6 +245,7 @@ Print or set the camera numerically (target, distance, rotation quaternion, fiel
 camera
 camera target 10.5 3.2 -4.0 distance 60
 camera rotation 0 0.7071 0 0.7071 fov 30
+camera keyframe add
 ```
 
 ### zoom
@@ -381,21 +382,23 @@ play stop
 
 ### movie
 
-`movie <dir|out.mp4> [from A] [to B] [step S] [fps F] [width W] [height H]`
+`movie <out.gif|out.apng|out.mp4|dir> [turntable [DEG]] [rock [DEG]] [keyframes] [frames N] [from A] [to B] [step S] [fps F] [width W] [height H]`
 
-Render trajectory frames to numbered PNGs in a directory, or to an .mp4 (needs ffmpeg)
+Render an animation: trajectory frames and/or a camera move (turntable, rock, keyframes) to a .gif, .apng (no external tools), .mp4 (needs ffmpeg) or numbered PNGs
 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
-| `out` | path | output directory for frame_0001.png …, or an .mp4 file |
-| `options`（省略可） | text | from / to (1-based frames), step, fps (mp4), width, height |
+| `out` | path | output: .gif or .apng (built in), .mp4 (ffmpeg), or a directory for frame_0001.png … |
+| `options`（省略可） | text | turntable [degrees, default 360] rotates about the screen's vertical axis; rock [degrees, default 30] swings back and forth; keyframes eases through the cameras stored with `camera keyframe add`; frames N (default 72 / 48 / 60); from / to / step play trajectory frames (1-based); fps (default 30); width / height |
 
 例:
 
 ```
+movie turn.gif turntable
+movie rock.apng rock 40 frames 60
+movie fly.mp4 keyframes frames 120 fps 30 width 1280
+movie run.mp4 from 1 to 100 step 2
 movie frames/
-movie run.mp4 fps 24 width 1280
-movie frames/ from 1 to 100 step 2
 ```
 
 ### undo

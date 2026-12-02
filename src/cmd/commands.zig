@@ -10,6 +10,7 @@ const Args = registry.Args;
 const Result = registry.Result;
 const RunError = registry.RunError;
 const spec = @import("spec.zig");
+const Camera = @import("../render/camera.zig").Camera;
 const color = @import("color.zig");
 const schemes = @import("../core/schemes.zig");
 const structure = @import("../core/structure.zig");
@@ -130,12 +131,12 @@ pub const all = [_]Command{
     .{
         .name = "camera",
         .summary = "Print or set the camera numerically (target, distance, rotation quaternion, field of view) so a view can be reproduced exactly",
-        .usage = "camera [target X Y Z] [distance D] [rotation X Y Z W] [fov DEG]",
+        .usage = "camera [target X Y Z] [distance D] [rotation X Y Z W] [fov DEG] | camera keyframe add|clear|list",
         .args = &.{
-            .{ .name = "key", .kind = .choice, .optional = true, .choices = &.{ "target", "distance", "rotation", "fov" }, .desc = "what to set (repeatable); with no arguments the current values are printed in the same form" },
+            .{ .name = "key", .kind = .choice, .optional = true, .choices = &.{ "target", "distance", "rotation", "fov", "keyframe" }, .desc = "what to set (repeatable); with no arguments the current values are printed in the same form. keyframe add|clear|list keeps cameras for `movie keyframes`" },
             .{ .name = "value", .kind = .number, .optional = true, .desc = "numbers for that key: 3 for target (Å), 1 for distance (Å), 4 for rotation (x y z w), 1 for fov (degrees)" },
         },
-        .examples = &.{ "camera", "camera target 10.5 3.2 -4.0 distance 60", "camera rotation 0 0.7071 0 0.7071 fov 30" },
+        .examples = &.{ "camera", "camera target 10.5 3.2 -4.0 distance 60", "camera rotation 0 0.7071 0 0.7071 fov 30", "camera keyframe add" },
         .run = cmdCamera,
     },
     .{
@@ -215,13 +216,13 @@ pub const all = [_]Command{
     },
     .{
         .name = "movie",
-        .summary = "Render trajectory frames to numbered PNGs in a directory, or to an .mp4 (needs ffmpeg)",
-        .usage = "movie <dir|out.mp4> [from A] [to B] [step S] [fps F] [width W] [height H]",
+        .summary = "Render an animation: trajectory frames and/or a camera move (turntable, rock, keyframes) to a .gif, .apng (no external tools), .mp4 (needs ffmpeg) or numbered PNGs",
+        .usage = "movie <out.gif|out.apng|out.mp4|dir> [turntable [DEG]] [rock [DEG]] [keyframes] [frames N] [from A] [to B] [step S] [fps F] [width W] [height H]",
         .args = &.{
-            .{ .name = "out", .kind = .path, .desc = "output directory for frame_0001.png …, or an .mp4 file" },
-            .{ .name = "options", .kind = .text, .optional = true, .desc = "from / to (1-based frames), step, fps (mp4), width, height" },
+            .{ .name = "out", .kind = .path, .desc = "output: .gif or .apng (built in), .mp4 (ffmpeg), or a directory for frame_0001.png …" },
+            .{ .name = "options", .kind = .text, .optional = true, .desc = "turntable [degrees, default 360] rotates about the screen's vertical axis; rock [degrees, default 30] swings back and forth; keyframes eases through the cameras stored with `camera keyframe add`; frames N (default 72 / 48 / 60); from / to / step play trajectory frames (1-based); fps (default 30); width / height" },
         },
-        .examples = &.{ "movie frames/", "movie run.mp4 fps 24 width 1280", "movie frames/ from 1 to 100 step 2" },
+        .examples = &.{ "movie turn.gif turntable", "movie rock.apng rock 40 frames 60", "movie fly.mp4 keyframes frames 120 fps 30 width 1280", "movie run.mp4 from 1 to 100 step 2", "movie frames/" },
         .undoable = false,
         .run = cmdMovie,
     },
@@ -616,19 +617,58 @@ fn cmdPlay(ctx: *Context, args: *Args) RunError!Result {
     return ctx.ok(0, "stopped at frame {d} / {d}", .{ eng.currentFrame() + 1, n });
 }
 
+/// Camera eased through `keys` at position `u01` in [0, 1] (smoothstep per segment,
+/// slerp for the orientation, geometric interpolation of the distance).
+fn interpCamera(keys: []const Camera, pos: f32) Camera {
+    const segs = keys.len - 1;
+    const u = @min(@max(pos, 0), 1) * @as(f32, @floatFromInt(segs));
+    var k: usize = @intFromFloat(@floor(u));
+    if (k >= segs) k = segs - 1;
+    var t = u - @as(f32, @floatFromInt(k));
+    t = t * t * (3 - 2 * t);
+    const a = keys[k];
+    const b = keys[k + 1];
+    var c = a;
+    c.target = math.lerp3(a.target, b.target, t);
+    c.distance = @exp(std.math.lerp(@log(a.distance), @log(b.distance), t));
+    c.rot = math.Quat.slerp(a.rot, b.rot, t);
+    c.fov_y = std.math.lerp(a.fov_y, b.fov_y, t);
+    c.scene_radius = @max(a.scene_radius, b.scene_radius);
+    return c;
+}
+
 fn cmdMovie(ctx: *Context, args: *Args) RunError!Result {
     const eng = ctx.engine;
     try ctx.requireModels();
-    const out = args.next() orelse return ctx.fail(null, "usage: movie <dir|out.mp4> [from A] [to B] [step S] [fps F] [width W] [height H]", .{});
+    const usage_text = "usage: movie <out.gif|out.apng|out.mp4|dir> [turntable [DEG]] [rock [DEG]] [keyframes] [frames N] [from A] [to B] [step S] [fps F] [width W] [height H]";
+    const out = args.next() orelse return ctx.fail(null, "{s}", .{usage_text});
     if (out.text.len >= 400) return ctx.fail(out.pos, "path too long", .{});
     const n = eng.frameCount();
-    var from: usize = 1;
-    var to: usize = n;
+    var from: usize = 0;
+    var to: usize = 0;
     var step: usize = 1;
     var fps: u32 = 30;
     var width: u32 = 0;
     var height: u32 = 0;
+    var frames: usize = 0;
+    const Anim = enum { none, turntable, rock, keyframes };
+    var anim: Anim = .none;
+    var degrees: f32 = 360;
     while (args.next()) |tok| {
+        if (std.mem.eql(u8, tok.text, "keyframes")) {
+            anim = .keyframes;
+            continue;
+        }
+        if (std.mem.eql(u8, tok.text, "turntable") or std.mem.eql(u8, tok.text, "rock")) {
+            anim = if (tok.text[0] == 't') .turntable else .rock;
+            degrees = if (anim == .turntable) 360 else 30;
+            if (args.peek()) |p| if (std.fmt.parseFloat(f32, p.text)) |d| {
+                if (!(d > 0 and d <= 3600)) return ctx.fail(p.pos, "{s}: degrees must be between 0 and 3600", .{tok.text});
+                degrees = d;
+                _ = args.next();
+            } else |_| {};
+            continue;
+        }
         const v = args.next() orelse return ctx.fail(args.i, "expected a number after '{s}'", .{tok.text});
         const num = std.fmt.parseInt(u32, v.text, 10) catch return ctx.fail(v.pos, "expected an integer, got '{s}'", .{v.text});
         if (std.mem.eql(u8, tok.text, "from")) {
@@ -643,36 +683,79 @@ fn cmdMovie(ctx: *Context, args: *Args) RunError!Result {
             width = num;
         } else if (std.mem.eql(u8, tok.text, "height")) {
             height = num;
+        } else if (std.mem.eql(u8, tok.text, "frames")) {
+            frames = num;
         } else {
-            return ctx.failUnknown(tok, "movie option", spec.closest(tok.text, &.{ "from", "to", "step", "fps", "width", "height" }, 2));
+            return ctx.failUnknown(tok, "movie option", spec.closest(tok.text, &.{ "turntable", "rock", "keyframes", "frames", "from", "to", "step", "fps", "width", "height" }, 2));
         }
     }
-    if (from < 1 or to > n or from > to) return ctx.fail(null, "frames must satisfy 1 <= from <= to <= {d}", .{n});
-    if (step < 1) return ctx.fail(null, "step must be at least 1", .{});
-    if (fps < 1 or fps > 240) return ctx.fail(null, "fps must be between 1 and 240", .{});
-    const mp4 = std.ascii.eqlIgnoreCase(std.fs.path.extension(out.text), ".mp4");
-    var dir_buf: [512]u8 = undefined;
-    const dir = if (mp4)
-        std.fmt.bufPrint(&dir_buf, "{s}/movie-frames", .{eng.cache_dir}) catch return ctx.fail(out.pos, "path too long", .{})
-    else
-        std.mem.trimEnd(u8, out.text, "/\\");
-    std.Io.Dir.cwd().createDirPath(eng.io, dir) catch |e| return ctx.fail(out.pos, "cannot create '{s}': {s}", .{ dir, @errorName(e) });
-    var count: u32 = 0;
-    var k = from;
-    while (k <= to) : (k += step) {
-        var req: @import("engine.zig").SaveRequest = .{ .width = width, .height = height, .frame = @intCast(k - 1) };
-        const p = std.fmt.bufPrint(&req.path_buf, "{s}/frame_{d:0>4}.png", .{ dir, count + 1 }) catch return ctx.fail(out.pos, "path too long", .{});
-        req.path_len = p.len;
-        eng.pending_saves.append(eng.gpa, req) catch return error.OutOfMemory;
-        count += 1;
+    const traj = from != 0 or to != 0 or (anim == .none and n > 1);
+    if (traj) {
+        if (from == 0) from = 1;
+        if (to == 0) to = n;
+        if (from < 1 or to > n or from > to) return ctx.fail(null, "frames must satisfy 1 <= from <= to <= {d}", .{n});
+        if (step < 1) return ctx.fail(null, "step must be at least 1", .{});
+    } else if (anim == .none) {
+        return ctx.fail(null, "nothing to animate: the model has one frame; add turntable, rock or keyframes", .{});
     }
-    if (mp4) {
-        var mr: @import("engine.zig").MovieRequest = .{ .fps = fps, .count = count };
+    if (fps < 1 or fps > 240) return ctx.fail(null, "fps must be between 1 and 240", .{});
+    const keys = eng.s.keyframes.items;
+    if (anim == .keyframes and keys.len < 2) return ctx.fail(null, "movie keyframes needs at least 2 keyframes (camera keyframe add)", .{});
+    var count: usize = if (traj) (to - from) / step + 1 else if (frames > 0) frames else switch (anim) {
+        .turntable => 72,
+        .rock => 48,
+        else => 60,
+    };
+    if (traj and frames > 0) count = @min(count, frames);
+    if (count < 1 or count > 100_000) return ctx.fail(null, "frames must be between 1 and 100000", .{});
+
+    const ext = std.fs.path.extension(out.text);
+    const Format = @import("engine.zig").MovieRequest.Format;
+    const format: ?Format = if (std.ascii.eqlIgnoreCase(ext, ".mp4")) .mp4 else if (std.ascii.eqlIgnoreCase(ext, ".gif")) .gif else if (std.ascii.eqlIgnoreCase(ext, ".apng") or std.ascii.eqlIgnoreCase(ext, ".png")) .apng else null;
+    const to_encoder = format == .gif or format == .apng;
+    const movie_index: u32 = @intCast(eng.pending_movies.items.len);
+    var dir_buf: [512]u8 = undefined;
+    const dir: []const u8 = if (format == .mp4)
+        std.fmt.bufPrint(&dir_buf, "{s}/movie-frames/{d}", .{ eng.cache_dir, movie_index }) catch return ctx.fail(out.pos, "path too long", .{})
+    else if (format == null)
+        std.mem.trimEnd(u8, out.text, "/\\")
+    else
+        "";
+    if (!to_encoder) std.Io.Dir.cwd().createDirPath(eng.io, dir) catch |e| return ctx.fail(out.pos, "cannot create '{s}': {s}", .{ dir, @errorName(e) });
+
+    const base = ctx.scene().camera;
+    for (0..count) |i| {
+        var req: @import("engine.zig").SaveRequest = .{ .width = width, .height = height, .movie = if (to_encoder) movie_index else null };
+        if (traj) req.frame = @intCast(from - 1 + i * step);
+        const fi: f32 = @floatFromInt(i);
+        const fc: f32 = @floatFromInt(count);
+        switch (anim) {
+            .none => {},
+            .turntable => {
+                var c = base;
+                c.turn(1, std.math.degreesToRadians(degrees * fi / fc));
+                req.camera = c;
+            },
+            .rock => {
+                var c = base;
+                c.turn(1, std.math.degreesToRadians(degrees / 2 * @sin(2 * std.math.pi * fi / fc)));
+                req.camera = c;
+            },
+            .keyframes => req.camera = interpCamera(keys, if (count > 1) fi / (fc - 1) else 0),
+        }
+        if (!to_encoder) {
+            const p = std.fmt.bufPrint(&req.path_buf, "{s}/frame_{d:0>4}.png", .{ dir, i + 1 }) catch return ctx.fail(out.pos, "path too long", .{});
+            req.path_len = p.len;
+        }
+        eng.pending_saves.append(eng.gpa, req) catch return error.OutOfMemory;
+    }
+    if (format) |f| {
+        var mr: @import("engine.zig").MovieRequest = .{ .fps = fps, .count = @intCast(count), .format = f };
         @memcpy(mr.out_buf[0..out.text.len], out.text);
         mr.out_len = out.text.len;
         @memcpy(mr.dir_buf[0..dir.len], dir);
         mr.dir_len = dir.len;
-        eng.pending_movie = mr;
+        eng.pending_movies.append(eng.gpa, mr) catch return error.OutOfMemory;
         return ctx.ok(0, "rendering {d} frames for {s} ({d} fps)", .{ count, out.text, fps });
     }
     return ctx.ok(0, "rendering {d} frames to {s}/frame_0001.png …", .{ count, dir });
@@ -922,6 +1005,28 @@ fn cmdTurn(ctx: *Context, args: *Args) RunError!Result {
 
 fn cmdCamera(ctx: *Context, args: *Args) RunError!Result {
     const cam = &ctx.scene().camera;
+    if (args.peek()) |tok| if (std.mem.eql(u8, tok.text, "keyframe")) {
+        _ = args.next();
+        const sub = args.next() orelse return ctx.fail(args.i, "usage: camera keyframe add|clear|list", .{});
+        try ctx.rejectExtra(args);
+        const keys = &ctx.engine.s.keyframes;
+        if (std.mem.eql(u8, sub.text, "add")) {
+            if (keys.items.len >= 64) return ctx.fail(sub.pos, "at most 64 keyframes", .{});
+            keys.append(ctx.engine.gpa, cam.*) catch return error.OutOfMemory;
+            return ctx.ok(0, "keyframe {d} added ({d} total)", .{ keys.items.len, keys.items.len });
+        }
+        if (std.mem.eql(u8, sub.text, "clear")) {
+            keys.clearRetainingCapacity();
+            return ctx.ok(0, "keyframes cleared", .{});
+        }
+        if (std.mem.eql(u8, sub.text, "list")) {
+            var aw: std.Io.Writer.Allocating = .init(ctx.arena);
+            aw.writer.print("{d} keyframe(s)", .{keys.items.len}) catch return error.OutOfMemory;
+            for (keys.items, 0..) |k, i| aw.writer.print("\n{d}: camera target {d:.3} {d:.3} {d:.3} distance {d:.3} rotation {d:.5} {d:.5} {d:.5} {d:.5} fov {d:.2}", .{ i + 1, k.target[0], k.target[1], k.target[2], k.distance, k.rot.x, k.rot.y, k.rot.z, k.rot.w, std.math.radiansToDegrees(k.fov_y) }) catch return error.OutOfMemory;
+            return .{ .message = aw.written() };
+        }
+        return ctx.failUnknown(sub, "camera keyframe subcommand", spec.closest(sub.text, &.{ "add", "clear", "list" }, 2));
+    };
     if (args.atEnd()) {
         return ctx.ok(0, "camera target {d:.3} {d:.3} {d:.3} distance {d:.3} rotation {d:.5} {d:.5} {d:.5} {d:.5} fov {d:.2} ({s})", .{
             cam.target[0], cam.target[1], cam.target[2], cam.distance, cam.rot.x, cam.rot.y, cam.rot.z, cam.rot.w, std.math.radiansToDegrees(cam.fov_y), if (cam.ortho) "orthographic" else "perspective",

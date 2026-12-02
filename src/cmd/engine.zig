@@ -144,6 +144,10 @@ pub const SaveRequest = struct {
     supersample: u32 = 1,
     /// Trajectory frame to show for this image (`movie`); null = the current one.
     frame: ?u32 = null,
+    /// Camera to render with (`movie turntable|rock|keyframes`); the view's own camera is restored after.
+    camera: ?Camera = null,
+    /// Index into `pending_movies` when the frame goes to a gif / apng encoder instead of a file.
+    movie: ?u32 = null,
 
     pub fn path(r: *const SaveRequest) []const u8 {
         return r.path_buf[0..r.path_len];
@@ -408,6 +412,9 @@ pub const MovieRequest = struct {
     dir_len: usize = 0,
     fps: u32 = 30,
     count: u32 = 0,
+    format: Format = .mp4,
+
+    pub const Format = enum { mp4, gif, apng };
 
     pub fn out(r: *const MovieRequest) []const u8 {
         return r.out_buf[0..r.out_len];
@@ -441,6 +448,8 @@ pub const SessionState = struct {
     /// Current undo group for commands issued by an LLM turn (0 = none); see beginTurn/endTurn.
     turn_group: u32 = 0,
     next_group: u32 = 1,
+    /// Camera keyframes for `movie keyframes` (`camera keyframe add|clear|list`).
+    keyframes: std.ArrayList(Camera) = .empty,
 
     /// Open a new page of `kind` (another tab, even when one of that kind exists).
     pub fn openPage(self: *SessionState, gpa: std.mem.Allocator, kind: AnalysisKind) !usize {
@@ -533,6 +542,7 @@ pub const SessionState = struct {
         self.pending.deinit(gpa);
         self.clearResults(gpa);
         self.pages.deinit(gpa);
+        self.keyframes.deinit(gpa);
         self.* = undefined;
     }
 };
@@ -590,7 +600,8 @@ pub const Engine = struct {
     /// Set by `save <image>`; the app renders and writes the files, then clears the list.
     pending_saves: std.ArrayList(SaveRequest) = .empty,
     /// Set by `movie x.mp4` after its frames were queued; the app encodes them.
-    pending_movie: ?MovieRequest = null,
+    /// Movies queued by `movie` (encoded after their frames are rendered; several per line are fine).
+    pending_movies: std.ArrayList(MovieRequest) = .empty,
 
     // --- trajectory playback
 
@@ -678,6 +689,7 @@ pub const Engine = struct {
         for (self.history.items) |h| self.gpa.free(h);
         self.history.deinit(self.gpa);
         self.pending_saves.deinit(self.gpa);
+        self.pending_movies.deinit(self.gpa);
         self.dynamic.deinit(self.gpa);
         if (self.last_opened_dir) |d| self.gpa.free(d);
         self.arena_state.deinit();
@@ -1193,6 +1205,19 @@ test "trajectory: open, frame, play, movie" {
     try std.testing.expectEqual(@as(usize, 3), env.engine.pending_saves.items.len);
     try std.testing.expectEqual(@as(?u32, 8), env.engine.pending_saves.items[2].frame);
     env.engine.pending_saves.clearRetainingCapacity();
+    // camera animations: one save per output frame with its own camera; gif/apng frames go to an encoder
+    try std.testing.expect(env.run("movie zig-out/turn.gif turntable 180 frames 4").ok);
+    try std.testing.expectEqual(@as(usize, 4), env.engine.pending_saves.items.len);
+    try std.testing.expectEqual(@as(?u32, 0), env.engine.pending_saves.items[3].movie);
+    try std.testing.expect(env.engine.pending_saves.items[3].camera != null);
+    try std.testing.expectEqual(@as(usize, 1), env.engine.pending_movies.items.len);
+    try std.testing.expectEqual(MovieRequest.Format.gif, env.engine.pending_movies.items[0].format);
+    try std.testing.expect(!env.run("movie zig-out/k.apng keyframes").ok); // needs 2 keyframes
+    try std.testing.expect(env.run("camera keyframe add; turn y 90; camera keyframe add; movie zig-out/k.apng keyframes frames 3").ok);
+    try std.testing.expectEqual(@as(usize, 2), env.engine.pending_movies.items.len);
+    try std.testing.expectEqual(@as(?u32, 1), env.engine.pending_saves.items[6].movie);
+    env.engine.pending_saves.clearRetainingCapacity();
+    env.engine.pending_movies.clearRetainingCapacity();
 }
 
 test "renumber shifts a chain and undoes" {

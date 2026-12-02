@@ -168,6 +168,25 @@ pub const Quat = struct {
         return .{ .x = q.x / l, .y = q.y / l, .z = q.z / l, .w = q.w / l };
     }
 
+    /// Spherical interpolation along the shorter arc (t = 0 → a, 1 → b).
+    pub fn slerp(a: Quat, b_in: Quat, t: f32) Quat {
+        var b = b_in;
+        var cos_t = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+        if (cos_t < 0) {
+            b = .{ .x = -b.x, .y = -b.y, .z = -b.z, .w = -b.w };
+            cos_t = -cos_t;
+        }
+        var wa: f32 = 1 - t;
+        var wb: f32 = t;
+        if (cos_t < 0.9995) {
+            const theta = std.math.acos(@min(cos_t, 1));
+            const s = @sin(theta);
+            wa = @sin((1 - t) * theta) / s;
+            wb = @sin(t * theta) / s;
+        }
+        return (Quat{ .x = wa * a.x + wb * b.x, .y = wa * a.y + wb * b.y, .z = wa * a.z + wb * b.z, .w = wa * a.w + wb * b.w }).normalized();
+    }
+
     pub fn rotate(q: Quat, v: Vec3) Vec3 {
         const u = vec3(q.x, q.y, q.z);
         const s = q.w;

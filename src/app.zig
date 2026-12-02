@@ -47,6 +47,8 @@ const Chat = @import("agent/chat.zig").Chat;
 const ipc = @import("platform/ipc.zig");
 const mcp = @import("agent/mcp.zig");
 const engine_mod = @import("cmd/engine.zig");
+const gif_mod = @import("io/gif.zig");
+const apng_mod = @import("io/apng.zig");
 const SaveRequest = @import("cmd/engine.zig").SaveRequest;
 const spec = @import("cmd/spec.zig");
 const png = @import("io/png.zig");
@@ -818,8 +820,14 @@ pub const App = struct {
     /// Write every image requested by `save` / `movie` commands (movie frames switch the
     /// trajectory frame first and restore it afterwards), then encode a pending movie.
     fn flushSaves(self: *App) void {
+        if (self.engine.pending_saves.items.len == 0 and self.engine.pending_movies.items.len == 0) return;
         const restore = self.engine.currentFrame();
+        const cam_restore = self.scene.camera;
         var switched = false;
+        var cam_switched = false;
+        // one encoder per queued gif / apng movie, created with its first frame
+        var encs: [8]?MovieEncoder = @splat(null);
+        defer for (&encs) |*e| if (e.*) |*w| w.deinit();
         for (self.engine.pending_saves.items) |req| {
             if (req.frame) |f| {
                 self.engine.setFrame(f);
@@ -827,17 +835,95 @@ pub const App = struct {
                 self.waitSurfaces();
                 switched = true;
             }
-            self.saveImage(req) catch |err| log.err("save {s}: {s}", .{ req.path(), @errorName(err) });
+            if (req.camera) |c| {
+                self.scene.camera = c;
+                cam_switched = true;
+            }
+            if (req.movie) |mi| {
+                if (mi >= encs.len or mi >= self.engine.pending_movies.items.len) continue;
+                const mr = self.engine.pending_movies.items[mi];
+                self.encodeFrame(mr, req, &encs[mi]) catch |err| log.err("movie {s}: {s}", .{ mr.out(), @errorName(err) });
+            } else {
+                self.saveImage(req) catch |err| log.err("save {s}: {s}", .{ req.path(), @errorName(err) });
+            }
         }
         self.engine.pending_saves.clearRetainingCapacity();
         if (switched) {
             self.engine.setFrame(restore);
             self.syncRenderer() catch {};
         }
-        if (self.engine.pending_movie) |mr| {
-            self.engine.pending_movie = null;
-            self.encodeMovie(mr) catch |err| log.err("movie {s}: {s} (is ffmpeg installed? the frames are in {s})", .{ mr.out(), @errorName(err), mr.dir() });
+        if (cam_switched) {
+            self.scene.camera = cam_restore;
+            self.pending_frames = @max(self.pending_frames, 1);
         }
+        for (self.engine.pending_movies.items, 0..) |mr, mi| {
+            if (mi < encs.len and encs[mi] != null) {
+                self.finishMovie(mr, &encs[mi].?) catch |err| log.err("movie {s}: {s}", .{ mr.out(), @errorName(err) });
+            } else if (mr.format == .mp4) {
+                self.encodeMovie(mr) catch |err| log.err("movie {s}: {s} (is ffmpeg installed? the frames are in {s})", .{ mr.out(), @errorName(err), mr.dir() });
+            } else {
+                log.err("movie {s}: no frames were rendered (more than 8 movies in one line?)", .{mr.out()});
+            }
+        }
+        self.engine.pending_movies.clearRetainingCapacity();
+    }
+
+    /// Animated images are built in this process: GIF (256 colors per frame) or APNG (lossless).
+    const MovieEncoder = union(enum) {
+        gif: gif_mod.Writer,
+        apng: apng_mod.Writer,
+
+        fn addFrame(self: *MovieEncoder, rgba: []const u8) !void {
+            switch (self.*) {
+                inline else => |*w| try w.addFrame(rgba),
+            }
+        }
+        fn finish(self: *MovieEncoder) ![]u8 {
+            return switch (self.*) {
+                inline else => |*w| w.finish(),
+            };
+        }
+        fn deinit(self: *MovieEncoder) void {
+            switch (self.*) {
+                inline else => |*w| w.deinit(),
+            }
+        }
+    };
+
+    fn encodeFrame(self: *App, mr: engine_mod.MovieRequest, req: SaveRequest, enc: *?MovieEncoder) !void {
+        const size = self.resolveImageSize(req.width, req.height);
+        var img = try self.renderImage(size[0], size[1], false, @max(req.supersample, 1));
+        defer img.deinit(self.gpa);
+        if (enc.* == null) enc.* = switch (mr.format) {
+            .gif => .{ .gif = try gif_mod.Writer.init(self.gpa, img.width, img.height, mr.fps) },
+            else => .{ .apng = try apng_mod.Writer.init(self.gpa, img.width, img.height, mr.fps) },
+        };
+        try enc.*.?.addFrame(img.rgba);
+    }
+
+    fn finishMovie(self: *App, mr: engine_mod.MovieRequest, enc: *MovieEncoder) !void {
+        const bytes = try enc.finish();
+        defer self.gpa.free(bytes);
+        try std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = mr.out(), .data = bytes });
+        log.info("movie: wrote {s} ({d} frames, {d} fps, {d} KB)", .{ mr.out(), mr.count, mr.fps, bytes.len / 1024 });
+        self.engine.note(std.fmt.bufPrint(&req_note_buf, "wrote {s} ({d} frames)", .{ mr.out(), mr.count }) catch "movie written");
+    }
+
+    /// Image size from a request: 0 means "the view's size" (or its aspect for the other side).
+    fn resolveImageSize(self: *const App, w_in: u32, h_in: u32) [2]u32 {
+        var w = w_in;
+        var h = h_in;
+        const vw: u32 = if (self.view_w > 0) self.view_w else self.opts.width;
+        const vh: u32 = if (self.view_h > 0) self.view_h else self.opts.height;
+        if (w == 0 and h == 0) {
+            w = vw;
+            h = vh;
+        } else if (w == 0) {
+            w = @max(1, @as(u32, @intFromFloat(@as(f32, @floatFromInt(h)) * @as(f32, @floatFromInt(vw)) / @as(f32, @floatFromInt(vh)))));
+        } else if (h == 0) {
+            h = @max(1, @as(u32, @intFromFloat(@as(f32, @floatFromInt(w)) * @as(f32, @floatFromInt(vh)) / @as(f32, @floatFromInt(vw)))));
+        }
+        return .{ w, h };
     }
 
     /// `movie x.mp4`: ffmpeg over the numbered frames (H.264, yuv420p so every player opens it).
@@ -922,18 +1008,9 @@ pub const App = struct {
 
     /// Render the scene offscreen and write it (png/ppm) per the request.
     pub fn saveImage(self: *App, req: SaveRequest) !void {
-        var w = req.width;
-        var h = req.height;
-        const vw: u32 = if (self.view_w > 0) self.view_w else self.opts.width;
-        const vh: u32 = if (self.view_h > 0) self.view_h else self.opts.height;
-        if (w == 0 and h == 0) {
-            w = vw;
-            h = vh;
-        } else if (w == 0) {
-            w = @max(1, @as(u32, @intFromFloat(@as(f32, @floatFromInt(h)) * @as(f32, @floatFromInt(vw)) / @as(f32, @floatFromInt(vh)))));
-        } else if (h == 0) {
-            h = @max(1, @as(u32, @intFromFloat(@as(f32, @floatFromInt(w)) * @as(f32, @floatFromInt(vh)) / @as(f32, @floatFromInt(vw)))));
-        }
+        const size = self.resolveImageSize(req.width, req.height);
+        const w = size[0];
+        const h = size[1];
         var img = try self.renderImage(w, h, req.transparent, @max(req.supersample, 1));
         defer img.deinit(self.gpa);
         const path = req.path();
@@ -1420,7 +1497,7 @@ pub const App = struct {
             e.settings_changed = false;
             self.applySettings(false);
         }
-        if (e.pending_saves.items.len > 0) {
+        if (e.pending_saves.items.len > 0 or e.pending_movies.items.len > 0) {
             self.flushSaves();
             self.pending_frames = @max(self.pending_frames, 2);
         }

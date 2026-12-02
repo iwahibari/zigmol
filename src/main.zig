@@ -353,6 +353,8 @@ test {
     _ = @import("platform/settings.zig");
     _ = @import("cmd/engine.zig");
     _ = @import("io/png.zig");
+    _ = @import("io/gif.zig");
+    _ = @import("io/apng.zig");
     _ = @import("render/cartoon.zig");
     _ = @import("render/sdf_font.zig");
     _ = @import("golden.zig");

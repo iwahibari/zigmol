@@ -71,6 +71,7 @@ zigmol はウィンドウなしでも動くので、エージェント（Claude 
 zigmol mcp --headless                                  # ウィンドウ不要の MCP サーバー（stdio）
 claude mcp add zigmol -- zigmol mcp --headless         # Claude Code に登録
 zigmol 4hhb --headless --cmd "preset 2; set shadows on" --render fig.png --size 1600x1200
+zigmol 4hhb --headless --cmd "preset 2; movie turn.gif turntable frames 72" --size 800x600   # GIF / APNG は ffmpeg 不要
 zigmol --headless --script figure.txt --json           # コマンドごとに JSON 1 行。失敗があれば終了コード 1
 printf 'open 1crn.pdb\ncolor rainbow\nsave view.png\n' | zigmol --headless --script -
 ```
