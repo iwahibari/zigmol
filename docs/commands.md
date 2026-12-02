@@ -10,7 +10,7 @@
 
 | コマンド | 書式 | 働き | Undo |
 | --- | --- | --- | --- |
-| `open` | `open <file|PDB id|pdbe:ID|AF-ACC-F1|af:ACC|pubchem:NAME|CID>` | Open a structure file (PDB / mmCIF / SDF / MOL2), or fetch one: a PDB id (RCSB, or pdbe:ID), an AlphaFold model (AF-P69905-F1 or af:P69905), or a PubChem compound (pubchem:aspirin, pubchem:2244) as a new model | — |
+| `open` | `open <file|PDB id|pdbe:ID|AF-ACC-F1|af:ACC|pubchem:NAME|CID|session.zms|script.zmc>` | Open a structure file (PDB / mmCIF / SDF / MOL2), or fetch one: a PDB id (RCSB, or pdbe:ID), an AlphaFold model (AF-P69905-F1 or af:P69905), or a PubChem compound (pubchem:aspirin, pubchem:2244) as a new model | — |
 | `close` | `close [spec]` | Close models (all when no specifier is given) | — |
 | `select` | `select [add|subtract|clear] [spec]` | Replace, extend, reduce or clear the selection shared by the 3D view, the sequence panel and `sel` | ○ |
 | `show` | `show [spec] [sticks|spheres|ballstick|lines|cartoon|surface]` | Show atoms in a representation | ○ |
@@ -20,6 +20,7 @@
 | `transparency` | `transparency [spec] <percent>` | Make the molecular surface of atoms see-through (0 = opaque, 100 = invisible); colors keep it | ○ |
 | `renumber` | `renumber <spec> <+n|-n|start N>` | Shift the residue numbers of the chains touched by spec (+n / -n), or start them at N | ○ |
 | `label` | `label [spec] [residues|atoms|off]` | Show residue or atom labels, or remove labels | ○ |
+| `text` | `text "<caption>" [top-left|top|top-right|center|bottom-left|bottom|bottom-right] [size <px>] [color <color>] | text clear [position]` | Put a caption over the view at a fixed position (titles, movie subtitles; Latin text); one per position, `text clear` removes them | ○ |
 | `view` | `view [center] [spec]` | Fit the view to atoms, or move the center of rotation to them | ○ |
 | `turn` | `turn <x|y|z> [degrees]` | Rotate the view about a screen axis | ○ |
 | `camera` | `camera [target X Y Z] [distance D] [rotation X Y Z W] [fov DEG] | camera keyframe add|clear|list` | Print or set the camera numerically (target, distance, rotation quaternion, field of view) so a view can be reproduced exactly | ○ |
@@ -27,7 +28,7 @@
 | `set` | `set <key> <value>` | Change a view setting for this session (not saved; use `setting` to persist) | ○ |
 | `setting` | `setting [key [value]]` | Show or change persistent settings (setting.json); the setting screen issues this command | ○ |
 | `preset` | `preset <1-4>` | Apply a display preset: 1 cartoon + chain colors, 2 ligand site, 3 surface + electrostatic, 4 publication figure | ○ |
-| `save` | `save <file.png|.html|.zms> [width W] [height H] [transparent] [supersample N]` | Save the 3D view as an image (.png or .ppm) at any size, as an interactive web page (.html), or the session (.zms) | — |
+| `save` | `save <file.png|.html|.zms|.zmc> [width W] [height H] [transparent] [supersample N]` | Save the 3D view as an image (.png or .ppm) at any size, as an interactive web page (.html), the session (.zms), or the commands that built the scene as a script (.zmc) | — |
 | `frame` | `frame [<n>|first|last|next|prev]` | Show a trajectory frame (1-based), or step through the frames | — |
 | `play` | `play [fps N] [loop on|off] [interpolate on|off] | play stop | play toggle` | Play the trajectory (frames per second, looping, interpolation), or stop | — |
 | `movie` | `movie <out.gif|out.apng|out.mp4|dir> [turntable [DEG]] [rock [DEG]] [keyframes] [frames N] [from A] [to B] [step S] [fps F] [width W] [height H]` | Render an animation: trajectory frames and/or a camera move (turntable, rock, keyframes) to a .gif, .apng (no external tools), .mp4 (needs ffmpeg) or numbered PNGs | — |
@@ -48,13 +49,13 @@
 
 ### open
 
-`open <file|PDB id|pdbe:ID|AF-ACC-F1|af:ACC|pubchem:NAME|CID>`
+`open <file|PDB id|pdbe:ID|AF-ACC-F1|af:ACC|pubchem:NAME|CID|session.zms|script.zmc>`
 
 Open a structure file (PDB / mmCIF / SDF / MOL2), or fetch one: a PDB id (RCSB, or pdbe:ID), an AlphaFold model (AF-P69905-F1 or af:P69905), or a PubChem compound (pubchem:aspirin, pubchem:2244) as a new model
 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
-| `file` | path | path, 4-character PDB id, pdbe:ID, AlphaFold accession (AF-…-F1 / af:…) or pubchem:name|cid; downloads are cached in ~/.cache/zigmol/pdb |
+| `file` | path | path, 4-character PDB id, pdbe:ID, AlphaFold accession (AF-…-F1 / af:…) or pubchem:name|cid; downloads are cached in ~/.cache/zigmol/pdb. A .zms session or a .zmc script (saved with `save`) is replayed |
 
 例:
 
@@ -233,6 +234,27 @@ label ligand atoms
 label off
 ```
 
+### text
+
+`text "<caption>" [top-left|top|top-right|center|bottom-left|bottom|bottom-right] [size <px>] [color <color>] | text clear [position]`
+
+Put a caption over the view at a fixed position (titles, movie subtitles; Latin text); one per position, `text clear` removes them
+
+| 引数 | 種類 | 説明 |
+| --- | --- | --- |
+| `caption` | text | the text in double quotes (up to 120 characters), or `clear` |
+| `position`（省略可） | choice: `top-left` / `top` / `top-right` / `center` / `bottom-left` / `bottom` / `bottom-right` | where (default bottom) |
+| `size`（省略可） | number | font size in pixels (default 22) |
+| `color`（省略可） | color | text color (default: contrasts with the background) |
+
+例:
+
+```
+text "Chrimson, chain A" top-left size 28
+text "retinal binding pocket"
+text clear
+```
+
 ### view
 
 `view [center] [spec]`
@@ -365,13 +387,13 @@ preset 2
 
 ### save
 
-`save <file.png|.html|.zms> [width W] [height H] [transparent] [supersample N]`
+`save <file.png|.html|.zms|.zmc> [width W] [height H] [transparent] [supersample N]`
 
-Save the 3D view as an image (.png or .ppm) at any size, as an interactive web page (.html), or the session (.zms)
+Save the 3D view as an image (.png or .ppm) at any size, as an interactive web page (.html), the session (.zms), or the commands that built the scene as a script (.zmc)
 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
-| `file` | path | output path (.png, .ppm, .html or .zms) |
+| `file` | path | output path (.png, .ppm, .html, .zms, or .zmc = replayable command script with the exact camera at the end) |
 | `width`（省略可） | number | image width in pixels (default: the view's size) |
 | `height`（省略可） | number | image height (default: keeps the view's aspect) |
 | `transparent`（省略可） | choice: `transparent` | transparent background (PNG) |
@@ -383,6 +405,7 @@ Save the 3D view as an image (.png or .ppm) at any size, as an interactive web p
 save figure.png width 3000 transparent
 save view.png supersample 2
 save view.html
+save figure.zmc
 ```
 
 ### frame

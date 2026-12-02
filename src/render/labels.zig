@@ -11,6 +11,7 @@ const structure = @import("../core/structure.zig");
 const Structure = structure.Structure;
 const sdf_font = @import("sdf_font.zig");
 const schemes = @import("../core/schemes.zig");
+const scene_mod = @import("../core/scene.zig");
 const post = @import("post.zig");
 
 const shader_src = @embedFile("shaders/labels.wgsl");
@@ -411,6 +412,14 @@ pub const Labels = struct {
         legend: ?schemes.LegendInfo = null,
         /// Pixels per Å at the camera target (scale bar); 0 = no scale bar.
         px_per_angstrom: f32 = 0,
+        /// Captions (`text` command), one per anchor; empty slots are skipped.
+        texts: []const scene_mod.HudText = &.{},
+
+        pub fn empty(h: *const Hud) bool {
+            if (h.legend != null or h.px_per_angstrom > 0) return false;
+            for (h.texts) |t| if (t.len > 0) return false;
+            return true;
+        }
     };
 
     /// Solid quad in pixels (origin bottom-left, y up), color as sRGB bytes.
@@ -425,11 +434,17 @@ pub const Labels = struct {
         try self.hud_idx.appendSlice(self.gpa, &.{ base, base + 1, base + 2, base, base + 2, base + 3 });
     }
 
-    /// Text in pixels (origin bottom-left of the text, y up).
+    /// Text in pixels (origin bottom-left of the text, y up), in the uniform ink.
     fn appendScreenText(self: *Labels, x: f32, y: f32, text: []const u8, k: f32, width: f32, height: f32) !void {
+        try self.appendScreenTextColored(x, y, text, k, width, height, null);
+    }
+
+    /// `rgb` overrides the uniform ink for this text (packed into anchor.z, see labels.wgsl).
+    fn appendScreenTextColored(self: *Labels, x: f32, y: f32, text: []const u8, k: f32, width: f32, height: f32, rgb: ?[3]u8) !void {
         try self.ensureAtlas();
         const ax = x / width * 2 - 1;
         const ay = y / height * 2 - 1;
+        const tint: f32 = if (rgb) |col| @floatFromInt(@as(u32, col[0]) * 65536 + @as(u32, col[1]) * 256 + col[2] + 1) else 0;
         const Pen = struct {
             labels: *Labels,
             anchor: [3]f32,
@@ -463,7 +478,7 @@ pub const Labels = struct {
                 pen.x += g.advance * pen.k;
             }
         };
-        var pen: Pen = .{ .labels = self, .anchor = .{ ax, ay, 0 }, .k = k };
+        var pen: Pen = .{ .labels = self, .anchor = .{ ax, ay, tint }, .k = k };
         try self.atlas.eachGlyph(text, &pen, Pen.emit);
     }
 
@@ -482,7 +497,7 @@ pub const Labels = struct {
 
     /// Draw the legend / scale bar over the image. `scale` = px per logical px.
     pub fn drawHud(self: *Labels, pass: c.WGPURenderPassEncoder, width: u32, height: u32, bg: [3]f32, scale: f32, hud: Hud) void {
-        if (hud.legend == null and hud.px_per_angstrom <= 0) return;
+        if (hud.empty()) return;
         self.ensureAtlas() catch return;
         self.hud_verts.clearRetainingCapacity();
         self.hud_idx.clearRetainingCapacity();
@@ -534,6 +549,35 @@ pub const Labels = struct {
             const text = std.fmt.bufPrint(&buf, "{d:.0} Å", .{len_a}) catch "";
             self.appendScreenText(x + (len_px - self.textWidth(text, k)) / 2, y + 12 * s, text, k, w, h) catch return;
         }
+        for (hud.texts, 0..) |t, i| {
+            if (t.len == 0) continue;
+            self.appendCaption(t, @enumFromInt(i), w, h, s) catch return;
+        }
+        self.drawHudSet(pass, w, h, bg, ink);
+    }
+
+    /// One caption at its anchor, 16 logical px from the edges.
+    fn appendCaption(self: *Labels, t: scene_mod.HudText, anchor: scene_mod.HudText.Anchor, w: f32, h: f32, s: f32) !void {
+        const k = @as(f32, @floatFromInt(t.size)) * s / atlas_px;
+        const tw = self.textWidth(t.text(), k);
+        const size = @as(f32, @floatFromInt(t.size)) * s;
+        const m = 16 * s;
+        const x = switch (anchor) {
+            .top_left, .bottom_left => m,
+            .top, .center, .bottom => (w - tw) / 2,
+            .top_right, .bottom_right => w - m - tw,
+        };
+        // y is the baseline (origin bottom-left)
+        const y = switch (anchor) {
+            .top_left, .top, .top_right => h - m - size * 0.8,
+            .center => (h - size * 0.8) / 2,
+            .bottom_left, .bottom, .bottom_right => m + size * 0.25,
+        };
+        try self.appendScreenTextColored(x, y, t.text(), k, w, h, t.color);
+    }
+
+    /// Upload the gathered HUD quads and draw them in `ink`.
+    fn drawHudSet(self: *Labels, pass: c.WGPURenderPassEncoder, w: f32, h: f32, bg: [3]f32, ink: [3]u8) void {
         if (self.hud_idx.items.len == 0) return;
         self.hud.release();
         self.uploadQuads(&self.hud, self.hud_verts.items, self.hud_idx.items) catch return;

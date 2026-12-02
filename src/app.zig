@@ -306,6 +306,7 @@ pub const App = struct {
         self.engine = try Engine.init(gpa, io, self.scene, &self.settings);
         self.engine.attach(self.scene, &first.state);
         self.engine.tab_hook = .{ .ctx = self, .run = tabHookRun };
+        self.engine.flush_hook = .{ .ctx = self, .run = flushHookRun };
         self.engine.cache_dir = opts.cache_dir;
         self.engine.echo_results = opts.headless;
         if (opts.environ) |env| self.engine.home_dir = env.get("HOME") orelse env.get("USERPROFILE");
@@ -838,6 +839,13 @@ pub const App = struct {
 
     /// Write every image requested by `save` / `movie` commands (movie frames switch the
     /// trajectory frame first and restore it afterwards), then encode a pending movie.
+    /// Engine hook: `save` / `movie` render as soon as their statement ran, so later commands
+    /// in the same line (the next shot's colors, a caption) do not leak into them.
+    fn flushHookRun(ctx: *anyopaque) void {
+        const self: *App = @ptrCast(@alignCast(ctx));
+        self.flushSaves();
+    }
+
     fn flushSaves(self: *App) void {
         if (self.engine.pending_saves.items.len == 0 and self.engine.pending_movies.items.len == 0) return;
         const restore = self.engine.currentFrame();
@@ -1889,7 +1897,7 @@ pub const App = struct {
     /// `ss` the supersampling factor (pixels per Å follow the camera at its target).
     fn hudFor(self: *App, view_h: u32, ss: f32) Labels.Hud {
         const v = self.scene.view;
-        var hud: Labels.Hud = .{};
+        var hud: Labels.Hud = .{ .texts = &self.scene.view.texts };
         if (v.legend) hud.legend = self.scene.legend;
         if (v.scale_bar and self.scene.models.items.len > 0) {
             const cam = &self.scene.camera;

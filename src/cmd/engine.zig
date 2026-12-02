@@ -610,6 +610,10 @@ pub const Engine = struct {
     /// Tabs (sessions), reached by the `tab` command; set by the app. Switching is synchronous:
     /// after `tab new` the rest of the line runs in the new tab.
     tab_hook: ?PluginHook = null,
+    /// Set by the app: called right after a statement queued saves or movies, so they are
+    /// rendered with the scene as it is at that point of the line (tests leave it null and
+    /// inspect the queues instead).
+    flush_hook: ?struct { ctx: *anyopaque, run: *const fn (ctx: *anyopaque) void } = null,
     /// Directory of the last opened structure file (terminal tab's working directory), gpa-owned.
     last_opened_dir: ?[]u8 = null,
     /// The user's home directory (file dialog "home"), borrowed from the environment.
@@ -821,6 +825,7 @@ pub const Engine = struct {
             };
             self.addJournal(source, text, true, res.count);
             self.journalUndo(text, undo_before);
+            if (self.flush_hook) |h| if (self.pending_saves.items.len > 0 or self.pending_movies.items.len > 0) h.run(h.ctx);
             outcome.count = res.count;
             outcome.message = res.message;
             if (res.message.len > 0 and source == .cmd) self.addTranscript(.output, res.message);

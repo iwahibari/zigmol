@@ -129,6 +129,19 @@ pub const all = [_]Command{
         .run = cmdLabel,
     },
     .{
+        .name = "text",
+        .summary = "Put a caption over the view at a fixed position (titles, movie subtitles; Latin text); one per position, `text clear` removes them",
+        .usage = "text \"<caption>\" [top-left|top|top-right|center|bottom-left|bottom|bottom-right] [size <px>] [color <color>] | text clear [position]",
+        .args = &.{
+            .{ .name = "caption", .kind = .text, .desc = "the text in double quotes (up to 120 characters), or `clear`" },
+            .{ .name = "position", .kind = .choice, .optional = true, .choices = &.{ "top-left", "top", "top-right", "center", "bottom-left", "bottom", "bottom-right" }, .desc = "where (default bottom)" },
+            .{ .name = "size", .kind = .number, .optional = true, .desc = "font size in pixels (default 22)" },
+            .{ .name = "color", .kind = .color, .optional = true, .desc = "text color (default: contrasts with the background)" },
+        },
+        .examples = &.{ "text \"Chrimson, chain A\" top-left size 28", "text \"retinal binding pocket\"", "text clear" },
+        .run = cmdText,
+    },
+    .{
         .name = "view",
         .summary = "Fit the view to atoms, or move the center of rotation to them",
         .usage = "view [center] [spec]",
@@ -987,6 +1000,56 @@ fn cmdColor(ctx: *Context, args: *Args) RunError!Result {
     ctx.scene().dirty.colors = true;
     var hb: [7]u8 = undefined;
     return ctx.ok(n, "{d} atoms colored {s}", .{ n, color.describe(&hb, rgb) });
+}
+
+fn cmdText(ctx: *Context, args: *Args) RunError!Result {
+    const HudText = scene_mod.HudText;
+    const sc = ctx.scene();
+    const first = args.next() orelse return ctx.fail(null, "usage: text \"caption\" [position] [size N] [color C] | text clear [position]", .{});
+    if (std.mem.eql(u8, first.text, "clear") or std.mem.eql(u8, first.text, "off")) {
+        var which: ?HudText.Anchor = null;
+        if (args.next()) |tok| which = parseAnchor(tok.text) orelse return ctx.failUnknown(tok, "position", spec.closest(tok.text, &anchor_names, 2));
+        try ctx.rejectExtra(args);
+        ctx.beginView();
+        var n: usize = 0;
+        for (&sc.view.texts, 0..) |*t, i| {
+            if (which != null and @intFromEnum(which.?) != i) continue;
+            if (t.len > 0) n += 1;
+            t.* = .{};
+        }
+        ctx.redraw();
+        return ctx.ok(0, "{d} caption(s) cleared", .{n});
+    }
+    if (first.text.len > HudText.max_len) return ctx.fail(first.pos, "caption longer than {d} characters", .{HudText.max_len});
+    var t: HudText = .{};
+    t.set(first.text);
+    var anchor: HudText.Anchor = .bottom;
+    while (args.next()) |tok| {
+        if (std.mem.eql(u8, tok.text, "size")) {
+            const v = args.next() orelse return ctx.fail(args.i, "expected a number after 'size'", .{});
+            const n = std.fmt.parseInt(u8, v.text, 10) catch return ctx.fail(v.pos, "size must be 8-200 pixels, got '{s}'", .{v.text});
+            if (n < 8) return ctx.fail(v.pos, "size must be at least 8 pixels", .{});
+            t.size = n;
+        } else if (std.mem.eql(u8, tok.text, "color")) {
+            const v = args.next() orelse return ctx.fail(args.i, "expected a color after 'color'", .{});
+            t.color = color.parse(v.text) orelse return ctx.failUnknown(v, "color", color.suggest(v.text));
+        } else if (parseAnchor(tok.text)) |a| {
+            anchor = a;
+        } else {
+            return ctx.failUnknown(tok, "text option", spec.closest(tok.text, &(anchor_names ++ [_][]const u8{ "size", "color" }), 2));
+        }
+    }
+    ctx.beginView();
+    sc.view.texts[@intFromEnum(anchor)] = t;
+    ctx.redraw();
+    return ctx.ok(0, "caption at {s}: \"{s}\"", .{ anchor_names[@intFromEnum(anchor)], t.text() });
+}
+
+const anchor_names = [_][]const u8{ "top-left", "top", "top-right", "center", "bottom-left", "bottom", "bottom-right" };
+
+fn parseAnchor(word: []const u8) ?scene_mod.HudText.Anchor {
+    for (anchor_names, 0..) |n, i| if (std.mem.eql(u8, word, n)) return @enumFromInt(i);
+    return null;
 }
 
 fn cmdLabel(ctx: *Context, args: *Args) RunError!Result {
