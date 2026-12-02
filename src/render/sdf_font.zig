@@ -71,10 +71,14 @@ pub const Atlas = struct {
     }
 };
 
-pub const default_padding: c_int = 8;
+/// Distance range in atlas pixels on each side of the outline. JetBrains Mono's strokes are
+/// about 2.2 px wide at 32 px, so a wide range would leave the field only a few steps above
+/// the edge value inside a stroke; 4 px gives 32 steps per pixel and still reaches 2 screen
+/// px of halo at 18 px text.
+pub const default_padding: c_int = 4;
 const atlas_sizes = [_]u32{ 256, 512, 1024 };
 
-/// Build from the embedded JetBrains Mono at `px_height` (e.g. 48) with padding 8,
+/// Build from the embedded JetBrains Mono at `px_height` (e.g. 32) with `default_padding`,
 /// trying atlas sizes 256, 512, 1024 until the C builder succeeds.
 pub fn build(gpa: std.mem.Allocator, px_height: f32) !Atlas {
     const ttf = assets.font_jetbrains_mono;

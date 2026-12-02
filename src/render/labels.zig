@@ -16,7 +16,9 @@ const post = @import("post.zig");
 const shader_src = @embedFile("shaders/labels.wgsl");
 
 /// Atlas is rasterized at this size; labels are scaled to `Style.px_height` on screen.
-const atlas_px: f32 = 48;
+/// Close to the sizes labels are shown at (18 px, 36 px on 2x displays): a distance field
+/// point-sampled far below its own resolution misses strokes thinner than a pixel.
+const atlas_px: f32 = 32;
 
 pub const Style = struct {
     /// Label height in logical pixels (times the UI scale).
@@ -96,6 +98,8 @@ pub const Labels = struct {
             .addressModeW = c.WGPUAddressMode_ClampToEdge,
             .magFilter = c.WGPUFilterMode_Linear,
             .minFilter = c.WGPUFilterMode_Linear,
+            // no mips: a distance field is smooth, so bilinear minification samples it exactly
+            // along the ramps; box-filtered mips would only lower the thin strokes' peaks
             .mipmapFilter = c.WGPUMipmapFilterMode_Nearest,
             .lodMinClamp = 0,
             .lodMaxClamp = 1,
@@ -426,8 +430,11 @@ pub const Labels = struct {
     }
 
     /// Text in pixels (origin bottom-left of the text, y up).
-    fn appendScreenText(self: *Labels, x: f32, y: f32, text: []const u8, k: f32, width: f32, height: f32) !void {
+    fn appendScreenText(self: *Labels, x_in: f32, y_in: f32, text: []const u8, k: f32, width: f32, height: f32) !void {
         try self.ensureAtlas();
+        // whole-pixel baseline: small text is crisper when its stems land on pixel columns
+        const x = @round(x_in);
+        const y = @round(y_in);
         const ax = x / width * 2 - 1;
         const ay = y / height * 2 - 1;
         const Pen = struct {

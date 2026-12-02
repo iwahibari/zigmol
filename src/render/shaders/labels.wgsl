@@ -38,8 +38,12 @@ fn vs_label(in: VIn) -> VOut {
     var v = u.view * vec4<f32>(in.anchor, 1.0);
     v.z += u.params.x; // in front of the atom's own surface so the label is not hidden by it
     var clip = u.proj * v;
-    clip.x += ndc.x * clip.w;
-    clip.y += ndc.y * clip.w;
+    // snap the anchor to a whole pixel: the glyphs keep the same sub-pixel phase while the
+    // view moves, so small text does not shimmer, and stems land on pixel columns more often
+    let pix = floor((clip.xy / clip.w * 0.5 + 0.5) * u.viewport.xy + 0.5);
+    let snapped = (pix * u.viewport.zw) * 2.0 - 1.0;
+    clip.x = (snapped.x + ndc.x) * clip.w;
+    clip.y = (snapped.y + ndc.y) * clip.w;
     o.pos = clip;
     return o;
 }
@@ -62,11 +66,32 @@ fn fs_label(in: VOut) -> @location(0) vec4<f32> {
         return vec4<f32>(srgb_to_linear(vec3<f32>(r, g, b) / 255.0), 1.0);
     }
     let d = textureSample(atlas, samp, in.uv).r;
-    let w = clamp(fwidth(d) * 0.5, u.params.y, 0.1);
-    let glyph = smoothstep(0.46 - w, 0.46 + w, d);
-    let halo = smoothstep(0.30 - w, 0.30 + w, d) * u.halo.a;
-    let alpha = max(glyph, halo);
+    // fwidth(d) is the field's change per screen pixel, so edge width, boldness and the halo
+    // reach are set in pixels and look the same at any text size:
+    // a 0.7 px anti-aliasing ramp, strokes fattened by 0.2 px, a halo 1.2 px outside the outline
+    let px = max(fwidth(d), 1e-4);
+    let w = clamp(px * 0.35, u.params.y, 0.3);
+    // JetBrains Mono's stems are 1.2 px at label size: fatten by 0.4 px per side so strokes
+    // cover whole pixels instead of reading as a grey, broken line (a medium weight)
+    let edge = 0.5 - px * 0.4;
+    let hedge = edge - px * 1.2;
+    // strokes are about a pixel wide at label size: average four taps inside the pixel so a
+    // stroke that falls between sample points still counts (one tap gives speckled text)
+    let dx = dpdx(in.uv) * 0.25;
+    let dy = dpdy(in.uv) * 0.25;
+    let d0 = textureSample(atlas, samp, in.uv - dx - dy).r;
+    let d1 = textureSample(atlas, samp, in.uv + dx - dy).r;
+    let d2 = textureSample(atlas, samp, in.uv - dx + dy).r;
+    let d3 = textureSample(atlas, samp, in.uv + dx + dy).r;
+    let glyph = (smoothstep(edge - w, edge + w, d0) + smoothstep(edge - w, edge + w, d1)
+               + smoothstep(edge - w, edge + w, d2) + smoothstep(edge - w, edge + w, d3)) * 0.25;
+    let halo = (smoothstep(hedge - w, hedge + w, d0) + smoothstep(hedge - w, hedge + w, d1)
+              + smoothstep(hedge - w, hedge + w, d2) + smoothstep(hedge - w, hedge + w, d3)) * 0.25 * u.halo.a;
+    // blending happens in linear light, which makes thin dark-on-light text look lighter than
+    // it is; a mild gamma on the coverage restores the weight (what text renderers call font gamma)
+    let glyph_g = pow(glyph, 0.8);
+    let alpha = max(glyph_g, halo);
     if (alpha < 0.01) { discard; }
-    let col = mix(srgb_to_linear(u.halo.rgb), srgb_to_linear(u.color.rgb), glyph / max(alpha, 1e-3));
+    let col = mix(srgb_to_linear(u.halo.rgb), srgb_to_linear(u.color.rgb), glyph_g / max(alpha, 1e-3));
     return vec4<f32>(col, alpha);
 }

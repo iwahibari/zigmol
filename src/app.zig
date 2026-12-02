@@ -260,6 +260,8 @@ pub const App = struct {
     view_h: u32 = 0,
     /// UI scale the label quads were built for.
     labels_scale: f32 = 0,
+    /// renderImage sets this to the supersampling factor so labels are rebuilt at image scale.
+    scale_mul: f32 = 1,
     ask_shot: bool = false,
     frame_count: u64 = 0,
     /// Frames still owed after an input event (ImGui needs one extra frame to settle hover state).
@@ -1089,6 +1091,10 @@ pub const App = struct {
     /// Offscreen render of the current view at `w`×`h` (times `ss` supersampling),
     /// tiled so any size works within the GPU's texture limits.
     pub fn renderImage(self: *App, w: u32, h: u32, transparent: bool, ss: u32) !gpu_mod.Image {
+        // labels are built in pixels: a supersampled image needs them ss times larger (the
+        // next syncRenderer rebuilds them for the window again)
+        self.scale_mul = @floatFromInt(@max(ss, 1));
+        defer self.scale_mul = 1;
         try self.syncRenderer();
         self.waitSurfaces();
         self.waitCartoons();
@@ -1564,8 +1570,9 @@ pub const App = struct {
         try self.labels.setFree(texts.items, self.currentScale());
     }
 
+    /// Label / HUD scale: the UI scale, times the supersampling factor while renderImage runs.
     fn currentScale(self: *App) f32 {
-        return if (self.headless) 1.0 else self.ui.scale;
+        return (if (self.headless) 1.0 else self.ui.scale) * self.scale_mul;
     }
 
     /// React to engine side effects after any command ran this frame.
