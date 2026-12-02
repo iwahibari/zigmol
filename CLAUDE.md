@@ -147,7 +147,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   中央のタブ（layout.State.settings_tab / settings_active、SettingsWindow.drawInline）。配色は src/ui/theme.zig の
   実行時変数（Palette dark / light、theme.setTheme）で、`setting appearance.theme` が app.applySettings で切り替える。
   構造体のデフォルト値に theme の色は書けない（ButtonStyle / IconStyle は null = テーマ既定）。
-- 画面構成（docs/mock、Zed 風。寸法はモックより大きく、Chrome 程度: ヘッダー theme.menubar_h 36 px、タブとドックのヘッダー tab_h / dock_bar_h 34 px、UI フォント 14.5 px）: ヘッダー / 左ドック（アイコンバーで view・sequence・command・terminal・
+- 画面構成（docs/mock、Zed 風。寸法はモックより大きく、Chrome 程度: ヘッダー theme.menubar_h 36 px、タブとドックのヘッダー tab_h / dock_bar_h 34 px、UI フォント theme.font_ui 15.5 px、ターミナル・コマンドログ・コマンド入力・チャットのコマンドカードは font_code 16 px、チャットの本文と入力欄は font_chat 16 px）: ヘッダー / 左ドック（アイコンバーで view・sequence・command・terminal・
   analysis・plugin を切替、layout.State.panel。既定幅 300 / 右 340）/ 中央（モデルのタブ、3D ビュー、その下端にモデル情報の行 layout.drawModelInfo：名前・
   鎖数・残基数・原子数）/ 右ドック（chat）/ ステータスバー（左にコマンド入力行
   layout.drawCommandField（Enter で送信、↑↓履歴、Tab 補完）、右にメモリ・MCP・GPU バックエンド。fps は出さない）。

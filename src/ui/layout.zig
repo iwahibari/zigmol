@@ -1111,7 +1111,7 @@ fn drawSequencePanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
 fn drawCommandField(ctx: *Context, x0: f32, x1: f32, y0: f32, y1: f32) void {
     const s = ctx.scale;
     const st = ctx.state;
-    w.pushFont(ctx.font_mono, theme.font_mono);
+    w.pushFont(ctx.font_mono, theme.font_code);
     defer w.popFont();
     c.igPushStyleVar_Vec2(c.ImGuiStyleVar_FramePadding, w.v2(4 * s, 2 * s));
     defer c.igPopStyleVar(1);
@@ -1166,7 +1166,7 @@ fn drawLogPanel(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
 
 fn drawLogLines(ctx: *Context) void {
     const filter = std.mem.sliceTo(&ctx.state.log_filter, 0);
-    w.pushFont(ctx.font_mono, theme.font_small);
+    w.pushFont(ctx.font_mono, theme.font_code);
     c.igPushTextWrapPos(0);
     ctx.log.lock();
     defer ctx.log.unlock();
@@ -1207,7 +1207,7 @@ fn drawShell(ctx: *Context) void {
         w.popFont();
         return;
     };
-    w.pushFont(ctx.font_mono, theme.font_mono);
+    w.pushFont(ctx.font_mono, theme.font_code);
     defer w.popFont();
     const cw = w.textSize("M").x;
     const lh = c.igGetTextLineHeight() + 2 * s;
@@ -2239,7 +2239,7 @@ fn drawChatBody(ctx: *Context) void {
                 c.ImDrawList_ChannelsSplit(dl, 2);
                 c.ImDrawList_ChannelsSetCurrent(dl, 1);
                 c.igSetCursorScreenPos(w.v2(x0 + 9 * s, y0 + 6 * s));
-                w.pushFont(ctx.font_ui, theme.font_ui);
+                w.pushFont(ctx.font_ui, theme.font_chat);
                 c.igPushTextWrapPos(wrap_x - 9 * s);
                 w.textSlice(e.text.items);
                 c.igPopTextWrapPos();
@@ -2254,7 +2254,7 @@ fn drawChatBody(ctx: *Context) void {
                 i += 1;
             },
             .assistant => {
-                w.pushFont(ctx.font_ui, theme.font_ui);
+                w.pushFont(ctx.font_ui, theme.font_chat);
                 c.igPushTextWrapPos(wrap_x);
                 w.textSlice(if (e.text.items.len > 0) e.text.items else "…");
                 c.igPopTextWrapPos();
@@ -2303,7 +2303,7 @@ fn drawChatBody(ctx: *Context) void {
                 c.ImDrawList_ChannelsSplit(dl, 2);
                 c.ImDrawList_ChannelsSetCurrent(dl, 1);
                 var ly = pre_y0 + 6 * s;
-                w.pushFont(ctx.font_mono, theme.font_mono);
+                w.pushFont(ctx.font_mono, theme.font_code);
                 c.igPushTextWrapPos(wrap_x - 9 * s);
                 for (entries[i..end]) |t| {
                     c.igSetCursorScreenPos(w.v2(x0 + 9 * s, ly));
@@ -2323,7 +2323,7 @@ fn drawChatBody(ctx: *Context) void {
                 i = end;
             },
             .status => {
-                w.pushFont(ctx.font_mono, theme.font_small);
+                w.pushFont(ctx.font_mono, theme.font_mono);
                 c.igPushTextWrapPos(wrap_x);
                 w.textColored(theme.text_muted, e.text.items);
                 c.igPopTextWrapPos();
@@ -2332,7 +2332,7 @@ fn drawChatBody(ctx: *Context) void {
                 i += 1;
             },
             .err => {
-                w.pushFont(ctx.font_mono, theme.font_small);
+                w.pushFont(ctx.font_mono, theme.font_mono);
                 c.igPushTextWrapPos(wrap_x);
                 w.textColored(theme.err_red, e.text.items);
                 c.igPopTextWrapPos();
@@ -2372,7 +2372,7 @@ fn drawComposer(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBg, theme.vec4(theme.field_bg, 0));
     c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBgHovered, theme.vec4(theme.field_bg, 0));
     c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBgActive, theme.vec4(theme.field_bg, 0));
-    w.pushFont(ctx.font_ui, theme.font_ui);
+    w.pushFont(ctx.font_ui, theme.font_chat);
     const submitted = c.igInputTextWithHint("##chat-input", "Ask or instruct the agent", &st.chat_input, st.chat_input.len, c.ImGuiInputTextFlags_EnterReturnsTrue, null, null);
     w.popFont();
     c.igPopStyleColor(3);

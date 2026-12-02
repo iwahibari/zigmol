@@ -230,7 +230,7 @@ pub const black = hex("#000000");
 /// Header and tab strip follow browser proportions (Chrome: toolbar ~36 px, tab strip ~34 px);
 /// the mock's 22 px rows read cramped next to other desktop apps.
 pub const menubar_h: f32 = 36;
-pub const footer_h: f32 = 24;
+pub const footer_h: f32 = 30;
 /// Model info line under the 3D view.
 pub const info_h: f32 = 20;
 pub const bar_h: f32 = 26;
@@ -244,7 +244,7 @@ pub const section_gap: f32 = 14;
 pub const icon_btn_w: f32 = 24;
 pub const icon_btn_h: f32 = 22;
 pub const input_h: f32 = 30;
-pub const composer_h: f32 = 62;
+pub const composer_h: f32 = 72;
 pub const splitter_w: f32 = 10;
 pub const dock_collapsed_w: f32 = 30;
 pub const dock_toggle_w: f32 = 30;
@@ -260,9 +260,13 @@ pub const dock_pad: f32 = 10;
 pub const radius: f32 = 2;
 /// Windows gets a larger base: next to Yu Gothic UI / Segoe UI at their usual sizes, Inter at
 /// 13.5 px reads small (x-height), and Windows apps run at 9 pt = 12 px plus the text scale.
-pub const font_ui: f32 = if (@import("builtin").os.tag == .windows) 16 else 14.5;
-pub const font_mono: f32 = 13.5;
-pub const font_small: f32 = 12.5;
+pub const font_ui: f32 = if (@import("builtin").os.tag == .windows) 17 else 15.5;
+pub const font_mono: f32 = 14;
+/// Reading text: the terminal, the command log, the command input, command cards in chat.
+pub const font_code: f32 = 16;
+/// Chat messages and the chat composer.
+pub const font_chat: f32 = 16;
+pub const font_small: f32 = 13;
 pub const font_tooltip: f32 = 14;
 pub const tooltip_rounding: f32 = 6;
 pub const font_tiny: f32 = 11;
