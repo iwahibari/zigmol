@@ -56,55 +56,6 @@ pub const ViewSettings = struct {
     scale_bar: bool = false,
     /// Multiplier of the glow halo (`set glow`), 0 disables it.
     glow_strength: f32 = 1.0,
-    /// Screen-fixed captions (`text "…" top-left`), one slot per anchor; part of the view so
-    /// undo, sessions and movies carry them.
-    texts: [HudText.anchor_count]HudText = @splat(.{}),
-};
-
-/// A caption drawn over the 3D view at a fixed position (titles, movie subtitles).
-pub const HudText = struct {
-    pub const Anchor = enum(u8) { top_left, top, top_right, center, bottom_left, bottom, bottom_right };
-    pub const anchor_count = @typeInfo(Anchor).@"enum".field_names.len;
-    pub const max_len = 120;
-
-    buf: [max_len]u8 = undefined,
-    len: u8 = 0,
-    /// Font size in logical pixels.
-    size: u8 = 22,
-    /// Explicit color; null = ink that contrasts with the background.
-    color: ?[3]u8 = null,
-
-    pub fn text(t: *const HudText) []const u8 {
-        return t.buf[0..t.len];
-    }
-
-    pub fn set(t: *HudText, s: []const u8) void {
-        const n = @min(s.len, max_len);
-        @memcpy(t.buf[0..n], s[0..n]);
-        t.len = @intCast(n);
-    }
-
-    // Sessions (.zms) store the caption as a string, not as a byte array.
-    pub fn jsonStringify(t: *const HudText, jws: anytype) !void {
-        try jws.beginObject();
-        try jws.objectField("text");
-        try jws.write(t.text());
-        try jws.objectField("size");
-        try jws.write(t.size);
-        if (t.color) |c| {
-            try jws.objectField("color");
-            try jws.write(c);
-        }
-        try jws.endObject();
-    }
-
-    pub fn jsonParse(arena: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !HudText {
-        const Wire = struct { text: []const u8 = "", size: u8 = 22, color: ?[3]u8 = null };
-        const w = try std.json.innerParse(Wire, arena, source, options);
-        var t: HudText = .{ .size = w.size, .color = w.color };
-        t.set(w.text);
-        return t;
-    }
 };
 
 pub const MeasureKind = enum { distance, angle, dihedral, hbond };

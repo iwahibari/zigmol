@@ -24,19 +24,15 @@ struct VIn {
 struct VOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    // screen mode: packed rgb (r*65536 + g*256 + b + 1) of this glyph's own color, 0 = uniform color
-    @location(1) @interpolate(flat) tint: f32,
 };
 
 @vertex
 fn vs_label(in: VIn) -> VOut {
     var o: VOut;
     o.uv = in.uv;
-    o.tint = 0.0;
     let ndc = in.offset * 2.0 * u.viewport.zw;
     if (u.params.z > 0.5) {
         o.pos = vec4<f32>(in.anchor.x + ndc.x, in.anchor.y + ndc.y, 0.0, 1.0);
-        o.tint = in.anchor.z;
         return o;
     }
     var v = u.view * vec4<f32>(in.anchor, 1.0);
@@ -71,14 +67,6 @@ fn fs_label(in: VOut) -> @location(0) vec4<f32> {
     let halo = smoothstep(0.30 - w, 0.30 + w, d) * u.halo.a;
     let alpha = max(glyph, halo);
     if (alpha < 0.01) { discard; }
-    var ink = u.color.rgb;
-    if (in.tint > 0.5) {
-        let packed = in.tint - 1.0;
-        let r = floor(packed / 65536.0);
-        let g = floor((packed - r * 65536.0) / 256.0);
-        let b = packed - r * 65536.0 - g * 256.0;
-        ink = vec3<f32>(r, g, b) / 255.0;
-    }
-    let col = mix(srgb_to_linear(u.halo.rgb), srgb_to_linear(ink), glyph / max(alpha, 1e-3));
+    let col = mix(srgb_to_linear(u.halo.rgb), srgb_to_linear(u.color.rgb), glyph / max(alpha, 1e-3));
     return vec4<f32>(col, alpha);
 }

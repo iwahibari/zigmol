@@ -20,7 +20,6 @@
 | `transparency` | `transparency [spec] <percent>` | Make the molecular surface of atoms see-through (0 = opaque, 100 = invisible); colors keep it | ○ |
 | `renumber` | `renumber <spec> <+n|-n|start N>` | Shift the residue numbers of the chains touched by spec (+n / -n), or start them at N | ○ |
 | `label` | `label [spec] [residues|atoms|off]` | Show residue or atom labels, or remove labels | ○ |
-| `text` | `text "<caption>" [top-left|top|top-right|center|bottom-left|bottom|bottom-right] [size <px>] [color <color>] | text clear [position]` | Put a caption over the view at a fixed position (titles, movie subtitles; Latin text); one per position, `text clear` removes them | ○ |
 | `view` | `view [center] [spec]` | Fit the view to atoms, or move the center of rotation to them | ○ |
 | `turn` | `turn <x|y|z> [degrees]` | Rotate the view about a screen axis | ○ |
 | `camera` | `camera [target X Y Z] [distance D] [rotation X Y Z W] [fov DEG] | camera keyframe add|clear|list` | Print or set the camera numerically (target, distance, rotation quaternion, field of view) so a view can be reproduced exactly | ○ |
@@ -232,27 +231,6 @@ Show residue or atom labels, or remove labels
 label sel residues
 label ligand atoms
 label off
-```
-
-### text
-
-`text "<caption>" [top-left|top|top-right|center|bottom-left|bottom|bottom-right] [size <px>] [color <color>] | text clear [position]`
-
-Put a caption over the view at a fixed position (titles, movie subtitles; Latin text); one per position, `text clear` removes them
-
-| 引数 | 種類 | 説明 |
-| --- | --- | --- |
-| `caption` | text | the text in double quotes (up to 120 characters), or `clear` |
-| `position`（省略可） | choice: `top-left` / `top` / `top-right` / `center` / `bottom-left` / `bottom` / `bottom-right` | where (default bottom) |
-| `size`（省略可） | number | font size in pixels (default 22) |
-| `color`（省略可） | color | text color (default: contrasts with the background) |
-
-例:
-
-```
-text "Chrimson, chain A" top-left size 28
-text "retinal binding pocket"
-text clear
 ```
 
 ### view

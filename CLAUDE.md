@@ -138,9 +138,6 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   uv.x に rgb を詰める。凡例の内容は scene.legend（schemes.apply が返す LegendInfo、最後の勾配配色）。スケールバーの px/Å は
   カメラの target での値（app.hudFor）。ヘッドレスは 1 タイル（4096 px 以下）のときだけ描く。
   鎖パレットは `setting render.palette`（schemes.palette: default / okabe_ito / tol）。
-  キャプション（`text "…" [位置] [size N] [color C]` / `text clear`）は ViewSettings.texts（位置ごとに 1 つ、HudText。undo は
-  beginView、.zms には文字列で入る）に持ち、labels.drawHud が同じ画面モードで描く。色付きのキャプションは頂点の anchor.z に
-  rgb を詰める（labels.wgsl の tint）ので 1 回の描画で済む。フォントは Latin-1 のみ（日本語字幕は ffmpeg drawtext）。
 - アイコンのツールチップは w.itemTooltip（0.5 s の遅延、style.HoverDelayNormal）。遅延中は ctx.keep_awake で描画を続ける。
 - Setting メニューはドロップダウン（ライトテーマのトグル、setting.json のパスをコピー、Open settings）。設定画面は
   中央のタブ（layout.State.settings_tab / settings_active、SettingsWindow.drawInline）。配色は src/ui/theme.zig の

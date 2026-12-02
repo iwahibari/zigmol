@@ -1931,7 +1931,7 @@ pub const App = struct {
     /// `ss` the supersampling factor (pixels per Å follow the camera at its target).
     fn hudFor(self: *App, view_h: u32, ss: f32) Labels.Hud {
         const v = self.scene.view;
-        var hud: Labels.Hud = .{ .texts = &self.scene.view.texts };
+        var hud: Labels.Hud = .{};
         if (v.legend) hud.legend = self.scene.legend;
         if (v.scale_bar and self.scene.models.items.len > 0) {
             const cam = &self.scene.camera;

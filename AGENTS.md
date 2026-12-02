@@ -58,7 +58,6 @@ color protein lightgray; color ligand byelement
 label ligand residues
 glow ligand                            # soft halo around the ligand (set glow 2 for more)
 view ligand
-text "Hemoglobin: heme site" top-left size 26   # captions stay in the view (Latin text)
 ```
 then `check_framing {"spec": "ligand"}` (fix with `view` / `zoom` / `turn` / `hide` until most of
 it is visible) and `render_to_file {"path": "site.png", "width": 1600, "transparent": true}`.
@@ -101,9 +100,9 @@ movie fly.apng keyframes frames 30
 ```
 
 Several shots in one line are fine: `save` and `movie` render at their place in the line, so
-`movie a.gif turntable; color /A red; text "chain A" top; movie b.gif rock` gives two different
-shots. `text` captions are Latin only (the label font covers Latin-1); for Japanese captions use
-ffmpeg's drawtext as in docs/examples/6eid_movie.sh (five shots, captions, concatenation).
+`movie a.gif turntable; color /A red; movie b.gif rock` gives two different shots. Captions and
+titles are added afterwards with ffmpeg's drawtext, as in docs/examples/6eid_movie.sh (five shots,
+captions, concatenation).
 
 Small molecule: `open pubchem:aspirin` (3-D SDF from PubChem) then `show ballstick; color byelement`.
 

@@ -43,7 +43,7 @@ pub const prompts = [_]Prompt{
         .name = "turntable_movie",
         .description = "A turntable movie (GIF or MP4) of a structure in the figure look",
         .args = &.{ .{ .name = "structure", .description = "PDB id, af:ACC or a file path" }, .{ .name = "output", .description = "movie path (.gif, .apng or .mp4)" } },
-        .template = "Open {structure} in zigmol, style it (`preset 2; hide solvent`, chains by `color bychain`), add a caption with `text \"…\" top-left`, then `movie {output} turntable frames 90 width 960`. Tell me where the file is and how long it took.",
+        .template = "Open {structure} in zigmol, style it (`preset 2; hide solvent`, chains by `color bychain`), then `movie {output} turntable frames 90 width 960`. Tell me where the file is and how long it took.",
     },
     .{
         .name = "explain_structure",

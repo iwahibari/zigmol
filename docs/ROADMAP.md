@@ -65,7 +65,7 @@ M8 以降のマイルストーン（docs/SPEC.md §11）に割り当てる。
 | A9 | レシピが動く保証がない | **済**: tools/check_recipes.py が AGENTS.md の全レシピを --headless --script で流す。初回で `#` コメントの剥がし方（`#2`・`#7b74f0` を壊す）を発見して修正 |
 | A10 | 構図の確認が画像頼み | **済**: check_framing（画面内の原子数、バウンディングボックス、被覆率、中心が見える割合、隠している残基、提案） |
 | A11 | 原子レベルのデータが取れない | **済**: get_atoms |
-| A12 | 字幕・タイトルが外部ツール頼み | **済**: `text "…" top-left|…` キャプション（Latin のみ。日本語は ffmpeg drawtext） |
+| A12 | 字幕・タイトルが外部ツール頼み | 見送り: 一度 `text` コマンドを入れたが、ラベルのフォントが Latin-1 のみで日本語が出ず、図の注釈は後工程で入れるのが普通なので外した。字幕は ffmpeg drawtext（docs/examples/6eid_movie.sh） |
 | A13 | シーンをコマンド列として書き出せない | **済**: セッションのジャーナル（全ソース、undo 反映）から `save x.zmc` / export_script、`open x.zmc` で再生 |
 | A14 | GUI 操作をエージェントが知れない | **済**: get_log |
 | A15 | 1 行に複数ショットを書けない | **済**: `save` / `movie` は文の直後に描画（engine.flush_hook） |
