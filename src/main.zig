@@ -20,7 +20,9 @@ pub const std_options: std.Options = .{
 
 const usage =
     \\usage: zigmol [file|PDB id] [options]
-    \\       zigmol mcp                        MCP server on stdio, relayed to the running window
+    \\       zigmol mcp [--headless]           MCP server on stdio: relayed to the running window,
+    \\                                         or served in this process without a window (--headless,
+    \\                                         also when no window is running)
     \\  --repr <spheres|sticks|ballstick|lines>  initial representation
     \\  --cmd "<commands>"                  run commands after opening (';'-separated)
     \\  --platform <any|x11|wayland|win32>  window system (default: any)
@@ -39,6 +41,10 @@ const usage =
     \\  --bench                             open, rotate 300 frames without vsync, print JSON
     \\  --bench-frames <N>                  with --bench: play N synthetic trajectory frames at 60 fps
     \\  --render <file.png|.ppm>            headless: render the view at --size, write it, exit
+    \\  --headless                          no window: run --cmd / --script (and --render), then exit
+    \\  --script <file|->                   run commands from a file, one per line (# comments); - = stdin
+    \\  --json                              headless: print one JSON line per command on stdout
+    \\                                      (exit status 1 when a command failed)
     \\  --golden <dir> [--update-golden]    headless: run the golden image tests in <dir>
     \\  --write-commands-doc <file.md>      write docs/commands.md from the registry and exit
     \\  --install-desktop / --uninstall-desktop   Linux: add / remove the desktop entry and icons (~/.local/share)
@@ -62,7 +68,7 @@ pub fn main(init: std.process.Init) !void {
     }
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    const cli = parseArgs(args[1..]) catch |e| switch (e) {
+    var cli = parseArgs(args[1..]) catch |e| switch (e) {
         error.Help => {
             std.debug.print("{s}", .{usage});
             return;
@@ -82,9 +88,13 @@ pub fn main(init: std.process.Init) !void {
     }
     var socket_buf: [std.fs.max_path_bytes]u8 = undefined;
     const socket_path: ?[]const u8 = ipc.socketPath(&socket_buf, init.io, init.environ_map) catch null;
-    if (cli.mcp) {
-        try mcp.serve(init.gpa, init.io, socket_path orelse return error.NoSocketPath);
-        return;
+    if (cli.mcp and !cli.app.headless) {
+        // relay to the window when one is listening; otherwise serve from this process
+        if (socket_path != null and mcp.windowListening(init.io, socket_path.?)) {
+            try mcp.serve(init.gpa, init.io, socket_path.?);
+            return;
+        }
+        cli.app.headless = true;
     }
     if (cli.open_remote) |file| {
         // `zigmol open model.cif` from the terminal tab: open in the running window
@@ -138,10 +148,21 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
     if (opts.render != null) opts.headless = true;
+    if (cli.mcp) {
+        opts.headless = true;
+        opts.socket_path = null; // no IPC server of our own
+    }
     const app = try App.init(init.gpa, init.io, opts);
     defer app.deinit();
+    if (cli.mcp) {
+        try app.serveMcp();
+        return;
+    }
     if (opts.headless) {
-        try app.runHeadless();
+        app.runHeadless() catch |e| switch (e) {
+            error.CommandFailed => std.process.exit(1),
+            else => return e,
+        };
         return;
     }
     try app.run();
@@ -208,6 +229,14 @@ pub fn parseArgs(args: []const [:0]const u8) ParseError!Cli {
             i += 1;
             if (i >= args.len) return error.MissingValue;
             opts.cmd = args[i];
+        } else if (std.mem.eql(u8, a, "--script")) {
+            i += 1;
+            if (i >= args.len) return error.MissingValue;
+            opts.script = args[i];
+        } else if (std.mem.eql(u8, a, "--headless")) {
+            opts.headless = true;
+        } else if (std.mem.eql(u8, a, "--json")) {
+            opts.json = true;
         } else if (std.mem.eql(u8, a, "--plugin-dir")) {
             i += 1;
             if (i >= args.len) return error.MissingValue;
@@ -293,6 +322,11 @@ test "parseArgs" {
     try std.testing.expectError(error.Help, parseArgs(&.{"-h"}));
     const d = try parseArgs(&.{ "--write-commands-doc", "x.md" });
     try std.testing.expectEqualStrings("x.md", d.commands_doc.?);
+    const h = try parseArgs(&.{ "mcp", "--headless" });
+    try std.testing.expect(h.mcp and h.app.headless);
+    const sc = try parseArgs(&.{ "1crn.pdb", "--headless", "--script", "-", "--json" });
+    try std.testing.expect(sc.app.headless and sc.app.json);
+    try std.testing.expectEqualStrings("-", sc.app.script.?);
 }
 
 test {

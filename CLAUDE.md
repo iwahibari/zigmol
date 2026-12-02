@@ -54,6 +54,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   端末内から `zigmol open <file>` で起動中のウィンドウに開かせる（IPC）。
 - チャット経路の確認: python3 tests/agent/fake_llm.py 8765 を起動し、zigmol 4hhb --cmd "setting agent.provider openai; setting agent.endpoint http://127.0.0.1:8765/v1" --ask "リガンド周辺をスティック表示して" --frames 2000（ターン終了後に transcript を出力して終了）。
   MCP 経路: GUI を起動したまま printf '<JSON-RPC 行>' | zigmol mcp（ZIGMOL_SOCKET でソケットを指定できる）。
+  ウィンドウ不要の経路: zigmol mcp --headless（窓が無ければ `zigmol mcp` も自動でこちら。app.serveMcp がツールを同じスレッドで
+  同期実行し、画像はオフスクリーン描画）。バッチ: --headless --cmd/--script <file|-> [--json]（1 文ごとに JSON 1 行を stdout、
+  失敗があれば終了コード 1。app.runStartupLine / runScriptFile）。CI の mcp-headless.log / script.log を参照。
 - 単体テストの絞り込み: zig build test -Dtest-filter="テスト名の一部"
 - GPU層スパイク（M0）: zig build spike → zig-out/bin/spike-wgpu, spike-sokol
 - プラグイン（M5）: zig build plugins でサンプル（plugins/hello, plugins/contact-map）を zig-out/plugins/ にビルド。

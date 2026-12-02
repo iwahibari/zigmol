@@ -72,6 +72,22 @@ open run.xtc; play       # attach a trajectory and play it
 save view.html           # write a rotatable HTML page
 ```
 
+## Headless use and AI agents
+
+zigmol runs without a window, so an agent (Claude Code, a CI job, a script) can drive it the same
+way the GUI does:
+
+```sh
+zigmol mcp --headless                                  # MCP server on stdio, no window needed
+claude mcp add zigmol -- zigmol mcp --headless         # register it with Claude Code
+zigmol 4hhb --headless --cmd "preset 2; set shadows on" --render fig.png --size 1600x1200
+zigmol --headless --script figure.txt --json           # one JSON line per command; exit status 1 on failure
+printf 'open 1crn.pdb\ncolor rainbow\nsave view.png\n' | zigmol --headless --script -
+```
+
+`zigmol mcp` relays to a running window when one is open and otherwise serves from its own process.
+The MCP tools are run_commands, get_scene, query, get_selection, capture_view and get_command_help.
+
 ## Documentation
 
 - [docs/SPEC.md](docs/SPEC.md): specification and milestones (Japanese)

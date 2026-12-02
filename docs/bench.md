@@ -1,5 +1,11 @@
 # ベンチマーク
 
+## ヘッドレス実行（2026-12-02）
+
+- `zigmol 1crn.pdb --headless --cmd "color red"`（ReleaseFast、/usr/bin/time）: 0.18 s、RSS 84 MB。GUI の `--frames 3` は 0.23 s、92 MB。
+  `--render 800x600` は 0.24 s、89 MB。ヘッドレスでは ImGui・フォント・ウィンドウを作らないので、残りは wgpu（Vulkan）と
+  バイナリ自身。後処理パイプラインの遅延作成（ROADMAP P2）が次の削りどころ。
+
 ## 線形色空間と影（2026-12-02）
 
 - G バッファを RGBA8UnormSrgb にして照明を線形光で計算（docs/ROADMAP.md R2）。1CRN のフレーム時間は 0.559 → 0.560 ms で変化なし。

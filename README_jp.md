@@ -63,6 +63,21 @@ open run.xtc; play       # トラジェクトリを付けて再生
 save view.html           # 回転できる HTML として書き出し
 ```
 
+## ヘッドレス実行と AI エージェント
+
+zigmol はウィンドウなしでも動くので、エージェント（Claude Code、CI、スクリプト）から GUI と同じ操作ができます。
+
+```sh
+zigmol mcp --headless                                  # ウィンドウ不要の MCP サーバー（stdio）
+claude mcp add zigmol -- zigmol mcp --headless         # Claude Code に登録
+zigmol 4hhb --headless --cmd "preset 2; set shadows on" --render fig.png --size 1600x1200
+zigmol --headless --script figure.txt --json           # コマンドごとに JSON 1 行。失敗があれば終了コード 1
+printf 'open 1crn.pdb\ncolor rainbow\nsave view.png\n' | zigmol --headless --script -
+```
+
+`zigmol mcp` は起動中のウィンドウがあればそこへ中継し、なければ自分のプロセスで処理します。
+MCP ツールは run_commands / get_scene / query / get_selection / capture_view / get_command_help です。
+
 ## ドキュメント
 
 - [docs/SPEC.md](docs/SPEC.md): 仕様とマイルストーン

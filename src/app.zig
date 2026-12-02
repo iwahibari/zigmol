@@ -45,6 +45,8 @@ const elements = @import("core/elements.zig");
 const tools = @import("agent/tools.zig");
 const Chat = @import("agent/chat.zig").Chat;
 const ipc = @import("platform/ipc.zig");
+const mcp = @import("agent/mcp.zig");
+const engine_mod = @import("cmd/engine.zig");
 const SaveRequest = @import("cmd/engine.zig").SaveRequest;
 const spec = @import("cmd/spec.zig");
 const png = @import("io/png.zig");
@@ -94,6 +96,10 @@ pub const Options = struct {
     headless: bool = false,
     /// Headless: write the view to this image file (size from --size) and exit.
     render: ?[]const u8 = null,
+    /// `--script <file|->`: commands one per line (`#` comments), run after the file opens; `-` = stdin.
+    script: ?[]const u8 = null,
+    /// `--json`: headless runs print one JSON line per statement on stdout.
+    json: bool = false,
 };
 
 const SurfaceState = struct { hash: u64, gen: u32, pending: bool };
@@ -233,6 +239,8 @@ pub const App = struct {
     drag_anchor: ?struct { cursor: [2]f64, pos: [2]i32 } = null,
     resize_anchor: ?struct { cursor: [2]f64, pos: [2]i32, size: [2]i32 } = null,
     ipc_server: ?*ipc.Server = null,
+    /// Startup commands (--cmd / --script) that failed; headless runs exit 1 when nonzero.
+    failed_commands: u32 = 0,
     /// Empty environment used when the caller passed none.
     empty_env: std.process.Environ.Map,
     state: layout.State = .{},
@@ -366,7 +374,11 @@ pub const App = struct {
                 self.engine.async_open = !opts.headless and !opts.bench;
             }
         }
-        if (opts.cmd) |line| _ = self.engine.run(.cmd, line);
+        if (opts.cmd) |line| self.runStartupLine(line);
+        if (opts.script) |path| self.runScriptFile(path) catch |e| {
+            log.err("--script {s}: {s}", .{ path, @errorName(e) });
+            self.failed_commands += 1;
+        };
         if (opts.bench_frames > 1) self.synthesizeFrames(opts.bench_frames) catch |e| log.err("bench frames: {s}", .{@errorName(e)});
         if (opts.headless) _ = self.plugins.waitIdle(120_000);
         if (!opts.headless and self.settings.getBool("agent.mcp_enabled")) {
@@ -454,6 +466,21 @@ pub const App = struct {
     /// Tool execution context for the bridge (chat worker and MCP connections).
     fn toolHost(self: *App) tools.Host {
         return .{ .engine = &self.engine, .scene = self.scene, .capture_ctx = self, .capture = captureForTools, .source = .chat };
+    }
+
+    /// `zigmol mcp --headless`: serve the MCP tools in this process (no window; commands run
+    /// synchronously on this thread, images come from the offscreen renderer).
+    pub fn serveMcp(self: *App) !void {
+        try mcp.serveWith(self.gpa, self.io, .{ .ctx = self, .call = mcpCallInProcess });
+    }
+
+    fn mcpCallInProcess(ctx: ?*anyopaque, gpa: std.mem.Allocator, tool: []const u8, args_json: []const u8) anyerror!ipc.Response {
+        const self: *App = @ptrCast(@alignCast(ctx));
+        self.flushSaves();
+        var result = try tools.call(self.toolHost(), gpa, tool, args_json);
+        defer result.deinit(gpa);
+        self.flushSaves();
+        return .{ .ok = !result.is_error, .text = try gpa.dupe(u8, result.json) };
     }
 
     fn captureForTools(ctx: ?*anyopaque, gpa: std.mem.Allocator, w: u32, h: u32) anyerror!png.Image {
@@ -802,11 +829,65 @@ pub const App = struct {
 
     pub fn runHeadless(self: *App) !void {
         self.flushSaves();
-        const path = self.opts.render orelse return;
-        var req: SaveRequest = .{ .width = self.opts.width, .height = self.opts.height };
-        @memcpy(req.path_buf[0..path.len], path);
-        req.path_len = path.len;
-        try self.saveImage(req);
+        if (self.opts.render) |path| {
+            var req: SaveRequest = .{ .width = self.opts.width, .height = self.opts.height };
+            @memcpy(req.path_buf[0..path.len], path);
+            req.path_len = path.len;
+            try self.saveImage(req);
+        }
+        if (self.failed_commands > 0) return error.CommandFailed;
+    }
+
+    /// Run a startup command line statement by statement so `--json` can report each one
+    /// and a failure is counted without stopping the rest (the exit status reports it).
+    fn runStartupLine(self: *App, line: []const u8) void {
+        if (!self.opts.json) {
+            const o = self.engine.run(.cmd, line);
+            if (!o.ok) self.failed_commands += 1;
+            return;
+        }
+        var it = Engine.StatementIterator{ .line = line };
+        while (it.next()) |st| {
+            const text = std.mem.trim(u8, st.text, " \t\r\n");
+            if (text.len == 0) continue;
+            const o = self.engine.run(.cmd, text);
+            if (!o.ok) self.failed_commands += 1;
+            self.printJsonOutcome(text, o);
+        }
+    }
+
+    fn printJsonOutcome(self: *App, text: []const u8, o: engine_mod.Outcome) void {
+        var buf: [4096]u8 = undefined;
+        var w = std.Io.File.stdout().writer(self.io, &buf);
+        var js: std.json.Stringify = .{ .writer = &w.interface };
+        js.beginObject() catch return;
+        js.objectField("command") catch return;
+        js.write(text) catch return;
+        js.objectField("ok") catch return;
+        js.write(o.ok) catch return;
+        js.objectField("count") catch return;
+        js.write(o.count) catch return;
+        js.objectField("message") catch return;
+        js.write(o.message) catch return;
+        js.endObject() catch return;
+        w.interface.writeByte('\n') catch return;
+        w.interface.flush() catch return;
+    }
+
+    /// `--script`: one statement per line, `#` comments; `-` reads standard input.
+    fn runScriptFile(self: *App, path: []const u8) !void {
+        const text = if (std.mem.eql(u8, path, "-")) blk: {
+            var rbuf: [64 * 1024]u8 = undefined;
+            var reader = std.Io.File.stdin().readerStreaming(self.io, &rbuf);
+            break :blk try reader.interface.allocRemaining(self.gpa, .limited(64 << 20));
+        } else try std.Io.Dir.cwd().readFileAlloc(self.io, path, self.gpa, .limited(64 << 20));
+        defer self.gpa.free(text);
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |raw| {
+            const line = std.mem.trim(u8, raw, " \t\r");
+            if (line.len == 0 or line[0] == '#') continue;
+            self.runStartupLine(line);
+        }
     }
 
     /// Render the scene offscreen and write it (png/ppm) per the request.

@@ -129,10 +129,23 @@ fn ipcCall(ctx: ?*anyopaque, gpa: std.mem.Allocator, tool: []const u8, args_json
     return ipc.call(gpa, c.io, c.path, tool, args_json);
 }
 
-/// Run the stdio server until stdin closes.
+/// Run the stdio server until stdin closes, relaying calls to the running window.
 pub fn serve(gpa: std.mem.Allocator, io: std.Io, socket_path: []const u8) !void {
     var ctx: IpcCtx = .{ .path = socket_path, .io = io };
-    const caller: Caller = .{ .ctx = &ctx, .call = ipcCall };
+    try serveWith(gpa, io, .{ .ctx = &ctx, .call = ipcCall });
+}
+
+/// True when a zigmol window is listening on `socket_path` (so `zigmol mcp` can relay to it).
+pub fn windowListening(io: std.Io, socket_path: []const u8) bool {
+    const addr = std.Io.net.UnixAddress.init(socket_path) catch return false;
+    const stream = addr.connect(io) catch return false;
+    stream.close(io);
+    return true;
+}
+
+/// Run the stdio server until stdin closes with any caller (IPC relay, or the
+/// in-process headless app).
+pub fn serveWith(gpa: std.mem.Allocator, io: std.Io, caller: Caller) !void {
     const rbuf = try gpa.alloc(u8, ipc.max_line);
     defer gpa.free(rbuf);
     // stdio are pipes: streaming mode (plain read/write), not positional pread/pwrite

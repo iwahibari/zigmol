@@ -122,6 +122,15 @@ jobs:
           sleep 5
           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_commands","arguments":{"commands":["show ligand :< 5 sticks"]}}}' | ./zig-out/bin/zigmol mcp | tee mcp.log
           grep -q '"all_ok\\":true' mcp.log
+      - name: MCP in-process (zigmol mcp --headless) and --script / --json exit status
+        env:
+          ZIGMOL_NO_SETTINGS: 1
+          ZIGMOL_SOCKET: ${{ runner.temp }}/none.sock
+        run: |
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_commands","arguments":{"commands":["open tests/fixtures/5f2b.cif","show ligand :< 5 sticks"]}}}' '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"capture_view","arguments":{"width":320,"height":240}}}' | ./zig-out/bin/zigmol mcp --headless | tee mcp-headless.log
+          grep -q '"all_ok\\":true' mcp-headless.log && grep -q 'png_base64' mcp-headless.log
+          printf 'open tests/fixtures/1crn.pdb\n# comment\ncolor rainbow\nbogus\n' | ./zig-out/bin/zigmol --headless --script - --json > script.log; test $? -eq 1
+          grep -q '"command":"bogus","ok":false' script.log && grep -q '"command":"color rainbow","ok":true' script.log
       - name: plugins (headless): custom command, colors, trap and infinite loop do not take zigmol down
         env:
           ZIGMOL_NO_SETTINGS: 1

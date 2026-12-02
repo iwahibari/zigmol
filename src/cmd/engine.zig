@@ -815,11 +815,11 @@ pub const Engine = struct {
         return .{ .ok = false, .message = owned };
     }
 
-    const StatementIterator = struct {
+    pub const StatementIterator = struct {
         line: []const u8,
         i: usize = 0,
 
-        fn next(it: *StatementIterator) ?struct { text: []const u8, pos: usize } {
+        pub fn next(it: *StatementIterator) ?struct { text: []const u8, pos: usize } {
             if (it.i > it.line.len) return null;
             const start = it.i;
             var in_quote = false;
