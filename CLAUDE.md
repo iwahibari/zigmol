@@ -149,7 +149,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   Windows は通常のウィンドウスタイル（WS_CAPTION｜WS_THICKFRAME：スナップ・影・システムメニューが効く）のまま、
   src/platform/win32_frame.c が GLFW のウィンドウプロシージャをサブクラス化して WM_NCCALCSIZE で OS のタイトルバーを消し、
   WM_NCHITTEST でヘッダーの空き部分（layout が ctx.caption で毎フレーム渡す）を HTCAPTION、外周 6 px を枠と答える。
-  移動・リサイズ・ダブルクリック最大化は OS が行い、ImGui にはその部分のクリックが届かない。Wayland は xdg_toplevel.move、
+  移動・リサイズ・ダブルクリック最大化は OS が行い、ImGui にはその部分のクリックが届かない。
+  Windows の文字: theme.font_ui は Windows で 15 px（他は 13.5）、window.contentScale は DPI に「アクセシビリティ > テキストの
+  サイズ」（レジストリ TextScaleFactor、zm_win32_text_scale、advapi32）を掛ける。Wayland は xdg_toplevel.move、
   X11 は自前。自前の移動・リサイズは押した時点のカーソルの
   スクリーン座標を基準に計算する（毎フレームの差分だと窓が動いた分だけ次の差分がずれて震える）。
 - 日本語入力（IME）: Wayland では GLFW に IME 対応がないため、src/platform/glfw_wl.c が zwp_text_input_v3 を自前で

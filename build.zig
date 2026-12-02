@@ -428,6 +428,7 @@ fn linkWgpu(mod: *std.Build.Module, wgpu: *std.Build.Dependency, os: std.Target.
             }) |lib| mod.linkSystemLibrary(lib, .{});
             mod.linkSystemLibrary("comdlg32", .{}); // native file dialog
             mod.linkSystemLibrary("dwmapi", .{}); // custom frame keeps the DWM shadow
+            mod.linkSystemLibrary("advapi32", .{}); // registry: accessibility text scale
         },
         else => unreachable,
     }

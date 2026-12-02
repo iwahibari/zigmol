@@ -106,6 +106,15 @@ float zm_win32_dpi_scale(void* hwnd) {
     return dpi > 0 ? (float)dpi / 96.0f : 1.0f;
 }
 
+/* Settings > Accessibility > Text size (100-225 %), which Win32 apps apply themselves. */
+float zm_win32_text_scale(void) {
+    DWORD value = 100;
+    DWORD size = sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Accessibility", L"TextScaleFactor", RRF_RT_REG_DWORD, NULL, &value, &size) != ERROR_SUCCESS) return 1.0f;
+    if (value < 100 || value > 300) return 1.0f;
+    return (float)value / 100.0f;
+}
+
 /* Where the header's drag strip is this frame (client px), and the resize band width. */
 void zm_win32_frame_set_caption(int x0, int x1, int h, int border) {
     g_cap_x0 = x0;

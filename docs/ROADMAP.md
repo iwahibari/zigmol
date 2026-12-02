@@ -30,7 +30,7 @@ M8 以降のマイルストーン（docs/SPEC.md §11）に割り当てる。
 | A4 | バッチ実行の作法が弱い | **済（2026-12-02）**: `--headless`、`--script <file|->`、`--json`、失敗時は終了コード 1 | — | M8 |
 | A5 | エージェント向け文書がない | **済（2026-12-02）**: AGENTS.md（セットアップ、ツール表、指定子、結合部位 / pLDDT / 重ね合わせ / 半透明 surface / 核酸 / 動画のレシピ、ターンを減らす習慣） | — | M9 |
 | A6 | 取得元が RCSB だけ | **済（2026-12-02）**: `open pdbe:ID` / `open af:ACC`・`AF-ACC-F1`（API で最新版の cif URL を解決）/ `open pubchem:name|cid`（3-D SDF）。すべて ~/.cache/zigmol/pdb にキャッシュ（fetch.parseRemote / remoteEntry） | — | M9 |
-| A7 | 人間側の仕上げ | Windows の文字が小さい、カスタム枠は実機未確認 | 既定フォントを 15 px 相当へ、Windows の文字拡大率を反映、ショートカット一覧 | M8 |
+| A7 | 人間側の仕上げ | **一部済（2026-12-02）**: Windows の既定フォントを 15 px に、「テキストのサイズ」（TextScaleFactor）を content scale に掛ける（zm_win32_text_scale）。実機未検証。ショートカット一覧は未着手 | 実機確認 | M8 |
 
 ## ② 高速・低メモリで残っているもの
 
