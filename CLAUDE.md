@@ -110,7 +110,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   コマンドも GUI も chat も「今のタブ」に対して効く。Engine は共有で、engine.attach(scene, &state) でタブを切り替える
   （セッション固有の状態は engine.s: *SessionState）。GPU バッファ（renderer.models / labels.models）はタブごとに
   Session に退避・復帰するので切り替えで再アップロードしない。`tab new | tab <n> | tab close [n]` は engine.tab_hook
-  経由で同期的に切り替わる（`tab new; open 4hhb` が新しいタブで開く）。File > Open は現在のタブが空でなければ新しいタブに開く。
+  経由で同期的に切り替わる（`tab new; open 4hhb` が新しいタブで開く）。File > Open は現在のタブが空でなければ新しいタブに開く（file_dialog.confirm は `tab new` と `open` を別々に run する。1 行にまとめると
+  単独文でなくなり同期読み込みになって進捗バーが出ない）。
   確認: --ui tabs（2 タブで起動）、ヘッドレスは CI の tabs.log を参照。
 - 3D ビューのホバーはピック（renderer.pick、ポインタが動いたときだけ）で残基・原子名をツールチップに出す。
   リボン表示（cartoon のみ）の原子をクリックすると残基全体を選択する（app.cartoonOnly）。選択色は scene.accent /

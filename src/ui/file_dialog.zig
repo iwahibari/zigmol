@@ -210,9 +210,18 @@ pub const FileDialog = struct {
     /// Confirm with `path` (absolute or relative to the dialog folder).
     fn confirm(d: *FileDialog, engine: *Engine, path: []const u8) void {
         var cb: [std.fs.max_path_bytes + 32]u8 = undefined;
-        // a structure opens in a new tab unless the current one is still empty (File > Open)
+        // a structure opens in a new tab unless the current one is still empty (File > Open).
+        // `tab new` runs on its own first: `open` loads in the background (progress bar in the
+        // tab) only when it is the lone statement of its line
+        if (d.mode == .open and engine.scene.models.items.len > 0) {
+            const t = engine.run(.gui, "tab new");
+            if (!t.ok) {
+                d.setError("{s}", .{t.message});
+                return;
+            }
+        }
         const cmd = switch (d.mode) {
-            .open => if (engine.scene.models.items.len > 0) std.fmt.bufPrint(&cb, "tab new; open \"{s}\"", .{path}) catch return else std.fmt.bufPrint(&cb, "open \"{s}\"", .{path}) catch return,
+            .open => std.fmt.bufPrint(&cb, "open \"{s}\"", .{path}) catch return,
             .save_image, .save_session, .save_html => std.fmt.bufPrint(&cb, "save \"{s}\"", .{path}) catch return,
         };
         const out = engine.run(.gui, cmd);
