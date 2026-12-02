@@ -16,3 +16,4 @@ crn_shadows   | tests/fixtures/1crn.pdb | hide; show spheres; color byelement; s
 f2b_shadows   | tests/fixtures/5f2b.cif | preset 2; set shadows on; set ao on; set bg white; zoom 1.4
 crn_transparent| tests/fixtures/1crn.pdb | hide; show surface; show sticks; color byelement; color bychain; transparency 60; set bg white; set lighting soft
 bna_cartoon   | tests/fixtures/1bna.pdb | color bychain; set bg white; turn y 30
+crn_legend    | tests/fixtures/1crn.pdb | color bfactor; set legend on; set scalebar on; set bg white

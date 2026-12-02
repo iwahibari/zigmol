@@ -121,6 +121,11 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   幅は環の 75%、厚さ Options.ladder_thickness、頂点の atom は C1'）を足す。Options.ladders で切れる。フィクスチャは 1BNA。
 - ラベルの SDF アトラス（JetBrains Mono、生成 150 ms）は Labels.init がスレッドで作り、最初のラベル／描画で ensureAtlas が
   待ってテクスチャとバインドグループを作る（起動の最初のフレームが 230 → 90 ms）。
+- 凡例とスケールバー（`set legend on` / `set scalebar on`、ViewSettings.legend / scale_bar）: labels.drawHud が同じラベル
+  パイプラインの画面モード（uniform params.z = 1、anchor が NDC）で色帯・枠・文字を描く。無地の四角は uv.y = −1 で
+  uv.x に rgb を詰める。凡例の内容は scene.legend（schemes.apply が返す LegendInfo、最後の勾配配色）。スケールバーの px/Å は
+  カメラの target での値（app.hudFor）。ヘッドレスは 1 タイル（4096 px 以下）のときだけ描く。
+  鎖パレットは `setting render.palette`（schemes.palette: default / okabe_ito / tol）。
 - アイコンのツールチップは w.itemTooltip（0.5 s の遅延、style.HoverDelayNormal）。遅延中は ctx.keep_awake で描画を続ける。
 - Setting メニューはドロップダウン（ライトテーマのトグル、setting.json のパスをコピー、Open settings）。設定画面は
   中央のタブ（layout.State.settings_tab / settings_active、SettingsWindow.drawInline）。配色は src/ui/theme.zig の

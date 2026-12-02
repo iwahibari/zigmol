@@ -39,6 +39,7 @@ const surface_mod = @import("render/surface.zig");
 const SurfaceJobs = @import("render/surface_jobs.zig").Jobs;
 const CartoonJobs = @import("render/cartoon_jobs.zig").Jobs;
 const cartoon_mod = @import("render/cartoon.zig");
+const schemes_mod = @import("core/schemes.zig");
 const terminal_mod = @import("terminal/terminal.zig");
 const Terminal = terminal_mod.Terminal;
 const elements = @import("core/elements.zig");
@@ -542,6 +543,8 @@ pub const App = struct {
             // render.background seeds the session background; `set bg` can still override it
             for (self.sessions.items) |s| self.applyViewSettings(&s.scene, startup);
             self.state.file_dialog.prefer_native = std.mem.eql(u8, st.getKey("files.dialog").?.choice, "native");
+            const pal = st.getKey("render.palette").?.choice;
+            schemes_mod.palette = if (std.mem.eql(u8, pal, "okabe-ito")) .okabe_ito else if (std.mem.eql(u8, pal, "tol")) .tol else .default;
             if (!self.headless and !startup and self.window.isDecorated() != st.getBool("window.decorations")) self.window.setDecorated(st.getBool("window.decorations"));
             self.settings_generation = st.generation;
             if (!startup) self.chat.resetKey();
@@ -1088,10 +1091,14 @@ pub const App = struct {
                 params.proj = proj;
                 params.shadow = shadow;
                 self.post.process(fr.encoder, params);
-                if (self.labels.anyLabels() or self.renderer.anyTransparent()) {
+                // the HUD (legend, scale bar) is drawn when the image is one tile (up to 4096 px a side)
+                const one_tile = rw <= tile and rh <= tile;
+                const hud = if (one_tile) self.hudFor(rh, @as(f32, @floatFromInt(ss))) else Labels.Hud{};
+                if (self.labels.anyLabels() or self.renderer.anyTransparent() or hud.legend != null or hud.px_per_angstrom > 0) {
                     const overlay = self.post.beginOverlayPass(fr.encoder);
                     self.renderer.drawTransparent(overlay, .{ .x = 0, .y = 0, .w = tw, .h = th });
                     if (self.labels.anyLabels()) self.labels.draw(overlay, cam, proj, tw, th, .{ bgf[0], bgf[1], bgf[2] });
+                    if (one_tile) self.labels.drawHud(overlay, tw, th, .{ bgf[0], bgf[1], bgf[2] }, @as(f32, @floatFromInt(ss)) * @max(1.0, @as(f32, @floatFromInt(h)) / 800.0), hud);
                     self.gpu.endPass(overlay);
                 }
                 self.post.present(fr.encoder, fr.view, false, .{ .x = 0, .y = 0, .w = tw, .h = th }, .{ bgf[0], bgf[1], bgf[2], bgf[3] });
@@ -1809,10 +1816,12 @@ pub const App = struct {
         var pp = self.postParams(rect, bgf);
         pp.shadow = shadow;
         self.post.process(fr.encoder, pp);
-        if (self.labels.anyLabels() or self.renderer.anyTransparent()) {
+        const hud = self.hudFor(rect.h, 1);
+        if (self.labels.anyLabels() or self.renderer.anyTransparent() or hud.legend != null or hud.px_per_angstrom > 0) {
             const overlay = self.post.beginOverlayPass(fr.encoder);
             self.renderer.drawTransparent(overlay, .{ .x = 0, .y = 0, .w = rect.w, .h = rect.h });
             if (self.labels.anyLabels()) self.labels.draw(overlay, &self.scene.camera, pp.proj, rect.w, rect.h, .{ bgf[0], bgf[1], bgf[2] });
+            self.labels.drawHud(overlay, rect.w, rect.h, .{ bgf[0], bgf[1], bgf[2] }, self.currentScale(), hud);
             self.gpu.endPass(overlay);
         }
         self.post.present(fr.encoder, fr.view, true, .{ .x = rect.x, .y = rect.y, .w = rect.w, .h = rect.h }, .{ bgf[0], bgf[1], bgf[2], 1 });
@@ -1873,6 +1882,20 @@ pub const App = struct {
                 self.renderer.style.specular = 0.0;
             },
         }
+    }
+
+    /// Legend / scale bar for the current view; `view_h` is the full image height in pixels and
+    /// `ss` the supersampling factor (pixels per Å follow the camera at its target).
+    fn hudFor(self: *App, view_h: u32, ss: f32) Labels.Hud {
+        const v = self.scene.view;
+        var hud: Labels.Hud = .{};
+        if (v.legend) hud.legend = self.scene.legend;
+        if (v.scale_bar and self.scene.models.items.len > 0) {
+            const cam = &self.scene.camera;
+            const half_h = cam.distance * @tan(cam.fov_y / 2);
+            hud.px_per_angstrom = @as(f32, @floatFromInt(view_h)) / (2 * half_h) / ss;
+        }
+        return hud;
     }
 
     /// Post-processing parameters from the session view settings and the quality level.

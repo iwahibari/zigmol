@@ -7,7 +7,8 @@ struct LabelUniforms {
     viewport: vec4<f32>,  // w, h, 1/w, 1/h
     color: vec4<f32>,     // text color
     halo: vec4<f32>,      // halo color; a = halo strength
-    params: vec4<f32>,    // x = view-space offset toward the camera (Å), y = sdf edge softness
+    params: vec4<f32>,    // x = view-space offset toward the camera (Å), y = sdf edge softness,
+                          // z = 1: screen mode (anchor.xy is NDC, drawn in front of everything)
 };
 
 @group(0) @binding(0) var<uniform> u: LabelUniforms;
@@ -27,15 +28,19 @@ struct VOut {
 
 @vertex
 fn vs_label(in: VIn) -> VOut {
+    var o: VOut;
+    o.uv = in.uv;
+    let ndc = in.offset * 2.0 * u.viewport.zw;
+    if (u.params.z > 0.5) {
+        o.pos = vec4<f32>(in.anchor.x + ndc.x, in.anchor.y + ndc.y, 0.0, 1.0);
+        return o;
+    }
     var v = u.view * vec4<f32>(in.anchor, 1.0);
     v.z += u.params.x; // in front of the atom's own surface so the label is not hidden by it
     var clip = u.proj * v;
-    let ndc = in.offset * 2.0 * u.viewport.zw;
     clip.x += ndc.x * clip.w;
     clip.y += ndc.y * clip.w;
-    var o: VOut;
     o.pos = clip;
-    o.uv = in.uv;
     return o;
 }
 
@@ -48,6 +53,14 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 // The target is the sRGB `final` texture: write linear light (encoded on store).
 @fragment
 fn fs_label(in: VOut) -> @location(0) vec4<f32> {
+    if (in.uv.y < -0.5) {
+        // solid quad (legend bar, scale bar): rgb packed into uv.x as r*65536 + g*256 + b
+        let packed = in.uv.x;
+        let r = floor(packed / 65536.0);
+        let g = floor((packed - r * 65536.0) / 256.0);
+        let b = packed - r * 65536.0 - g * 256.0;
+        return vec4<f32>(srgb_to_linear(vec3<f32>(r, g, b) / 255.0), 1.0);
+    }
     let d = textureSample(atlas, samp, in.uv).r;
     let w = clamp(fwidth(d) * 0.5, u.params.y, 0.1);
     let glyph = smoothstep(0.46 - w, 0.46 + w, d);

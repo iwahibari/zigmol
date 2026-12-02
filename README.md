@@ -17,7 +17,8 @@ commands and from an LLM chat, all of which go through one command layer.
 - Analysis: distances, angles, dihedrals, hydrogen bonds, contacts, superposition (RMSD), and SASA
   via [zsasa](https://github.com/N283T/zsasa)
 - Trajectories (DCD, XTC, NetCDF) with playback and movie export
-- Saves images (any size, transparent), interactive HTML pages and sessions
+- Saves images (any size, transparent, with a color legend and scale bar), animated GIF / APNG / MP4
+  movies (turntable, rock, keyframes, trajectories), interactive HTML pages and sessions
 - Chat (Claude, OpenAI-compatible endpoints, GitHub Copilot, Claude Code) and an MCP server (`zigmol mcp`)
 - WASM plugins (sandboxed, permission-gated)
 

@@ -51,6 +51,9 @@ pub const ViewSettings = struct {
     ao_strength: f32 = 1.0,
     outline_width: f32 = 1.0,
     depth_cue_strength: f32 = 0.5,
+    /// HUD for figures: a color bar for the last gradient scheme, a scale bar in Å.
+    legend: bool = false,
+    scale_bar: bool = false,
 };
 
 pub const MeasureKind = enum { distance, angle, dihedral, hbond };
@@ -74,6 +77,8 @@ pub const Scene = struct {
     camera: Camera = .{},
     view: ViewSettings = .{},
     dirty: Dirty = .{},
+    /// Last gradient color scheme applied (what `set legend on` shows).
+    legend: ?schemes.LegendInfo = null,
     /// Representation for newly opened models (null = by size, see `defaultReprFor`).
     default_repr: ?structure.Repr = null,
 
@@ -274,8 +279,8 @@ pub const Scene = struct {
 /// cartoon, ligands and ions as sticks, water hidden. Very large structures
 /// (> 500k atoms) fall back to lines. `override` forces one representation (--repr).
 pub fn applyDefaultStyle(s: *Structure, override: ?structure.Repr) void {
-    schemes.apply(s, null, .bychain);
-    schemes.apply(s, null, .byhetero);
+    _ = schemes.apply(s, null, .bychain);
+    _ = schemes.apply(s, null, .byhetero);
     if (override) |r| {
         @memset(s.atom_repr, r);
         return;

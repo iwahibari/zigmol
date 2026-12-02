@@ -163,7 +163,7 @@ pub const all = [_]Command{
         .summary = "Change a view setting for this session (not saved; use `setting` to persist)",
         .usage = "set <key> <value>",
         .args = &.{
-            .{ .name = "key", .kind = .choice, .choices = &.{ "bg", "projection", "outline", "ao", "depthcue", "shadows", "quality", "lighting", "cartoon" }, .desc = "see the `set` key table" },
+            .{ .name = "key", .kind = .choice, .choices = &.{ "bg", "projection", "outline", "ao", "depthcue", "shadows", "legend", "scalebar", "quality", "lighting", "cartoon" }, .desc = "see the `set` key table" },
             .{ .name = "value", .kind = .text, .desc = "color, on/off, perspective/orthographic, low/medium/high, full/soft/flat; cartoon: xsection|width|thickness|pipe|trace <value>" },
         },
         .examples = &.{ "set bg white", "set projection orthographic", "set outline on", "set cartoon xsection barbell", "set cartoon width 1.3", "set cartoon trace off" },
@@ -918,7 +918,7 @@ fn cmdColor(ctx: *Context, args: *Args) RunError!Result {
         for (ctx.models(), 0..) |m, mi| {
             if (set.masks[mi].count() == 0) continue;
             try ctx.beginEdit(mi, .colors);
-            schemes.apply(m, &set.masks[mi], scheme);
+            if (schemes.apply(m, &set.masks[mi], scheme)) |info| ctx.scene().legend = info;
             n += set.masks[mi].count();
         }
         ctx.scene().dirty.colors = true;
@@ -1164,6 +1164,8 @@ fn cmdSet(ctx: *Context, args: *Args) RunError!Result {
         .{ .key = "ao", .field = "ambient_occlusion" },
         .{ .key = "depthcue", .field = "depth_cue" },
         .{ .key = "shadows", .field = "shadows" },
+        .{ .key = "legend", .field = "legend" },
+        .{ .key = "scalebar", .field = "scale_bar" },
     };
     inline for (flags) |f| {
         if (std.mem.eql(u8, k, f.key)) {

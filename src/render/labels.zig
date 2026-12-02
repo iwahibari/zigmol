@@ -10,6 +10,7 @@ const Camera = @import("camera.zig").Camera;
 const structure = @import("../core/structure.zig");
 const Structure = structure.Structure;
 const sdf_font = @import("sdf_font.zig");
+const schemes = @import("../core/schemes.zig");
 const post = @import("post.zig");
 
 const shader_src = @embedFile("shaders/labels.wgsl");
@@ -71,6 +72,12 @@ pub const Labels = struct {
     sampler: c.WGPUSampler,
     uniform_buf: c.WGPUBuffer,
     bind_group: c.WGPUBindGroup = null,
+    /// Screen-space uniforms and quads for the legend / scale bar (rebuilt each frame they show).
+    hud_uniform_buf: c.WGPUBuffer,
+    hud_bind_group: c.WGPUBindGroup = null,
+    hud: ModelLabels = .{},
+    hud_verts: std.ArrayList(Vertex) = .empty,
+    hud_idx: std.ArrayList(u32) = .empty,
     pipeline: c.WGPURenderPipeline,
     shader: c.WGPUShaderModule,
     layout: c.WGPUBindGroupLayout,
@@ -112,6 +119,8 @@ pub const Labels = struct {
         errdefer c.wgpuPipelineLayoutRelease(pipeline_layout);
         const uniform_buf = c.wgpuDeviceCreateBuffer(dev, &.{ .label = gpu_mod.str("label uniforms"), .usage = c.WGPUBufferUsage_Uniform | c.WGPUBufferUsage_CopyDst, .size = @sizeOf(Uniforms) }) orelse return error.Buffer;
         errdefer c.wgpuBufferRelease(uniform_buf);
+        const hud_uniform_buf = c.wgpuDeviceCreateBuffer(dev, &.{ .label = gpu_mod.str("hud uniforms"), .usage = c.WGPUBufferUsage_Uniform | c.WGPUBufferUsage_CopyDst, .size = @sizeOf(Uniforms) }) orelse return error.Buffer;
+        errdefer c.wgpuBufferRelease(hud_uniform_buf);
 
         const attrs = [_]c.WGPUVertexAttribute{
             .{ .format = c.WGPUVertexFormat_Float32x3, .offset = 0, .shaderLocation = 0 },
@@ -151,6 +160,7 @@ pub const Labels = struct {
             .gpu = gpu,
             .sampler = sampler,
             .uniform_buf = uniform_buf,
+            .hud_uniform_buf = hud_uniform_buf,
             .pipeline = pipeline,
             .shader = shader,
             .layout = layout,
@@ -207,18 +217,31 @@ pub const Labels = struct {
             .{ .binding = 2, .sampler = self.sampler },
         };
         const bind_group = c.wgpuDeviceCreateBindGroup(dev, &.{ .label = gpu_mod.str("labels"), .layout = self.layout, .entryCount = bg_entries.len, .entries = &bg_entries }) orelse return error.Layout;
+        errdefer c.wgpuBindGroupRelease(bind_group);
+        const hud_entries = [_]c.WGPUBindGroupEntry{
+            .{ .binding = 0, .buffer = self.hud_uniform_buf, .offset = 0, .size = @sizeOf(Uniforms) },
+            .{ .binding = 1, .textureView = texture_view },
+            .{ .binding = 2, .sampler = self.sampler },
+        };
+        const hud_bind_group = c.wgpuDeviceCreateBindGroup(dev, &.{ .label = gpu_mod.str("hud"), .layout = self.layout, .entryCount = hud_entries.len, .entries = &hud_entries }) orelse return error.Layout;
         self.texture = texture;
         self.texture_view = texture_view;
         self.bind_group = bind_group;
+        self.hud_bind_group = hud_bind_group;
         self.atlas_ready = true;
     }
 
     pub fn deinit(self: *Labels) void {
         self.free.release();
+        self.hud.release();
+        self.hud_verts.deinit(self.gpa);
+        self.hud_idx.deinit(self.gpa);
         for (self.models.items) |*m| m.release();
         self.models.deinit(self.gpa);
         c.wgpuRenderPipelineRelease(self.pipeline);
         if (self.bind_group != null) c.wgpuBindGroupRelease(self.bind_group);
+        if (self.hud_bind_group != null) c.wgpuBindGroupRelease(self.hud_bind_group);
+        c.wgpuBufferRelease(self.hud_uniform_buf);
         c.wgpuBufferRelease(self.uniform_buf);
         c.wgpuPipelineLayoutRelease(self.pipeline_layout);
         c.wgpuBindGroupLayoutRelease(self.layout);
@@ -380,6 +403,153 @@ pub const Labels = struct {
         c.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.bind_group, 0, null);
         for (self.models.items) |m| self.drawSet(pass, m);
         self.drawSet(pass, self.free);
+    }
+
+    // ---------------------------------------------------------------- HUD (legend, scale bar)
+
+    pub const Hud = struct {
+        legend: ?schemes.LegendInfo = null,
+        /// Pixels per Å at the camera target (scale bar); 0 = no scale bar.
+        px_per_angstrom: f32 = 0,
+    };
+
+    /// Solid quad in pixels (origin bottom-left, y up), color as sRGB bytes.
+    fn appendQuad(self: *Labels, x: f32, y: f32, w: f32, h: f32, rgb: [3]u8, width: f32, height: f32) !void {
+        const rgb_packed: f32 = @floatFromInt(@as(u32, rgb[0]) * 65536 + @as(u32, rgb[1]) * 256 + rgb[2]);
+        const base: u32 = @intCast(self.hud_verts.items.len);
+        // anchor = NDC of the quad's origin, offsets in px
+        const ax = x / width * 2 - 1;
+        const ay = y / height * 2 - 1;
+        const corners = [4][2]f32{ .{ 0, 0 }, .{ w, 0 }, .{ w, h }, .{ 0, h } };
+        for (corners) |cn| try self.hud_verts.append(self.gpa, .{ .anchor = .{ ax, ay, 0 }, .offset = cn, .uv = .{ rgb_packed, -1 } });
+        try self.hud_idx.appendSlice(self.gpa, &.{ base, base + 1, base + 2, base, base + 2, base + 3 });
+    }
+
+    /// Text in pixels (origin bottom-left of the text, y up).
+    fn appendScreenText(self: *Labels, x: f32, y: f32, text: []const u8, k: f32, width: f32, height: f32) !void {
+        try self.ensureAtlas();
+        const ax = x / width * 2 - 1;
+        const ay = y / height * 2 - 1;
+        const Pen = struct {
+            labels: *Labels,
+            anchor: [3]f32,
+            k: f32,
+            x: f32 = 0,
+            fn emit(pen: *@This(), g: *const sdf_font.Glyph) anyerror!void {
+                const self2 = pen.labels;
+                const aw: f32 = @floatFromInt(self2.atlas.width);
+                const ah: f32 = @floatFromInt(self2.atlas.height);
+                if (g.x1 > g.x0 and g.y1 > g.y0) {
+                    const gw = @as(f32, @floatFromInt(g.x1 - g.x0));
+                    const gh = @as(f32, @floatFromInt(g.y1 - g.y0));
+                    // baseline at the anchor: yoff is the glyph's top relative to the baseline (negative up)
+                    const x0 = pen.x + g.xoff * pen.k;
+                    const x1 = x0 + gw * pen.k;
+                    const y_top = -g.yoff * pen.k;
+                    const y_bot = y_top - gh * pen.k;
+                    const ua = @as(f32, @floatFromInt(g.x0)) / aw;
+                    const ub = @as(f32, @floatFromInt(g.x1)) / aw;
+                    const va = @as(f32, @floatFromInt(g.y0)) / ah;
+                    const vb = @as(f32, @floatFromInt(g.y1)) / ah;
+                    const base: u32 = @intCast(self2.hud_verts.items.len);
+                    try self2.hud_verts.appendSlice(self2.gpa, &.{
+                        .{ .anchor = pen.anchor, .offset = .{ x0, y_top }, .uv = .{ ua, va } },
+                        .{ .anchor = pen.anchor, .offset = .{ x1, y_top }, .uv = .{ ub, va } },
+                        .{ .anchor = pen.anchor, .offset = .{ x1, y_bot }, .uv = .{ ub, vb } },
+                        .{ .anchor = pen.anchor, .offset = .{ x0, y_bot }, .uv = .{ ua, vb } },
+                    });
+                    try self2.hud_idx.appendSlice(self2.gpa, &.{ base, base + 2, base + 1, base, base + 3, base + 2 });
+                }
+                pen.x += g.advance * pen.k;
+            }
+        };
+        var pen: Pen = .{ .labels = self, .anchor = .{ ax, ay, 0 }, .k = k };
+        try self.atlas.eachGlyph(text, &pen, Pen.emit);
+    }
+
+    fn textWidth(self: *Labels, text: []const u8, k: f32) f32 {
+        const Pen = struct {
+            w: f32 = 0,
+            k: f32,
+            fn measure(pen: *@This(), g: *const sdf_font.Glyph) anyerror!void {
+                pen.w += g.advance * pen.k;
+            }
+        };
+        var pen: Pen = .{ .k = k };
+        self.atlas.eachGlyph(text, &pen, Pen.measure) catch {};
+        return pen.w;
+    }
+
+    /// Draw the legend / scale bar over the image. `scale` = px per logical px.
+    pub fn drawHud(self: *Labels, pass: c.WGPURenderPassEncoder, width: u32, height: u32, bg: [3]f32, scale: f32, hud: Hud) void {
+        if (hud.legend == null and hud.px_per_angstrom <= 0) return;
+        self.ensureAtlas() catch return;
+        self.hud_verts.clearRetainingCapacity();
+        self.hud_idx.clearRetainingCapacity();
+        const w: f32 = @floatFromInt(width);
+        const h: f32 = @floatFromInt(height);
+        const s = scale;
+        const k = 14 * s / atlas_px; // 14 px text
+        const lum = 0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2];
+        const ink: [3]u8 = if (lum > 0.5) .{ 0x20, 0x24, 0x28 } else .{ 0xf0, 0xf0, 0xf0 };
+        var buf: [32]u8 = undefined;
+        if (hud.legend) |lg| {
+            const bar_w = 12 * s;
+            const bar_h = @min(160 * s, h * 0.5);
+            const x = w - 22 * s - bar_w;
+            const y = h - 30 * s - bar_h;
+            const segs: usize = 32;
+            for (0..segs) |i| {
+                const t0: f32 = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(segs));
+                const col = schemes.legendColor(lg.scheme, (t0 + 0.5 / @as(f32, @floatFromInt(segs)))) orelse continue;
+                self.appendQuad(x, y + bar_h * t0, bar_w, bar_h / @as(f32, @floatFromInt(segs)) + 0.5, col, w, h) catch return;
+            }
+            // frame
+            self.appendQuad(x - s, y - s, bar_w + 2 * s, s, ink, w, h) catch return;
+            self.appendQuad(x - s, y + bar_h, bar_w + 2 * s, s, ink, w, h) catch return;
+            self.appendQuad(x - s, y - s, s, bar_h + 2 * s, ink, w, h) catch return;
+            self.appendQuad(x + bar_w, y - s, s, bar_h + 2 * s, ink, w, h) catch return;
+            const hi_text = if (lg.scheme == .rainbow) "C" else std.fmt.bufPrint(&buf, "{d:.0}", .{lg.hi}) catch "";
+            var lo_buf: [32]u8 = undefined;
+            const lo_text = if (lg.scheme == .rainbow) "N" else std.fmt.bufPrint(&lo_buf, "{d:.0}", .{lg.lo}) catch "";
+            self.appendScreenText(x - 6 * s - self.textWidth(hi_text, k), y + bar_h - 5 * s, hi_text, k, w, h) catch return;
+            self.appendScreenText(x - 6 * s - self.textWidth(lo_text, k), y - 5 * s, lo_text, k, w, h) catch return;
+            const title = lg.title();
+            self.appendScreenText(x + bar_w - self.textWidth(title, k), y + bar_h + 8 * s, title, k, w, h) catch return;
+        }
+        if (hud.px_per_angstrom > 0) {
+            // a round length that spans 60-140 logical px
+            const candidates = [_]f32{ 1, 2, 5, 10, 20, 50, 100, 200, 500 };
+            var len_a: f32 = 10;
+            for (candidates) |cnd| {
+                len_a = cnd;
+                if (cnd * hud.px_per_angstrom >= 60 * s) break;
+            }
+            const len_px = len_a * hud.px_per_angstrom;
+            const x = 24 * s;
+            const y = 24 * s;
+            self.appendQuad(x, y, len_px, 3 * s, ink, w, h) catch return;
+            self.appendQuad(x, y, s, 8 * s, ink, w, h) catch return;
+            self.appendQuad(x + len_px - s, y, s, 8 * s, ink, w, h) catch return;
+            const text = std.fmt.bufPrint(&buf, "{d:.0} Å", .{len_a}) catch "";
+            self.appendScreenText(x + (len_px - self.textWidth(text, k)) / 2, y + 12 * s, text, k, w, h) catch return;
+        }
+        if (self.hud_idx.items.len == 0) return;
+        self.hud.release();
+        self.uploadQuads(&self.hud, self.hud_verts.items, self.hud_idx.items) catch return;
+        const u: Uniforms = .{
+            .view = math.identity,
+            .proj = math.identity,
+            .viewport = .{ w, h, 1.0 / w, 1.0 / h },
+            .color = .{ @as(f32, @floatFromInt(ink[0])) / 255.0, @as(f32, @floatFromInt(ink[1])) / 255.0, @as(f32, @floatFromInt(ink[2])) / 255.0, 1 },
+            .halo = .{ bg[0], bg[1], bg[2], 0.0 },
+            .params = .{ 0, 0.02, 1, 0 },
+        };
+        c.wgpuQueueWriteBuffer(self.gpu.queue, self.hud_uniform_buf, 0, &u, @sizeOf(Uniforms));
+        c.wgpuRenderPassEncoderSetViewport(pass, 0, 0, w, h, 0, 1);
+        c.wgpuRenderPassEncoderSetPipeline(pass, self.pipeline);
+        c.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.hud_bind_group, 0, null);
+        self.drawSet(pass, self.hud);
     }
 
     fn drawSet(_: *Labels, pass: c.WGPURenderPassEncoder, m: ModelLabels) void {

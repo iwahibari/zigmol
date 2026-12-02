@@ -40,13 +40,63 @@ pub const chain_palette = [_][3]u8{
     .{ 0xf0, 0x8a, 0x7e }, .{ 0x7b, 0x74, 0xf0 }, .{ 0x5f, 0xc8, 0x8f }, .{ 0xf0, 0xc0, 0x5a }, .{ 0x66, 0xc2, 0xe8 },
     .{ 0xe0, 0x87, 0xd6 }, .{ 0xb8, 0xd4, 0x5a }, .{ 0xf0, 0xa0, 0x66 }, .{ 0x8c, 0xa0, 0xf0 }, .{ 0x5a, 0xd4, 0xc0 },
 };
+/// Okabe & Ito (2008): distinguishable under the common color vision deficiencies.
+pub const okabe_ito_palette = [_][3]u8{
+    .{ 0xe6, 0x9f, 0x00 }, .{ 0x56, 0xb4, 0xe9 }, .{ 0x00, 0x9e, 0x73 }, .{ 0xf0, 0xe4, 0x42 },
+    .{ 0x00, 0x72, 0xb2 }, .{ 0xd5, 0x5e, 0x00 }, .{ 0xcc, 0x79, 0xa7 }, .{ 0x99, 0x99, 0x99 },
+};
+/// Paul Tol's "bright" qualitative scheme (also color-blind safe).
+pub const tol_palette = [_][3]u8{
+    .{ 0x44, 0x77, 0xaa }, .{ 0xee, 0x66, 0x77 }, .{ 0x22, 0x88, 0x33 }, .{ 0xcc, 0xbb, 0x44 },
+    .{ 0x66, 0xcc, 0xee }, .{ 0xaa, 0x33, 0x77 }, .{ 0xbb, 0xbb, 0xbb },
+};
+
+pub const Palette = enum { default, okabe_ito, tol };
+/// Chosen by `setting render.palette` (app.applySettings); used by `color bychain` and the
+/// sequence panel's chain swatches.
+pub var palette: Palette = .default;
 
 pub fn chainColor(chain_index: usize) [3]u8 {
-    return chain_palette[chain_index % chain_palette.len];
+    return switch (palette) {
+        .default => chain_palette[chain_index % chain_palette.len],
+        .okabe_ito => okabe_ito_palette[chain_index % okabe_ito_palette.len],
+        .tol => tol_palette[chain_index % tol_palette.len],
+    };
 }
 
-/// Apply `scheme` to the atoms set in `mask` (null = all atoms).
-pub fn apply(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged, scheme: Scheme) void {
+/// What a legend for a gradient scheme shows: the value range (or 0..1 for rainbow).
+pub const LegendInfo = struct {
+    scheme: Scheme,
+    lo: f32,
+    hi: f32,
+
+    pub fn title(self: LegendInfo) []const u8 {
+        return switch (self.scheme) {
+            .bfactor => "B-factor",
+            .plddt => "pLDDT",
+            .rainbow => "N to C",
+            .hydrophobic => "hydrophobicity",
+            .electrostatic => "charge",
+            else => "",
+        };
+    }
+};
+
+/// Color of a gradient scheme at `t` in [0, 1] (low → high), null for discrete schemes.
+pub fn legendColor(scheme: Scheme, t: f32) ?[3]u8 {
+    return switch (scheme) {
+        .bfactor => ramp3(.{ 0x1e, 0x4f, 0xd8 }, .{ 0xff, 0xff, 0xff }, .{ 0xe5, 0x2b, 0x2b }, t),
+        .plddt => plddtColor(t * 100),
+        .rainbow => rainbow(t),
+        .hydrophobic => ramp3(.{ 0x1e, 0x90, 0xff }, .{ 0xff, 0xff, 0xff }, .{ 0xff, 0x8c, 0x00 }, t),
+        .electrostatic => ramp3(.{ 0xe5, 0x48, 0x4d }, .{ 0xff, 0xff, 0xff }, .{ 0x3b, 0x6f, 0xe0 }, t),
+        else => null,
+    };
+}
+
+/// Apply `scheme` to the atoms set in `mask` (null = all atoms). Gradient schemes return what a
+/// legend should show.
+pub fn apply(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged, scheme: Scheme) ?LegendInfo {
     switch (scheme) {
         .bychain => forEach(s, mask, struct {
             fn f(st: *Structure, i: usize) [3]u8 {
@@ -65,9 +115,22 @@ pub fn apply(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged, scheme: Sc
                 return elements.info(z).color;
             }
         }.f),
-        .bfactor => if (isAlphaFoldModel(s)) applyPlddt(s, mask) else applyBfactor(s, mask),
-        .plddt => applyPlddt(s, mask),
-        .rainbow => applyRainbow(s, mask),
+        .bfactor => {
+            if (isAlphaFoldModel(s)) {
+                applyPlddt(s, mask);
+                return .{ .scheme = .plddt, .lo = 0, .hi = 100 };
+            }
+            const range = applyBfactor(s, mask);
+            return .{ .scheme = .bfactor, .lo = range[0], .hi = range[1] };
+        },
+        .plddt => {
+            applyPlddt(s, mask);
+            return .{ .scheme = .plddt, .lo = 0, .hi = 100 };
+        },
+        .rainbow => {
+            applyRainbow(s, mask);
+            return .{ .scheme = .rainbow, .lo = 0, .hi = 1 };
+        },
         .hydrophobic => forEach(s, mask, struct {
             fn f(st: *Structure, i: usize) [3]u8 {
                 const kd = kyteDoolittle(st.residueOfAtom(i).compId()) orelse return .{ 0xc0, 0xc0, 0xc0 };
@@ -82,6 +145,11 @@ pub fn apply(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged, scheme: Sc
             }
         }.f),
     }
+    return switch (scheme) {
+        .hydrophobic => .{ .scheme = .hydrophobic, .lo = -4.5, .hi = 4.5 },
+        .electrostatic => .{ .scheme = .electrostatic, .lo = -1, .hi = 1 },
+        else => null,
+    };
 }
 
 /// Set a single color on the masked atoms.
@@ -113,7 +181,7 @@ fn inMask(mask: ?*const std.DynamicBitSetUnmanaged, i: usize) bool {
     return if (mask) |m| m.isSet(i) else true;
 }
 
-fn applyBfactor(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) void {
+fn applyBfactor(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) [2]f32 {
     var lo: f32 = std.math.inf(f32);
     var hi: f32 = -std.math.inf(f32);
     for (0..s.atomCount()) |i| {
@@ -131,6 +199,7 @@ fn applyBfactor(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) void {
         const c = ramp3(.{ 0x1e, 0x4f, 0xd8 }, .{ 0xff, 0xff, 0xff }, .{ 0xe5, 0x2b, 0x2b }, t);
         s.atom_color[i] = .{ c[0], c[1], c[2], s.atom_color[i][3] };
     }
+    return .{ lo, hi };
 }
 
 /// AlphaFold database files are named AF-<UniProt>-F1-model_vN; their B-factor column is pLDDT.
@@ -258,16 +327,16 @@ test "schemes on a two-chain structure" {
     try b.addAtom(.{ .name = "N", .element = 7, .serial = 2, .chain = "A", .res_name = "ARG", .res_seq = 1, .ins_code = 0, .x = 1, .y = 0, .z = 0, .occupancy = 1, .bfactor = 20, .hetero = false });
     try b.addAtom(.{ .name = "CA", .element = 6, .serial = 3, .chain = "B", .res_name = "ASP", .res_seq = 1, .ins_code = 0, .x = 2, .y = 0, .z = 0, .occupancy = 1, .bfactor = 30, .hetero = false });
     try b.finish();
-    apply(&s, null, .bychain);
+    _ = apply(&s, null, .bychain);
     try std.testing.expectEqual(chain_palette[0], .{ s.atom_color[1][0], s.atom_color[1][1], s.atom_color[1][2] });
     try std.testing.expectEqual(chain_palette[1], .{ s.atom_color[2][0], s.atom_color[2][1], s.atom_color[2][2] });
-    apply(&s, null, .byhetero);
+    _ = apply(&s, null, .byhetero);
     try std.testing.expectEqual(chain_palette[0][0], s.atom_color[0][0]); // carbon keeps chain color
     try std.testing.expectEqual(@as(u8, 0x30), s.atom_color[1][0]); // nitrogen → element color
-    apply(&s, null, .bfactor);
+    _ = apply(&s, null, .bfactor);
     try std.testing.expectEqual(@as(u8, 0x1e), s.atom_color[0][0]); // min → blue
     try std.testing.expectEqual(@as(u8, 0xe5), s.atom_color[2][0]); // max → red
-    apply(&s, null, .electrostatic);
+    _ = apply(&s, null, .electrostatic);
     try std.testing.expectEqual(@as(u8, 0x3b), s.atom_color[0][0]); // ARG → blue
     try std.testing.expectEqual(@as(u8, 0xe5), s.atom_color[2][0]); // ASP → red
     var mask = try std.DynamicBitSetUnmanaged.initEmpty(std.testing.allocator, 3);
@@ -276,4 +345,23 @@ test "schemes on a two-chain structure" {
     fill(&s, &mask, .{ 1, 2, 3 });
     try std.testing.expectEqual([4]u8{ 1, 2, 3, 255 }, s.atom_color[2]);
     try std.testing.expectEqual(@as(u8, 0x3b), s.atom_color[0][0]);
+}
+
+test "legend info and palettes" {
+    const gpa = std.testing.allocator;
+    var s = Structure.init(gpa);
+    defer s.deinit();
+    try @import("../io/pdb.zig").parse(gpa, &s, @import("fixtures").crn_pdb);
+    const info = apply(&s, null, .bfactor).?;
+    try std.testing.expectEqual(Scheme.bfactor, info.scheme);
+    try std.testing.expect(info.hi > info.lo);
+    try std.testing.expect(apply(&s, null, .bychain) == null);
+    try std.testing.expectEqualStrings("N to C", apply(&s, null, .rainbow).?.title());
+    try std.testing.expect(legendColor(.rainbow, 0) != null);
+    try std.testing.expect(legendColor(.byelement, 0.5) == null);
+    const before = chainColor(0);
+    palette = .okabe_ito;
+    defer palette = .default;
+    try std.testing.expect(!std.mem.eql(u8, &before, &chainColor(0)));
+    try std.testing.expectEqual(okabe_ito_palette[1], chainColor(1 + okabe_ito_palette.len));
 }

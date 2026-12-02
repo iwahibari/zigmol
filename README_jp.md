@@ -12,7 +12,7 @@ English: [README.md](README.md)
 - 選択中心の操作: `select` → `color` / `show` / `label`、sequence パネルと 3D の双方向選択
 - 解析: 距離・角度・二面角、水素結合、接触、重ね合わせ（RMSD）、SASA（[zsasa](https://github.com/N283T/zsasa)）
 - トラジェクトリ（DCD・XTC・NetCDF）の再生と動画書き出し
-- 画像（任意解像度・透過）、対話的な HTML、セッションの保存
+- 画像（任意解像度・透過、凡例とスケールバー付き）、動画（GIF / APNG / MP4。ターンテーブル・ロック・キーフレーム・トラジェクトリ）、対話的な HTML、セッションの保存
 - チャット（Claude / OpenAI 互換 / GitHub Copilot / Claude Code）と MCP サーバー（`zigmol mcp`）
 - WASM プラグイン（サンドボックス、権限承認）
 
