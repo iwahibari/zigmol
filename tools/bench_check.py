@@ -4,7 +4,7 @@
 
     python3 tools/bench_check.py            # compare with the baseline
     python3 tools/bench_check.py --update   # (re)write the baseline from this run
-    python3 tools/bench_check.py --runs 3   # best of 3 (default 2; the machine's noise is ~10 %)
+    python3 tools/bench_check.py --runs 5   # best of 5 (default 3; the machine's noise is ~10 %)
 
 Each bench line is JSON on stderr; a run is keyed by file + frames + representation.
 """
@@ -62,7 +62,7 @@ def best_of(runs):
 
 def main():
     update = "--update" in sys.argv
-    runs = 2
+    runs = 3
     if "--runs" in sys.argv:
         runs = int(sys.argv[sys.argv.index("--runs") + 1])
     results = best_of([run_once() for _ in range(runs)])
@@ -84,7 +84,10 @@ def main():
             if b is None or n is None or b == 0:
                 continue
             rel = (n - b) / b
-            flag = " <-- REGRESSION" if rel > tol else ""
+            # small absolute differences are machine noise (CPU boost, GPU warm-up): a 4HHB
+            # upload swings between 17 and 65 ms on the same binary
+            floor = 40.0 if m.endswith("_ms") else 20 * 1024
+            flag = " <-- REGRESSION" if rel > tol and (n - b) > floor else ""
             if abs(rel) > 0.05 or flag:
                 print(f"{key:24} {m:18} {b:10.1f} {n:10.1f} {rel * 100:+7.1f}%{flag}")
             if flag:
