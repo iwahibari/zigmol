@@ -54,6 +54,7 @@ M8 以降のマイルストーン（docs/SPEC.md §11）に割り当てる。
 | R5 | 透明度がない | **済（2026-12-02）**: `transparency [spec] <0-100>` が原子色の α を設定し、α < 255 の surface は合成後に背面→前面の 2 パスでブレンド（mol_renderer.drawTransparent）。色付けは α を保つ | — | M11 |
 | R6 | 核酸の表現 | **済（2026-12-02）**: 塩基ごとに環の平面に沿った板（cartoon.addBaseSlab、骨格から環の遠端まで、幅は環の 75%）。骨格は従来の筒。フィクスチャ 1BNA とゴールデン bna_cartoon | — | M11 |
 | R7 | surface の着色と品質 | **済（2026-12-02）**: 静電・疎水性の着色は `color electrostatic|hydrophobic` が surface にも効く（頂点が原子色を持つ）。スムージングと解析的法線は surface.zig に既にあった。メッシュの頂点色を flat から補間に変え、surface の色境界と cartoon の rainbow が滑らかになった | — | M11 |
+| R9 | グロー（発光） | **済（2026-12-02）**: `glow [spec] [0-100|off]` と `set glow <0-3>`。G バッファの法線 α → 半解像度のぼかし 2 回 → 背景に応じたハロー色へのブレンド。リガンドだけ光らせる図に | — | M11 |
 | R8 | 図の細部 | **済（2026-12-02）**: `set legend on`（最後の勾配配色の色帯と値、labels.drawHud）、`set scalebar on`（Å のスケールバー）、`setting render.palette okabe-ito|tol`（色覚多様性対応の鎖パレット）。ラベルの縁取りは既存。ラベルの自動回避は見送り | — | M11 |
 
 ## 着手順

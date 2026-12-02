@@ -46,6 +46,7 @@ preset 2                               # cartoon context, ligand + residues with
 hide solvent
 color protein lightgray; color ligand byelement
 label ligand residues
+glow ligand                            # soft halo around the ligand (set glow 2 for more)
 view ligand
 ```
 then `render_to_file {"path": "site.png", "width": 1600, "transparent": true}`.

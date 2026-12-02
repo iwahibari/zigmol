@@ -11,7 +11,8 @@ commands and from an LLM chat, all of which go through one command layer.
 - Opens PDB / mmCIF / SDF / MOL2, or fetches: a PDB ID from RCSB or PDBe (`zigmol 4hhb`,
   `open pdbe:4hhb`), an AlphaFold model (`open af:P69905`), a PubChem compound (`open pubchem:aspirin`)
 - cartoon, sticks, spheres, ballstick, lines and surface representations (surfaces can be
-  transparent), color schemes, labels, effects (ambient occlusion, outlines, shadows, depth cueing)
+  transparent), color schemes, labels, effects (ambient occlusion, outlines, shadows, depth cueing,
+  a glow halo for a ligand or a site)
 - Selection-centred workflow: `select` then `color` / `show` / `label`, with the sequence panel and
   the 3D view selecting each other
 - Analysis: distances, angles, dihedrals, hydrogen bonds, contacts, superposition (RMSD), and SASA

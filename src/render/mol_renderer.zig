@@ -32,7 +32,7 @@ const Uniforms = extern struct {
     camera: [4]f32,
 };
 
-const bind_count = 7;
+const bind_count = 8;
 
 /// GPU resources for one structure.
 pub const ExtraMesh = struct {
@@ -55,6 +55,9 @@ pub const Model = struct {
     sphere_atoms: c.WGPUBuffer = null,
     bond_atoms: c.WGPUBuffer = null,
     line_atoms: c.WGPUBuffer = null,
+    /// One u32 per atom: halo strength 0..255 (`glow`).
+    glow: c.WGPUBuffer = null,
+    any_glow: bool = false,
     info: c.WGPUBuffer = null,
     mesh_vb: c.WGPUBuffer = null,
     mesh_ib: c.WGPUBuffer = null,
@@ -80,7 +83,7 @@ pub const Model = struct {
     cartoon_deferred: bool = false,
 
     pub fn release(m: *Model) void {
-        inline for (.{ "positions", "colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms", "sel_line_atoms", "info", "mesh_vb", "mesh_ib" }) |f| {
+        inline for (.{ "positions", "colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms", "sel_line_atoms", "glow", "info", "mesh_vb", "mesh_ib" }) |f| {
             if (@field(m, f) != null) c.wgpuBufferRelease(@field(m, f));
         }
         if (m.bind_group != null) c.wgpuBindGroupRelease(m.bind_group);
@@ -167,7 +170,7 @@ pub const MolRenderer = struct {
         for (&model_entries, 0..) |*e, i| e.* = .{
             .binding = @intCast(i),
             .visibility = c.WGPUShaderStage_Vertex | c.WGPUShaderStage_Fragment,
-            .buffer = .{ .type = if (i == bind_count - 1) c.WGPUBufferBindingType_Uniform else c.WGPUBufferBindingType_ReadOnlyStorage },
+            .buffer = .{ .type = if (i == 6) c.WGPUBufferBindingType_Uniform else c.WGPUBufferBindingType_ReadOnlyStorage },
         };
         const model_layout = c.wgpuDeviceCreateBindGroupLayout(dev, &.{ .label = gpu_mod.str("model"), .entryCount = bind_count, .entries = &model_entries }) orelse return error.Layout;
         errdefer c.wgpuBindGroupLayoutRelease(model_layout);
@@ -343,6 +346,7 @@ pub const MolRenderer = struct {
         m.sphere_atoms = try self.makeStorage("sphere_atoms", std.mem.sliceAsBytes(sphere_atoms.items));
         m.bond_atoms = try self.makeStorage("bond_atoms", std.mem.sliceAsBytes(bond_atoms.items));
         m.line_atoms = try self.makeStorage("line_atoms", std.mem.sliceAsBytes(line_atoms.items));
+        m.glow = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str("glow"), .usage = c.WGPUBufferUsage_Storage | c.WGPUBufferUsage_CopyDst, .size = @max(n, 1) * 4 }) orelse return error.Buffer;
         m.cartoon_deferred = false;
         if (s.residues.len >= self.defer_cartoon_from and anyCartoon(s)) {
             try self.uploadCartoon(m, &.{}, &.{});
@@ -363,9 +367,11 @@ pub const MolRenderer = struct {
             .{ .binding = 4, .buffer = m.bond_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.bond_atoms) },
             .{ .binding = 5, .buffer = m.line_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.line_atoms) },
             .{ .binding = 6, .buffer = m.info, .offset = 0, .size = 16 },
+            .{ .binding = 7, .buffer = m.glow, .offset = 0, .size = c.wgpuBufferGetSize(m.glow) },
         };
         m.bind_group = c.wgpuDeviceCreateBindGroup(self.gpu.device, &.{ .label = gpu_mod.str("model"), .layout = self.model_layout, .entryCount = bind_count, .entries = &entries }) orelse return error.Layout;
         try self.updateSelectionLines(index, s);
+        try self.updateGlow(index, s.atom_glow);
     }
 
     fn anyCartoon(s: *const Structure) bool {
@@ -448,6 +454,7 @@ pub const MolRenderer = struct {
             .{ .binding = 4, .buffer = m.bond_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.bond_atoms) },
             .{ .binding = 5, .buffer = m.sel_line_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.sel_line_atoms) },
             .{ .binding = 6, .buffer = m.info, .offset = 0, .size = 16 },
+            .{ .binding = 7, .buffer = m.glow, .offset = 0, .size = c.wgpuBufferGetSize(m.glow) },
         };
         m.sel_bind_group = c.wgpuDeviceCreateBindGroup(self.gpu.device, &.{ .label = gpu_mod.str("model selection"), .layout = self.model_layout, .entryCount = bind_count, .entries = &entries }) orelse return error.Layout;
     }
@@ -483,6 +490,28 @@ pub const MolRenderer = struct {
             m.surf_alpha = true;
             break;
         };
+    }
+
+    /// Upload the per-atom glow strengths (one u32 per atom for the shader).
+    pub fn updateGlow(self: *MolRenderer, index: usize, glow: []const u8) !void {
+        if (index >= self.models.items.len) return;
+        const m = &self.models.items[index];
+        if (m.glow == null or glow.len != m.atom_count) return;
+        m.any_glow = false;
+        const words = try self.gpa.alloc(u32, @max(glow.len, 1));
+        defer self.gpa.free(words);
+        words[0] = 0;
+        for (glow, 0..) |g, i| {
+            words[i] = g;
+            if (g != 0) m.any_glow = true;
+        }
+        c.wgpuQueueWriteBuffer(self.gpu.queue, m.glow, 0, words.ptr, words.len * 4);
+    }
+
+    /// Some atom glows: the post pass runs the halo blur.
+    pub fn anyGlow(self: *const MolRenderer) bool {
+        for (self.models.items) |m| if (m.any_glow) return true;
+        return false;
     }
 
     /// Any model whose surface must be drawn blended (see drawTransparent).

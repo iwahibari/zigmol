@@ -91,6 +91,8 @@ pub const Structure = struct {
     atom_color: [][4]u8 = &.{},
     atom_repr: []Repr = &.{},
     atom_label: []Label = &.{},
+    /// Glow strength 0..255 (`glow` command): a soft halo in the post pass.
+    atom_glow: []u8 = &.{},
     /// Selection bitset (the single selection shared by 3D, sequence and commands).
     selected: std.DynamicBitSetUnmanaged = .{},
 
@@ -178,6 +180,8 @@ pub const Structure = struct {
         self.atom_color = try a.alloc([4]u8, n);
         self.atom_repr = try a.alloc(Repr, n);
         self.atom_label = try a.alloc(Label, n);
+        self.atom_glow = try a.alloc(u8, n);
+        @memset(self.atom_glow, 0);
         @memset(self.atom_color, .{ 0x90, 0x90, 0x90, 0xff });
         @memset(self.atom_repr, Repr.none);
         @memset(self.atom_label, .none);
@@ -410,6 +414,7 @@ pub const Builder = struct {
             s.atom_color = s.atom_color[0..n];
             s.atom_repr = s.atom_repr[0..n];
             s.atom_label = s.atom_label[0..n];
+            s.atom_glow = s.atom_glow[0..n];
             for (s.frames) |*f| f.* = f.*[0 .. 3 * n];
             s.selected = try std.DynamicBitSetUnmanaged.initEmpty(a, n);
         }

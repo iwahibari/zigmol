@@ -85,6 +85,17 @@ pub const all = [_]Command{
         .run = cmdColor,
     },
     .{
+        .name = "glow",
+        .summary = "Make atoms glow with a soft halo (figures: highlight a ligand or a site); `glow off` clears it",
+        .usage = "glow [spec] [<0-100>|off]",
+        .args = &.{
+            .{ .name = "spec", .kind = .spec, .optional = true, .desc = "atoms (default: the selection, else all)" },
+            .{ .name = "strength", .kind = .text, .optional = true, .desc = "0-100 (default 100) or off; `set glow <factor>` scales the halo" },
+        },
+        .examples = &.{ "glow ligand", "glow /A:50-60 60", "glow off" },
+        .run = cmdGlow,
+    },
+    .{
         .name = "transparency",
         .summary = "Make the molecular surface of atoms see-through (0 = opaque, 100 = invisible); colors keep it",
         .usage = "transparency [spec] <percent>",
@@ -163,7 +174,7 @@ pub const all = [_]Command{
         .summary = "Change a view setting for this session (not saved; use `setting` to persist)",
         .usage = "set <key> <value>",
         .args = &.{
-            .{ .name = "key", .kind = .choice, .choices = &.{ "bg", "projection", "outline", "ao", "depthcue", "shadows", "legend", "scalebar", "quality", "lighting", "cartoon" }, .desc = "see the `set` key table" },
+            .{ .name = "key", .kind = .choice, .choices = &.{ "bg", "projection", "outline", "ao", "depthcue", "shadows", "legend", "scalebar", "glow", "quality", "lighting", "cartoon" }, .desc = "see the `set` key table" },
             .{ .name = "value", .kind = .text, .desc = "color, on/off, perspective/orthographic, low/medium/high, full/soft/flat; cartoon: xsection|width|thickness|pipe|trace <value>" },
         },
         .examples = &.{ "set bg white", "set projection orthographic", "set outline on", "set cartoon xsection barbell", "set cartoon width 1.3", "set cartoon trace off" },
@@ -888,6 +899,45 @@ fn cmdHide(ctx: *Context, args: *Args) RunError!Result {
     return ctx.ok(n, "{d} atoms hidden ({s})", .{ n, name });
 }
 
+fn cmdGlow(ctx: *Context, args: *Args) RunError!Result {
+    try ctx.requireModels();
+    // `glow off` alone clears every atom
+    if (args.peek()) |tok| if (std.mem.eql(u8, tok.text, "off")) {
+        _ = args.next();
+        try ctx.rejectExtra(args);
+        var n: usize = 0;
+        for (ctx.models(), 0..) |m, mi| {
+            try ctx.beginEdit(mi, .glow);
+            @memset(m.atom_glow, 0);
+            n += m.atomCount();
+        }
+        ctx.scene().dirty.colors = true;
+        return ctx.ok(n, "glow off", .{});
+    };
+    const set = try ctx.target(args);
+    var strength: f32 = 100;
+    if (args.next()) |tok| {
+        if (std.mem.eql(u8, tok.text, "off")) {
+            strength = 0;
+        } else {
+            strength = std.fmt.parseFloat(f32, tok.text) catch return ctx.fail(tok.pos, "expected a strength 0-100 or off, got '{s}'", .{tok.text});
+            if (!(strength >= 0 and strength <= 100)) return ctx.fail(tok.pos, "strength must be between 0 and 100", .{});
+        }
+    }
+    try ctx.rejectExtra(args);
+    const value: u8 = @intFromFloat(@round(255.0 * strength / 100.0));
+    var n: usize = 0;
+    for (ctx.models(), 0..) |m, mi| {
+        if (set.masks[mi].count() == 0) continue;
+        try ctx.beginEdit(mi, .glow);
+        var it = set.masks[mi].iterator(.{});
+        while (it.next()) |i| m.atom_glow[i] = value;
+        n += set.masks[mi].count();
+    }
+    ctx.scene().dirty.colors = true;
+    return ctx.ok(n, "{d} atoms glow {d:.0}%", .{ n, strength });
+}
+
 fn cmdTransparency(ctx: *Context, args: *Args) RunError!Result {
     try ctx.requireModels();
     const set = try ctx.target(args);
@@ -1144,6 +1194,15 @@ fn cmdSet(ctx: *Context, args: *Args) RunError!Result {
         sc.dirty.geometry = true;
         ctx.redraw();
         return ctx.ok(0, "cartoon {s} {s}", .{ what.text, v2.text });
+    }
+    if (std.mem.eql(u8, k, "glow")) {
+        try ctx.rejectExtra(args);
+        const f = if (std.mem.eql(u8, val.text, "off")) 0 else if (std.mem.eql(u8, val.text, "on")) 1 else std.fmt.parseFloat(f32, val.text) catch return ctx.fail(val.pos, "expected a glow factor (0-3) or on/off, got '{s}'", .{val.text});
+        if (!(f >= 0 and f <= 3)) return ctx.fail(val.pos, "glow factor must be between 0 and 3", .{});
+        ctx.beginView();
+        sc.view.glow_strength = f;
+        ctx.redraw();
+        return ctx.ok(0, "glow {d:.2}", .{f});
     }
     if (std.mem.eql(u8, k, "lighting")) {
         const l = std.meta.stringToEnum(scene_mod.Lighting, val.text) orelse return ctx.fail(val.pos, "lighting must be full, soft or flat", .{});

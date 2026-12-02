@@ -210,6 +210,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   始まる（app.applyViewSettings）。ゴールデンと GUI は従来の既定のまま。
   surface は src/render/surface.zig（CPU、ガウス密度 + surface nets）を src/render/surface_jobs.zig のワーカーで作り、
   app.requestSurfaces/collectSurfaces が世代を照合してアップロードする。
+  グロー: `glow [spec] [0-100|off]` が Structure.atom_glow（EditKind.glow、dirty.colors）を書き、renderer.updateGlow が
+  モデルのバインド 7（u32/原子）に載せる。mol.wgsl は G バッファの法線 α にグローを書き、post が半解像度で
+  抽出（fs_glow_extract: 色×グロー と被覆）→ 9 タップのガウスを縦横 2 回（bloom_a/b、RGBA16Float）→ 合成で
+  被覆に応じてハロー色（暗い背景では明るく、白では彩度高め）へブレンドする。強さは `set glow <0-3>`、quality low では無効。
   半透明: `transparency [spec] <0-100>` が atom_color の α を書く（schemes の色付けは α を保つ）。α < 255 の原子を含む
   モデルの surface（Model.surf_alpha、updateColors で判定）は G バッファに描かず、合成後のオーバーレイパスで
   mol_renderer.drawTransparent が背面（cull front）→前面（cull back）の順に fs_mesh_alpha でブレンドする（深度書き込みなし、

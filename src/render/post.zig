@@ -16,6 +16,8 @@ const shader_src = @embedFile("shaders/post.wgsl");
 pub const color_format: c.WGPUTextureFormat = c.WGPUTextureFormat_RGBA8UnormSrgb;
 pub const normal_format: c.WGPUTextureFormat = c.WGPUTextureFormat_RGBA8Unorm;
 pub const ao_format: c.WGPUTextureFormat = c.WGPUTextureFormat_R8Unorm;
+/// Half-resolution glow (premultiplied color + coverage), float so faint halos do not band.
+pub const bloom_format: c.WGPUTextureFormat = c.WGPUTextureFormat_RGBA16Float;
 
 pub const Rect = struct { x: u32, y: u32, w: u32, h: u32 };
 
@@ -41,6 +43,8 @@ pub const Params = struct {
     ambient: f32 = 0.12,
     /// Camera view space -> light clip space (MolRenderer.drawShadow); null = no shadows.
     shadow: ?math.Mat4 = null,
+    /// Halo strength for atoms marked by `glow` (G-buffer normal alpha); 0 = skip the blur passes.
+    glow: f32 = 0,
 };
 
 /// std140 mirror of PostUniforms.
@@ -55,6 +59,7 @@ const Uniforms = extern struct {
     shadow_mat: [16]f32,
     light: [4]f32,
     shadow: [4]f32,
+    glow: [4]f32,
 };
 
 const Target = struct {
@@ -83,6 +88,9 @@ pub const Post = struct {
     pipe_ao: c.WGPURenderPipeline,
     pipe_blur: c.WGPURenderPipeline,
     pipe_composite: c.WGPURenderPipeline,
+    pipe_glow_extract: c.WGPURenderPipeline,
+    pipe_glow_h: c.WGPURenderPipeline,
+    pipe_glow_v: c.WGPURenderPipeline,
     /// Present into the swapchain format and into RGBA8 capture targets.
     pipe_present_swap: c.WGPURenderPipeline,
     pipe_present_rgba: c.WGPURenderPipeline,
@@ -92,6 +100,12 @@ pub const Post = struct {
     ao: Target = .{},
     ao_blur: Target = .{},
     final: Target = .{},
+    /// Glow ping-pong at half resolution (extract -> a, blur a -> b -> a, twice).
+    bloom_a: Target = .{},
+    bloom_b: Target = .{},
+    bg_glow_extract: c.WGPUBindGroup = null,
+    bg_glow_h: c.WGPUBindGroup = null,
+    bg_glow_v: c.WGPUBindGroup = null,
     /// Shadow map (Depth32Float, `shadow_size` square); a 1x1 placeholder until shadows are used.
     shadow: Target = .{},
     shadow_size: u32 = 0,
@@ -117,6 +131,7 @@ pub const Post = struct {
             .{ .binding = 5, .visibility = c.WGPUShaderStage_Fragment, .texture = .{ .sampleType = c.WGPUTextureSampleType_Float, .viewDimension = c.WGPUTextureViewDimension_2D } },
             .{ .binding = 6, .visibility = c.WGPUShaderStage_Fragment, .texture = .{ .sampleType = c.WGPUTextureSampleType_Depth, .viewDimension = c.WGPUTextureViewDimension_2D } },
             .{ .binding = 7, .visibility = c.WGPUShaderStage_Fragment, .sampler = .{ .type = c.WGPUSamplerBindingType_Comparison } },
+            .{ .binding = 8, .visibility = c.WGPUShaderStage_Fragment, .texture = .{ .sampleType = c.WGPUTextureSampleType_Float, .viewDimension = c.WGPUTextureViewDimension_2D } },
         };
         const layout = c.wgpuDeviceCreateBindGroupLayout(dev, &.{ .label = gpu_mod.str("post"), .entryCount = entries.len, .entries = &entries }) orelse return error.Layout;
         errdefer c.wgpuBindGroupLayoutRelease(layout);
@@ -167,12 +182,18 @@ pub const Post = struct {
             .pipe_ao = null,
             .pipe_blur = null,
             .pipe_composite = null,
+            .pipe_glow_extract = null,
+            .pipe_glow_h = null,
+            .pipe_glow_v = null,
             .pipe_present_swap = null,
             .pipe_present_rgba = null,
         };
         self.pipe_ao = try self.makePipeline("fs_ao", ao_format);
         self.pipe_blur = try self.makePipeline("fs_blur", ao_format);
         self.pipe_composite = try self.makePipeline("fs_composite", color_format);
+        self.pipe_glow_extract = try self.makePipeline("fs_glow_extract", bloom_format);
+        self.pipe_glow_h = try self.makePipeline("fs_glow_blur_h", bloom_format);
+        self.pipe_glow_v = try self.makePipeline("fs_glow_blur_v", bloom_format);
         self.pipe_present_swap = try self.makePipeline(if (isSrgb(gpu.format)) "fs_present" else "fs_present_encode", gpu.format);
         self.pipe_present_rgba = try self.makePipeline("fs_present", color_format);
         return self;
@@ -182,7 +203,7 @@ pub const Post = struct {
         self.releaseTargets();
         self.shadow.release();
         c.wgpuSamplerRelease(self.sampler_cmp);
-        inline for (.{ "pipe_ao", "pipe_blur", "pipe_composite", "pipe_present_swap", "pipe_present_rgba" }) |f| c.wgpuRenderPipelineRelease(@field(self, f));
+        inline for (.{ "pipe_ao", "pipe_blur", "pipe_composite", "pipe_glow_extract", "pipe_glow_h", "pipe_glow_v", "pipe_present_swap", "pipe_present_rgba" }) |f| c.wgpuRenderPipelineRelease(@field(self, f));
         c.wgpuBufferRelease(self.uniform_buf);
         c.wgpuSamplerRelease(self.sampler);
         c.wgpuPipelineLayoutRelease(self.pipeline_layout);
@@ -220,11 +241,11 @@ pub const Post = struct {
     }
 
     fn releaseTargets(self: *Post) void {
-        inline for (.{ "bg_ao", "bg_blur", "bg_composite", "bg_present" }) |f| {
+        inline for (.{ "bg_ao", "bg_blur", "bg_composite", "bg_present", "bg_glow_extract", "bg_glow_h", "bg_glow_v" }) |f| {
             if (@field(self, f) != null) c.wgpuBindGroupRelease(@field(self, f));
             @field(self, f) = null;
         }
-        inline for (.{ "color", "normal", "depth", "ao", "ao_blur", "final" }) |f| @field(self, f).release();
+        inline for (.{ "color", "normal", "depth", "ao", "ao_blur", "final", "bloom_a", "bloom_b" }) |f| @field(self, f).release();
         self.width = 0;
         self.height = 0;
     }
@@ -247,6 +268,10 @@ pub const Post = struct {
     }
 
     fn makeBindGroup(self: *Post, label: [:0]const u8, color: c.WGPUTextureView, normal: c.WGPUTextureView, depth: c.WGPUTextureView, ao: c.WGPUTextureView) !c.WGPUBindGroup {
+        return self.makeBindGroupBloom(label, color, normal, depth, ao, self.bloom_a.view);
+    }
+
+    fn makeBindGroupBloom(self: *Post, label: [:0]const u8, color: c.WGPUTextureView, normal: c.WGPUTextureView, depth: c.WGPUTextureView, ao: c.WGPUTextureView, bloom: c.WGPUTextureView) !c.WGPUBindGroup {
         const entries = [_]c.WGPUBindGroupEntry{
             .{ .binding = 0, .buffer = self.uniform_buf, .offset = 0, .size = @sizeOf(Uniforms) },
             .{ .binding = 1, .sampler = self.sampler },
@@ -256,12 +281,13 @@ pub const Post = struct {
             .{ .binding = 5, .textureView = ao },
             .{ .binding = 6, .textureView = self.shadow.view },
             .{ .binding = 7, .sampler = self.sampler_cmp },
+            .{ .binding = 8, .textureView = bloom },
         };
         return c.wgpuDeviceCreateBindGroup(self.gpu.device, &.{ .label = gpu_mod.str(label), .layout = self.layout, .entryCount = entries.len, .entries = &entries }) orelse error.Layout;
     }
 
     fn makeBindGroups(self: *Post) !void {
-        inline for (.{ "bg_ao", "bg_blur", "bg_composite", "bg_present" }) |f| {
+        inline for (.{ "bg_ao", "bg_blur", "bg_composite", "bg_present", "bg_glow_extract", "bg_glow_h", "bg_glow_v" }) |f| {
             if (@field(self, f) != null) c.wgpuBindGroupRelease(@field(self, f));
             @field(self, f) = null;
         }
@@ -269,6 +295,9 @@ pub const Post = struct {
         self.bg_blur = try self.makeBindGroup("post blur", self.color.view, self.normal.view, self.depth.view, self.ao.view);
         self.bg_composite = try self.makeBindGroup("post composite", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view);
         self.bg_present = try self.makeBindGroup("post present", self.final.view, self.normal.view, self.depth.view, self.ao_blur.view);
+        self.bg_glow_extract = try self.makeBindGroupBloom("glow extract", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view, self.bloom_b.view);
+        self.bg_glow_h = try self.makeBindGroupBloom("glow h", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view, self.bloom_a.view);
+        self.bg_glow_v = try self.makeBindGroupBloom("glow v", self.color.view, self.normal.view, self.depth.view, self.ao_blur.view, self.bloom_b.view);
     }
 
     /// The shadow map view at `size`×`size`, (re)creating it when the size changes.
@@ -294,6 +323,8 @@ pub const Post = struct {
         self.ao = try self.makeTarget("ao", ao_format, 0);
         self.ao_blur = try self.makeTarget("ao blur", ao_format, 0);
         self.final = try self.makeTarget("final", color_format, c.WGPUTextureUsage_CopySrc);
+        self.bloom_a = try self.makeTargetSized("bloom a", bloom_format, 0, @max(w / 2, 1), @max(h / 2, 1));
+        self.bloom_b = try self.makeTargetSized("bloom b", bloom_format, 0, @max(w / 2, 1), @max(h / 2, 1));
         if (self.shadow.tex == null) _ = try self.ensureShadow(1);
         try self.makeBindGroups();
     }
@@ -303,7 +334,7 @@ pub const Post = struct {
         const bg = linearBg(bg_srgb);
         const attachments = [_]c.WGPURenderPassColorAttachment{
             .{ .view = self.color.view, .depthSlice = c.WGPU_DEPTH_SLICE_UNDEFINED, .loadOp = c.WGPULoadOp_Clear, .storeOp = c.WGPUStoreOp_Store, .clearValue = .{ .r = bg[0], .g = bg[1], .b = bg[2], .a = 0 } },
-            .{ .view = self.normal.view, .depthSlice = c.WGPU_DEPTH_SLICE_UNDEFINED, .loadOp = c.WGPULoadOp_Clear, .storeOp = c.WGPUStoreOp_Store, .clearValue = .{ .r = 0.5, .g = 0.5, .b = 1, .a = 1 } },
+            .{ .view = self.normal.view, .depthSlice = c.WGPU_DEPTH_SLICE_UNDEFINED, .loadOp = c.WGPULoadOp_Clear, .storeOp = c.WGPUStoreOp_Store, .clearValue = .{ .r = 0.5, .g = 0.5, .b = 1, .a = 0 } },
         };
         const depth: c.WGPURenderPassDepthStencilAttachment = .{
             .view = self.depth.view,
@@ -344,6 +375,8 @@ pub const Post = struct {
             .light = .{ p.light_dir[0], p.light_dir[1], p.light_dir[2], p.ambient },
             // x = on, y = map size, z = normal offset (Å), w = depth bias (0..1 units)
             .shadow = .{ if (p.shadow != null) 1 else 0, @floatFromInt(@max(self.shadow_size, 1)), 0.35, 0.0015 },
+            // x = on, y = strength, zw = texel of the half-resolution glow textures
+            .glow = .{ if (p.glow > 0) 1 else 0, p.glow, 2.0 / @as(f32, @floatFromInt(self.width)), 2.0 / @as(f32, @floatFromInt(self.height)) },
         };
         c.wgpuQueueWriteBuffer(self.gpu.queue, self.uniform_buf, 0, &u, @sizeOf(Uniforms));
     }
@@ -376,6 +409,13 @@ pub const Post = struct {
         if (p.ao) {
             fullscreen(encoder, "ao", self.ao.view, self.pipe_ao, self.bg_ao, null, null);
             fullscreen(encoder, "ao blur", self.ao_blur.view, self.pipe_blur, self.bg_blur, null, null);
+        }
+        if (p.glow > 0) {
+            fullscreen(encoder, "glow extract", self.bloom_a.view, self.pipe_glow_extract, self.bg_glow_extract, null, null);
+            for (0..2) |_| {
+                fullscreen(encoder, "glow h", self.bloom_b.view, self.pipe_glow_h, self.bg_glow_h, null, null);
+                fullscreen(encoder, "glow v", self.bloom_a.view, self.pipe_glow_v, self.bg_glow_v, null, null);
+            }
         }
         fullscreen(encoder, "composite", self.final.view, self.pipe_composite, self.bg_composite, null, null);
     }

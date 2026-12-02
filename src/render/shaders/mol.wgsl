@@ -19,6 +19,11 @@ struct Uniforms {
 @group(1) @binding(4) var<storage, read> bond_atoms: array<u32>;   // 2 per stick instance
 @group(1) @binding(5) var<storage, read> line_atoms: array<u32>;   // 2 per line bond
 @group(1) @binding(6) var<uniform> model_info: vec4<u32>;          // x = first pick id of this model
+@group(1) @binding(7) var<storage, read> glow: array<u32>;         // halo strength 0..255 per atom
+
+fn glow_of(i: u32) -> f32 {
+    return f32(glow[i]) / 255.0;
+}
 
 fn atom_pos(i: u32) -> vec3<f32> {
     return vec3<f32>(positions[3u * i], positions[3u * i + 1u], positions[3u * i + 2u]);
@@ -65,8 +70,9 @@ struct FragOut {
     @builtin(frag_depth) depth: f32,
 };
 
-fn encode_normal(n: vec3<f32>) -> vec4<f32> {
-    return vec4<f32>(n * 0.5 + 0.5, 1.0);
+// The G-buffer normal's alpha carries the glow strength for the post pass.
+fn encode_normal(n: vec3<f32>, g: f32) -> vec4<f32> {
+    return vec4<f32>(n * 0.5 + 0.5, g);
 }
 
 struct PickOut {
@@ -83,6 +89,7 @@ struct SphereVary {
     @location(2) point: vec3<f32>,
     @location(3) @interpolate(flat) color: vec4<f32>,
     @location(4) @interpolate(flat) atom_id: u32,
+    @location(5) @interpolate(flat) glow: f32,
 };
 
 @vertex
@@ -106,6 +113,7 @@ fn vs_sphere(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     o.point = q;
     o.color = unpack4x8unorm(colors[atom]);
     o.atom_id = atom + 1u + model_info.x;
+    o.glow = glow_of(atom);
     return o;
 }
 
@@ -131,7 +139,7 @@ fn fs_sphere(in: SphereVary) -> FragOut {
     let n = (h.xyz - in.center) / in.radius;
     var o: FragOut;
     o.color = vec4<f32>(shade(in.color.rgb, n), 1.0);
-    o.normal = encode_normal(n);
+    o.normal = encode_normal(n, in.glow);
     o.depth = depth_of(h.xyz);
     return o;
 }
@@ -165,6 +173,8 @@ struct CylVary {
     @location(4) @interpolate(flat) color_b: vec4<f32>,
     @location(5) @interpolate(flat) id_a: u32,
     @location(6) @interpolate(flat) id_b: u32,
+    @location(7) @interpolate(flat) glow_a: f32,
+    @location(8) @interpolate(flat) glow_b: f32,
 };
 
 // 12 triangles of a unit box; bit 0 = along axis, bit 1 = u, bit 2 = v.
@@ -207,6 +217,8 @@ fn vs_cylinder(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32)
     o.point = q;
     o.color_a = unpack4x8unorm(colors[a]);
     o.color_b = unpack4x8unorm(colors[b]);
+    o.glow_a = glow_of(a);
+    o.glow_b = glow_of(b);
     o.id_a = a + 1u;
     o.id_b = b + 1u;
     return o;
@@ -253,7 +265,7 @@ fn fs_cylinder(in: CylVary) -> FragOut {
     let col = select(in.color_b, in.color_a, h.w < 0.5);
     var o: FragOut;
     o.color = vec4<f32>(shade(col.rgb, n), 1.0);
-    o.normal = encode_normal(n);
+    o.normal = encode_normal(n, select(in.glow_b, in.glow_a, h.w < 0.5));
     o.depth = depth_of(h.xyz);
     return o;
 }
@@ -281,6 +293,7 @@ struct LineVary {
     @builtin(position) pos: vec4<f32>,
     @location(0) @interpolate(flat) color: vec4<f32>,
     @location(1) @interpolate(flat) atom_id: u32,
+    @location(2) @interpolate(flat) glow: f32,
 };
 
 const LINE_IDX = array<u32, 6>(0u, 1u, 2u, 2u, 1u, 3u);
@@ -323,6 +336,7 @@ fn vs_line(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
     o.pos = c;
     o.color = unpack4x8unorm(colors[atom]);
     o.atom_id = atom + 1u + model_info.x;
+    o.glow = glow_of(atom);
     return o;
 }
 
@@ -335,7 +349,7 @@ struct LineOut {
 fn fs_line(in: LineVary) -> LineOut {
     var o: LineOut;
     o.color = vec4<f32>(srgb_to_linear(in.color.rgb) * 0.9, 1.0); // unlit; 0.9 linear ≈ 0.95 sRGB
-    o.normal = encode_normal(vec3<f32>(0.0, 0.0, 1.0));
+    o.normal = encode_normal(vec3<f32>(0.0, 0.0, 1.0), in.glow);
     return o;
 }
 
@@ -359,6 +373,7 @@ struct MeshVary {
     // interpolated, so surface patches of different atoms blend instead of stepping (R7)
     @location(2) color: vec4<f32>,
     @location(3) @interpolate(flat) atom_id: u32,
+    @location(4) glow: f32,
 };
 
 @vertex
@@ -370,6 +385,7 @@ fn vs_mesh(in: MeshIn) -> MeshVary {
     o.n = (u.view * vec4<f32>(in.normal, 0.0)).xyz;
     o.color = unpack4x8unorm(colors[in.atom]);
     o.atom_id = in.atom + 1u + model_info.x;
+    o.glow = glow_of(in.atom);
     return o;
 }
 
@@ -381,7 +397,7 @@ fn fs_mesh(in: MeshVary) -> LineOut {
     if (dot(n, to_eye) < 0.0) { n = -n; }
     var o: LineOut;
     o.color = vec4<f32>(shade(in.color.rgb, n), 1.0);
-    o.normal = encode_normal(n);
+    o.normal = encode_normal(n, in.glow);
     return o;
 }
 
@@ -433,6 +449,6 @@ fn fs_overlay(in: OverlayVary) -> LineOut {
     if (dot(n, to_eye) < 0.0) { n = -n; }
     var o: LineOut;
     o.color = vec4<f32>(shade(in.color.rgb, n), 1.0);
-    o.normal = encode_normal(n);
+    o.normal = encode_normal(n, 0.0);
     return o;
 }

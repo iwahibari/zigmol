@@ -1229,6 +1229,7 @@ pub const App = struct {
                 const cols = try self.scene.displayColors(self.gpa, i);
                 defer self.gpa.free(cols);
                 self.renderer.updateColors(i, cols);
+                try self.renderer.updateGlow(i, m.atom_glow);
                 try self.renderer.updateSelectionLines(i, m); // selection changes arrive as color changes
             }
             d.colors = false;
@@ -1920,6 +1921,7 @@ pub const App = struct {
             .fxaa = hq,
             .light_dir = geometry.Style.light_dir,
             .ambient = self.renderer.style.ambient,
+            .glow = if (self.renderer.anyGlow() and hq) v.glow_strength else 0,
         };
     }
 

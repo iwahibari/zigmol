@@ -54,6 +54,8 @@ pub const ViewSettings = struct {
     /// HUD for figures: a color bar for the last gradient scheme, a scale bar in Å.
     legend: bool = false,
     scale_bar: bool = false,
+    /// Multiplier of the glow halo (`set glow`), 0 disables it.
+    glow_strength: f32 = 1.0,
 };
 
 pub const MeasureKind = enum { distance, angle, dihedral, hbond };

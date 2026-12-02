@@ -88,12 +88,15 @@ pub const EditKind = enum {
     coords,
     /// Residue numbering (`renumber`): the residue table is snapshotted whole.
     numbering,
+    /// Per-atom glow strength (`glow`).
+    glow,
 
     fn elemSize(k: EditKind) usize {
         return switch (k) {
             .colors => 4,
             .repr => 1,
             .labels => 1,
+            .glow => 1,
             .coords => 12,
             .numbering => @sizeOf(structure.Residue),
         };
@@ -891,6 +894,7 @@ pub const Engine = struct {
             .colors => std.mem.sliceAsBytes(m.atom_color),
             .repr => std.mem.sliceAsBytes(m.atom_repr),
             .labels => std.mem.sliceAsBytes(m.atom_label),
+            .glow => m.atom_glow,
             .coords => std.mem.sliceAsBytes(m.coords()),
             .numbering => std.mem.sliceAsBytes(m.residues),
         };
@@ -902,7 +906,7 @@ pub const Engine = struct {
 
     fn markDirty(self: *Engine, kind: EditKind) void {
         switch (kind) {
-            .colors => self.scene.dirty.colors = true,
+            .colors, .glow => self.scene.dirty.colors = true,
             .repr => self.scene.dirty.geometry = true,
             .labels => {
                 self.scene.dirty.labels = true;
@@ -1233,6 +1237,24 @@ test "transparency sets the alpha channel, color keeps it, undo restores it" {
     try std.testing.expect(!env.run("transparency 120").ok);
     try std.testing.expect(env.run("undo; undo").ok);
     try std.testing.expectEqual(@as(u8, 255), s.atom_color[0][3]);
+}
+
+test "glow marks atoms, scales with set glow, and undoes" {
+    const gpa = std.testing.allocator;
+    var env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    const s = env.scene.models.items[0];
+    try std.testing.expect(env.run("glow :1-3 50").ok);
+    try std.testing.expectEqual(@as(u8, 128), s.atom_glow[0]);
+    try std.testing.expect(env.run("glow :1-3").ok);
+    try std.testing.expectEqual(@as(u8, 255), s.atom_glow[0]);
+    try std.testing.expect(env.run("set glow 2").ok);
+    try std.testing.expectEqual(@as(f32, 2), env.scene.view.glow_strength);
+    try std.testing.expect(!env.run("glow :1 150").ok);
+    try std.testing.expect(env.run("glow off").ok);
+    try std.testing.expectEqual(@as(u8, 0), s.atom_glow[0]);
+    try std.testing.expect(env.run("undo").ok);
+    try std.testing.expectEqual(@as(u8, 255), s.atom_glow[0]);
 }
 
 test "renumber shifts a chain and undoes" {

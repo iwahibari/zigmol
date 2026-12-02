@@ -16,6 +16,7 @@
 | `show` | `show [spec] [sticks|spheres|ballstick|lines|cartoon|surface]` | Show atoms in a representation | ○ |
 | `hide` | `hide [spec] [repr]` | Hide a representation (all representations when none is given) | ○ |
 | `color` | `color [spec] <color|scheme>` | Color atoms with a single color or a scheme | ○ |
+| `glow` | `glow [spec] [<0-100>|off]` | Make atoms glow with a soft halo (figures: highlight a ligand or a site); `glow off` clears it | ○ |
 | `transparency` | `transparency [spec] <percent>` | Make the molecular surface of atoms see-through (0 = opaque, 100 = invisible); colors keep it | ○ |
 | `renumber` | `renumber <spec> <+n|-n|start N>` | Shift the residue numbers of the chains touched by spec (+n / -n), or start them at N | ○ |
 | `label` | `label [spec] [residues|atoms|off]` | Show residue or atom labels, or remove labels | ○ |
@@ -156,6 +157,25 @@ color bychain
 color ligand :< 5 byhetero
 ```
 
+### glow
+
+`glow [spec] [<0-100>|off]`
+
+Make atoms glow with a soft halo (figures: highlight a ligand or a site); `glow off` clears it
+
+| 引数 | 種類 | 説明 |
+| --- | --- | --- |
+| `spec`（省略可） | spec | atoms (default: the selection, else all) |
+| `strength`（省略可） | text | 0-100 (default 100) or off; `set glow <factor>` scales the halo |
+
+例:
+
+```
+glow ligand
+glow /A:50-60 60
+glow off
+```
+
 ### transparency
 
 `transparency [spec] <percent>`
@@ -294,7 +314,7 @@ Change a view setting for this session (not saved; use `setting` to persist)
 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
-| `key` | choice: `bg` / `projection` / `outline` / `ao` / `depthcue` / `shadows` / `legend` / `scalebar` / `quality` / `lighting` / `cartoon` | see the `set` key table |
+| `key` | choice: `bg` / `projection` / `outline` / `ao` / `depthcue` / `shadows` / `legend` / `scalebar` / `glow` / `quality` / `lighting` / `cartoon` | see the `set` key table |
 | `value` | text | color, on/off, perspective/orthographic, low/medium/high, full/soft/flat; cartoon: xsection|width|thickness|pipe|trace <value> |
 
 例:
@@ -650,6 +670,7 @@ Exit zigmol
 | `shadows` | `on|off` | shadow map from the light (soft, off at quality low) |
 | `legend` | `on|off` | color bar for the last gradient scheme (bfactor, plddt, rainbow, hydrophobic, electrostatic) at the right edge |
 | `scalebar` | `on|off` | scale bar in Å at the bottom left |
+| `glow` | `<0-3>|on|off` | strength of the halo around atoms marked with the `glow` command (default 1) |
 | `quality` | `low|medium|high` | rendering quality: low = no AO/FXAA, medium = 8 AO samples, high = 16 |
 | `lighting` | `full|soft|flat` | lighting model (flat suits publication figures) |
 | `cartoon` | `xsection rounded|oval|barbell, width F, thickness F, pipe F, trace on|off` | cartoon cross-section style, scale factors (1 = default) and whether coils and helices pass through the Cα atoms (default on; strands are always smoothed) |

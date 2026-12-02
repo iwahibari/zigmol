@@ -13,6 +13,7 @@ struct PostUniforms {
     shadow_mat: mat4x4<f32>, // view space -> light clip space
     light: vec4<f32>,   // view-space direction toward the light; w = ambient fraction
     shadow: vec4<f32>,  // x = shadows on, y = map size, z = normal offset (Å), w = depth bias
+    glow: vec4<f32>,    // x = glow on, y = strength, zw = texel size of the half-res glow textures
 };
 
 @group(0) @binding(0) var<uniform> u: PostUniforms;
@@ -23,6 +24,7 @@ struct PostUniforms {
 @group(0) @binding(5) var tex_ao: texture_2d<f32>;
 @group(0) @binding(6) var tex_shadow: texture_depth_2d;
 @group(0) @binding(7) var samp_cmp: sampler_comparison;
+@group(0) @binding(8) var tex_bloom: texture_2d<f32>;
 
 struct Vary {
     @builtin(position) pos: vec4<f32>,
@@ -163,89 +165,147 @@ fn linear_z(p: vec2<i32>) -> f32 {
     return view_pos(p, d).z;
 }
 
+// ---------------------------------------------------------------- glow (halo)
+
+// Half resolution: premultiplied color of glowing pixels (G-buffer normal alpha) and coverage.
+@fragment
+fn fs_glow_extract(in: Vary) -> @location(0) vec4<f32> {
+    let base = vec2<i32>(in.uv * u.size.xy);
+    var acc = vec4<f32>(0.0);
+    for (var dy = 0; dy < 2; dy = dy + 1) {
+        for (var dx = 0; dx < 2; dx = dx + 1) {
+            let q = clamp(base + vec2<i32>(dx, dy), vec2<i32>(0), vec2<i32>(u.size.xy) - 1);
+            let g = textureLoad(tex_normal, q, 0).a;
+            if (g > 0.0) {
+                let col = textureLoad(tex_color, q, 0).rgb;
+                acc += vec4<f32>(col * g, g);
+            }
+        }
+    }
+    return acc * 0.25;
+}
+
+const GLOW_W = array<f32, 5>(0.227, 0.1946, 0.1216, 0.054, 0.016);
+
+fn glow_blur(uv: vec2<f32>, step: vec2<f32>) -> vec4<f32> {
+    var acc = textureSample(tex_bloom, samp, uv) * GLOW_W[0];
+    for (var i = 1; i < 5; i = i + 1) {
+        let o = step * f32(i);
+        acc += (textureSample(tex_bloom, samp, uv + o) + textureSample(tex_bloom, samp, uv - o)) * GLOW_W[i];
+    }
+    return acc;
+}
+
+@fragment
+fn fs_glow_blur_h(in: Vary) -> @location(0) vec4<f32> {
+    return glow_blur(in.uv, vec2<f32>(u.glow.z * 2.0, 0.0));
+}
+
+@fragment
+fn fs_glow_blur_v(in: Vary) -> @location(0) vec4<f32> {
+    return glow_blur(in.uv, vec2<f32>(0.0, u.glow.w * 2.0));
+}
+
 @fragment
 fn fs_composite(in: Vary) -> @location(0) vec4<f32> {
+    // sampled first (uniform control flow); it is a blurred coverage, so it also reaches
+    // the background around a glowing object
+    let bloom = textureSample(tex_bloom, samp, in.uv);
     let p = pixel_of(in.uv);
     let d = load_depth(p);
-    if (d >= 1.0) {
-        return u.bg;
-    }
-    var col = textureLoad(tex_color, p, 0).rgb;
-    let z = view_pos(p, d).z;
+    var col = u.bg.rgb;
+    var alpha = u.bg.a;
+    if (d < 1.0) {
+        alpha = 1.0;
+        col = textureLoad(tex_color, p, 0).rgb;
+        let z = view_pos(p, d).z;
 
-    if (u.flags.x > 0.5) {
-        let ao = textureLoad(tex_ao, p, 0).r;
-        col = col * mix(1.0, ao, u.params.y);
-    }
+        if (u.flags.x > 0.5) {
+            let ao = textureLoad(tex_ao, p, 0).r;
+            col = col * mix(1.0, ao, u.params.y);
+        }
 
-    if (u.shadow.x > 0.5) {
-        // Geometry was lit as albedo * (a + (1 - a) * n·l); scale that back toward the ambient
-        // term where the light is blocked. 3x3 taps of a linear comparison sampler (2x2 PCF each).
-        let n = load_normal(p);
-        let l = normalize(u.light.xyz);
-        let ndl = max(dot(n, l), 0.0);
-        if (ndl > 0.0) {
-            let pos = view_pos(p, d);
-            let q = u.shadow_mat * vec4<f32>(pos + n * u.shadow.z, 1.0);
-            let suv = vec2<f32>(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
-            if (all(suv >= vec2<f32>(0.0)) && all(suv <= vec2<f32>(1.0)) && q.z <= 1.0) {
-                let texel = 1.0 / u.shadow.y;
-                var vis = 0.0;
-                for (var j = -1; j <= 1; j = j + 1) {
-                    for (var i = -1; i <= 1; i = i + 1) {
-                        vis += textureSampleCompareLevel(tex_shadow, samp_cmp, suv + vec2<f32>(f32(i), f32(j)) * texel, q.z - u.shadow.w);
+        if (u.shadow.x > 0.5) {
+            // Geometry was lit as albedo * (a + (1 - a) * n·l); scale that back toward the ambient
+            // term where the light is blocked. 3x3 taps of a linear comparison sampler (2x2 PCF each).
+            let n = load_normal(p);
+            let l = normalize(u.light.xyz);
+            let ndl = max(dot(n, l), 0.0);
+            if (ndl > 0.0) {
+                let pos = view_pos(p, d);
+                let q = u.shadow_mat * vec4<f32>(pos + n * u.shadow.z, 1.0);
+                let suv = vec2<f32>(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5);
+                if (all(suv >= vec2<f32>(0.0)) && all(suv <= vec2<f32>(1.0)) && q.z <= 1.0) {
+                    let texel = 1.0 / u.shadow.y;
+                    var vis = 0.0;
+                    for (var j = -1; j <= 1; j = j + 1) {
+                        for (var i = -1; i <= 1; i = i + 1) {
+                            vis += textureSampleCompareLevel(tex_shadow, samp_cmp, suv + vec2<f32>(f32(i), f32(j)) * texel, q.z - u.shadow.w);
+                        }
                     }
+                    vis = vis / 9.0;
+                    let a = u.light.w;
+                    col = col * (a + (1.0 - a) * ndl * vis) / max(a + (1.0 - a) * ndl, 1e-3);
                 }
-                vis = vis / 9.0;
-                let a = u.light.w;
-                col = col * (a + (1.0 - a) * ndl * vis) / max(a + (1.0 - a) * ndl, 1e-3);
             }
+        }
+
+        if (u.flags.y > 0.5) {
+            // Silhouette: a neighbour that lies farther back than the threshold; the strength ramps
+            // with the depth gap so the line is anti-aliased instead of a hard step. Crease: a
+            // neighbour at about the same depth whose normal turns away. Eight neighbours at the
+            // line width; a fractional width blends the second ring in.
+            let wf = max(u.params.z, 0.5);
+            let w = i32(ceil(wf));
+            let n = load_normal(p);
+            var edge = 0.0;
+            let thresh = u.cam.w;
+            let offs = array<vec2<i32>, 8>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1), vec2<i32>(1, 1), vec2<i32>(-1, 1), vec2<i32>(1, -1), vec2<i32>(-1, -1));
+            for (var i = 0; i < 8; i = i + 1) {
+                let o = offs[i] * w;
+                let q = p + o;
+                let qz = linear_z(q);
+                let diag = select(1.0, 0.7, i >= 4);
+                // only the nearer surface draws the line (keeps lines one-sided)
+                if (qz > -1e8) {
+                    let gap = z - qz;
+                    let sil = smoothstep(thresh * 0.5, thresh * 1.5, gap);
+                    var crease = 0.0;
+                    if (gap > -thresh && gap <= thresh) {
+                        let qn = load_normal(q);
+                        crease = smoothstep(0.45, 0.75, 1.0 - dot(n, qn)) * 0.6;
+                    }
+                    edge = max(edge, max(sil, crease) * diag);
+                } else {
+                    edge = max(edge, diag); // background behind: silhouette
+                }
+            }
+            // thin lines: soften by the fractional part of the width
+            edge = edge * clamp(wf, 0.5, 1.0);
+            let line = vec3<f32>(0.003, 0.0035, 0.004); // ≈ sRGB (0.04, 0.045, 0.05)
+            col = mix(col, line, edge * 0.9);
+        }
+
+        if (u.params.w > 0.0) {
+            let near = u.cam.x;
+            let far = u.cam.y;
+            let t = clamp((-z - near) / max(far - near, 1e-3), 0.0, 1.0);
+            col = mix(col, u.bg.rgb, t * t * u.params.w);
         }
     }
 
-    if (u.flags.y > 0.5) {
-        // Silhouette: a neighbour that lies farther back than the threshold; the strength ramps
-        // with the depth gap so the line is anti-aliased instead of a hard step. Crease: a
-        // neighbour at about the same depth whose normal turns away. Eight neighbours at the
-        // line width; a fractional width blends the second ring in.
-        let wf = max(u.params.z, 0.5);
-        let w = i32(ceil(wf));
-        let n = load_normal(p);
-        var edge = 0.0;
-        let thresh = u.cam.w;
-        let offs = array<vec2<i32>, 8>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1), vec2<i32>(1, 1), vec2<i32>(-1, 1), vec2<i32>(1, -1), vec2<i32>(-1, -1));
-        for (var i = 0; i < 8; i = i + 1) {
-            let o = offs[i] * w;
-            let q = p + o;
-            let qz = linear_z(q);
-            let diag = select(1.0, 0.7, i >= 4);
-            // only the nearer surface draws the line (keeps lines one-sided)
-            if (qz > -1e8) {
-                let gap = z - qz;
-                let sil = smoothstep(thresh * 0.5, thresh * 1.5, gap);
-                var crease = 0.0;
-                if (gap > -thresh && gap <= thresh) {
-                    let qn = load_normal(q);
-                    crease = smoothstep(0.45, 0.75, 1.0 - dot(n, qn)) * 0.6;
-                }
-                edge = max(edge, max(sil, crease) * diag);
-            } else {
-                edge = max(edge, diag); // background behind: silhouette
-            }
-        }
-        // thin lines: soften by the fractional part of the width
-        edge = edge * clamp(wf, 0.5, 1.0);
-        let line = vec3<f32>(0.003, 0.0035, 0.004); // ≈ sRGB (0.04, 0.045, 0.05)
-        col = mix(col, line, edge * 0.9);
+    if (u.glow.x > 0.5 && bloom.a > 0.002) {
+        // Halo color: brightened on a dark background, saturated on a light one. The glowing
+        // object itself keeps most of its shading (its own glow value tempers the blend).
+        let gc = bloom.rgb / bloom.a;
+        let lum = dot(u.bg.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let halo = mix(gc + (vec3<f32>(1.0) - gc) * 0.4, gc * 0.8, smoothstep(0.25, 0.6, lum));
+        let own = textureLoad(tex_normal, p, 0).a;
+        let k = clamp(bloom.a * u.glow.y * 1.8, 0.0, 1.0) * 0.9 * (1.0 - 0.7 * own);
+        col = mix(col, halo, k);
+        alpha = max(alpha, k);
     }
-
-    if (u.params.w > 0.0) {
-        let near = u.cam.x;
-        let far = u.cam.y;
-        let t = clamp((-z - near) / max(far - near, 1e-3), 0.0, 1.0);
-        col = mix(col, u.bg.rgb, t * t * u.params.w);
-    }
-    return vec4<f32>(col, 1.0);
+    return vec4<f32>(col, alpha);
 }
 
 // ---------------------------------------------------------------- FXAA (present)
