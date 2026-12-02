@@ -227,12 +227,16 @@ pub const white = hex("#ffffff");
 pub const black = hex("#000000");
 
 /// Layout metrics (logical pixels; scaled by UI scale at runtime).
-pub const menubar_h: f32 = 28;
+/// Header and tab strip follow browser proportions (Chrome: toolbar ~36 px, tab strip ~34 px);
+/// the mock's 22 px rows read cramped next to other desktop apps.
+pub const menubar_h: f32 = 36;
 pub const footer_h: f32 = 24;
 /// Model info line under the 3D view.
 pub const info_h: f32 = 20;
 pub const bar_h: f32 = 26;
-pub const tab_h: f32 = 26;
+pub const tab_h: f32 = 34;
+/// Dock header bars share the tab strip's height so the three bottom borders line up.
+pub const dock_bar_h: f32 = tab_h;
 pub const tab_min_w: f32 = 112;
 pub const chip_h: f32 = 24;
 pub const chip_gap: f32 = 3;
@@ -256,9 +260,9 @@ pub const dock_pad: f32 = 10;
 pub const radius: f32 = 2;
 /// Windows gets a larger base: next to Yu Gothic UI / Segoe UI at their usual sizes, Inter at
 /// 13.5 px reads small (x-height), and Windows apps run at 9 pt = 12 px plus the text scale.
-pub const font_ui: f32 = if (@import("builtin").os.tag == .windows) 15 else 13.5;
-pub const font_mono: f32 = 13;
-pub const font_small: f32 = 12;
+pub const font_ui: f32 = if (@import("builtin").os.tag == .windows) 16 else 14.5;
+pub const font_mono: f32 = 13.5;
+pub const font_small: f32 = 12.5;
 pub const font_tooltip: f32 = 14;
 pub const tooltip_rounding: f32 = 6;
 pub const font_tiny: f32 = 11;

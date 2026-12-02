@@ -364,12 +364,14 @@ fn drawMenuBar(ctx: *Context, W: f32, h: f32) void {
     w.rect(w.v2(0, 0), w.v2(W, h), theme.panel_bg, 255, 0);
     w.hline(0, W, h - 1, theme.border);
 
-    const logo_h = 14 * s;
+    const logo_h = 16 * s;
     w.logo(w.v2(10 * s, (h - 1 - logo_h) / 2), logo_h);
-    var x = (10 + 18 + 10) * s;
+    var x = (10 + 20 + 10) * s;
+    // menu buttons are bar_h tall, centered in the taller header
+    const item_y = @floor((h - 1 - theme.bar_h * s) / 2);
     var id_buf: [32]u8 = undefined;
     for (menus, 0..) |menu, i| {
-        c.igSetCursorScreenPos(w.v2(x, 0));
+        c.igSetCursorScreenPos(w.v2(x, item_y));
         const popup_id = w.fmtZ(&id_buf, "##menu-{d}", .{i});
         const item_pos = c.igGetCursorScreenPos();
         var ib: [32]u8 = undefined;
@@ -570,18 +572,18 @@ fn menuAction(ctx: *Context, cmd: []const u8) void {
 
 // ---------------------------------------------------------------- dock frame
 
-/// Dock header bar (22 px, bar background, 1 px bottom border). Returns the y below it.
+/// Dock header bar (tab-strip height, bar background, 1 px bottom border). Returns the y below it.
 fn dockHeader(p0: w.Vec2, x1: f32, s: f32) f32 {
-    const h = theme.bar_h * s;
+    const h = theme.dock_bar_h * s;
     w.rect(p0, w.v2(x1, p0.y + h), theme.panel_bg, 255, 0);
     w.hline(p0.x, x1, p0.y + h - 1, theme.border);
     return p0.y + h;
 }
 
-/// The 26 px cell with the dock open/close toggle. `left_side` puts its border on the right.
+/// The dock-header cell with the dock open/close toggle. `left_side` puts its border on the right.
 fn dockToggle(ctx: *Context, id: [:0]const u8, x: f32, y: f32, open: bool, icon: w.Icon, left_side: bool, font: [*c]c.ImFont, s: f32) bool {
     const cell_w = theme.dock_toggle_w * s;
-    const h = theme.bar_h * s;
+    const h = theme.dock_bar_h * s;
     if (open) {
         if (left_side) w.vline(x + cell_w - 1, y, y + h - 1, theme.border) else w.vline(x, y, y + h - 1, theme.border);
     }
@@ -605,7 +607,7 @@ fn drawLeftDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         var id_buf: [24]u8 = undefined;
         for (panel_labels, 0..) |label, i| {
             if (x + theme.icon_btn_w * s > toggle_x - 2 * s) break;
-            c.igSetCursorScreenPos(w.v2(x, p0.y + (theme.bar_h * s - 1 - theme.icon_btn_h * s) / 2));
+            c.igSetCursorScreenPos(w.v2(x, p0.y + (theme.dock_bar_h * s - 1 - theme.icon_btn_h * s) / 2));
             const pnl: Panel = @fromBackingInt(@intCast(i));
             if (w.iconButton(w.fmtZ(&id_buf, "##panel-{d}", .{i}), panel_icons[i], st.panel == pnl, .{}, s)) {
                 st.panel = pnl;
@@ -2017,7 +2019,7 @@ fn drawRightDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     if (!st.right_open) return;
 
     // header actions, right-aligned: new thread, more
-    const by = p0.y + (theme.bar_h * s - 1 - theme.icon_btn_h * s) / 2;
+    const by = p0.y + (theme.dock_bar_h * s - 1 - theme.icon_btn_h * s) / 2;
     var bx = p1.x - 6 * s - theme.icon_btn_w * s;
     c.igSetCursorScreenPos(w.v2(bx, by));
     if (w.iconButton("##chat-more", .dots, false, .{}, s)) _ = c.igOpenPopup_Str("##chat-more-menu", 0);
@@ -2058,7 +2060,7 @@ fn drawRightDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     if (w.itemTooltip(ctx.font_ui, "New thread")) ctx.keep_awake = true;
     // provider / model chip, left of the actions
     const chip_x0 = p0.x + theme.dock_toggle_w * s + 6 * s;
-    drawModelChip(ctx, w.v2(chip_x0, p0.y + (theme.bar_h * s - 1 - theme.chip_h * s) / 2), bx - 6 * s - chip_x0);
+    drawModelChip(ctx, w.v2(chip_x0, p0.y + (theme.dock_bar_h * s - 1 - theme.chip_h * s) / 2), bx - 6 * s - chip_x0);
 
     // body (transcript) above the composer
     const composer_h = theme.composer_h * s;
