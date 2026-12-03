@@ -6,7 +6,8 @@ const std = @import("std");
 const c = @import("c");
 const w = @import("widgets.zig");
 const theme = @import("theme.zig");
-const Engine = @import("../cmd/engine.zig").Engine;
+const engine_mod = @import("../cmd/engine.zig");
+const Engine = engine_mod.Engine;
 const log = @import("../log.zig");
 const native = @import("../platform/native_dialog.zig");
 
@@ -39,6 +40,18 @@ pub const FileDialog = struct {
     native_mode: Mode = .open,
     native_dir: [std.fs.max_path_bytes]u8 = undefined,
     native_dir_len: usize = 0,
+    /// What confirming runs: `open "<path>"`, `save "<path>" <extra>` or `movie "<path>" <extra>`.
+    verb: Verb = .open,
+    /// Options after the file name (an agent's `save`/`movie` handed to the dialog, Engine.SavePrompt).
+    extra_buf: [512]u8 = undefined,
+    extra_len: usize = 0,
+    /// The file name a save dialog starts with (the agent's proposal; empty = generic).
+    default_name: [256]u8 = undefined,
+    default_name_len: usize = 0,
+    /// Opened for an agent's request (cancelling is logged so the chat shows what happened).
+    from_prompt: bool = false,
+
+    pub const Verb = enum { open, save, movie };
 
     const structure_exts = [_][]const u8{ ".pdb", ".ent", ".cif", ".mmcif", ".sdf", ".sd", ".mol", ".mol2", ".zms", ".gz" };
 
@@ -71,7 +84,7 @@ pub const FileDialog = struct {
 
     fn nativeMain(d: *FileDialog, gpa: std.mem.Allocator, io: std.Io) void {
         const dir: ?[]const u8 = if (d.native_dir_len > 0) d.native_dir[0..d.native_dir_len] else null;
-        d.native_result = native.run(gpa, io, d.env, d.native_mode, dir);
+        d.native_result = native.run(gpa, io, d.env, d.native_mode, dir, d.defaultName());
         d.native_done.store(true, .release);
     }
 
@@ -91,8 +104,53 @@ pub const FileDialog = struct {
             // fall back to the in-app browser
             log.warn("file dialog: {s}; using the built-in browser", .{r.problem});
             d.prefer_native = false;
-            d.showBuiltin(d.native_mode, if (d.native_dir_len > 0) d.native_dir[0..d.native_dir_len] else null);
+            d.startBuiltin(d.native_mode, if (d.native_dir_len > 0) d.native_dir[0..d.native_dir_len] else null);
+        } else {
+            d.cancelled();
         }
+    }
+
+    /// The dialog closed without a choice.
+    fn cancelled(d: *FileDialog) void {
+        d.open = false;
+        if (d.from_prompt) log.info("{s} {s} cancelled: no file written", .{ @tagName(d.verb), d.defaultName() orelse "" });
+        d.from_prompt = false;
+    }
+
+    fn defaultName(d: *const FileDialog) ?[]const u8 {
+        return if (d.default_name_len > 0) d.default_name[0..d.default_name_len] else null;
+    }
+
+    fn extra(d: *const FileDialog) []const u8 {
+        return d.extra_buf[0..d.extra_len];
+    }
+
+    /// Reset what a menu-opened dialog runs (the agent's prompt sets these itself).
+    fn plain(d: *FileDialog, mode: Mode) void {
+        d.verb = if (mode == .open) .open else .save;
+        d.extra_len = 0;
+        d.default_name_len = 0;
+        d.from_prompt = false;
+    }
+
+    /// An agent's `save` / `movie` with a bare name: ask where to put it, starting in the
+    /// folder of the last opened file. Confirming runs the statement with the chosen path.
+    pub fn showPrompt(d: *FileDialog, gpa: std.mem.Allocator, engine: *Engine, p: engine_mod.SavePrompt) void {
+        const ext = std.fs.path.extension(p.name());
+        const mode: Mode = switch (p.verb) {
+            .movie => .save_movie,
+            .save => if (std.ascii.eqlIgnoreCase(ext, ".zms")) .save_session else if (std.ascii.eqlIgnoreCase(ext, ".html") or std.ascii.eqlIgnoreCase(ext, ".htm")) .save_html else if (std.ascii.eqlIgnoreCase(ext, ".zmc")) .save_script else .save_image,
+        };
+        d.verb = switch (p.verb) {
+            .save => .save,
+            .movie => .movie,
+        };
+        d.extra_len = @min(p.extra().len, d.extra_buf.len);
+        @memcpy(d.extra_buf[0..d.extra_len], p.extra()[0..d.extra_len]);
+        d.default_name_len = @min(p.name().len, d.default_name.len);
+        @memcpy(d.default_name[0..d.default_name_len], p.name()[0..d.default_name_len]);
+        d.from_prompt = true;
+        d.start(gpa, engine.io, mode, engine.last_opened_dir orelse engine.home_dir);
     }
 
     fn clearEntries(d: *FileDialog, gpa: std.mem.Allocator) void {
@@ -108,24 +166,30 @@ pub const FileDialog = struct {
     /// Open the dialog in `start_dir` (null = keep the last folder, else the current directory).
     /// The OS dialog is used when available; otherwise the in-app browser.
     pub fn show(d: *FileDialog, gpa: std.mem.Allocator, io: std.Io, mode: Mode, start_dir: ?[]const u8) void {
+        d.plain(mode);
+        d.start(gpa, io, mode, start_dir);
+    }
+
+    fn start(d: *FileDialog, gpa: std.mem.Allocator, io: std.Io, mode: Mode, start_dir: ?[]const u8) void {
         if (d.prefer_native and d.startNative(gpa, io, mode, start_dir)) return;
-        d.showBuiltin(mode, start_dir);
+        d.startBuiltin(mode, start_dir);
     }
 
     pub fn showBuiltin(d: *FileDialog, mode: Mode, start_dir: ?[]const u8) void {
+        d.plain(mode);
+        d.startBuiltin(mode, start_dir);
+    }
+
+    fn startBuiltin(d: *FileDialog, mode: Mode, start_dir: ?[]const u8) void {
         d.open = true;
         d.mode = mode;
         d.focus_path = mode != .open;
         @memset(&d.error_buf, 0);
         if (start_dir) |sd| d.setDir(sd) else if (d.dir_len == 0) d.setDir(".");
-        const default_name: []const u8 = switch (mode) {
-            .open => "",
-            .save_image => "zigmol.png",
-            .save_session => "zigmol.zms",
-            .save_html => "zigmol.html",
-        };
+        const default_name = native.defaultName(mode, d.defaultName());
         @memset(&d.name_buf, 0);
-        @memcpy(d.name_buf[0..default_name.len], default_name);
+        const n = @min(default_name.len, d.name_buf.len - 1);
+        @memcpy(d.name_buf[0..n], default_name[0..n]);
         d.needs_refresh = true;
     }
 
@@ -149,6 +213,8 @@ pub const FileDialog = struct {
             .save_image => return std.ascii.eqlIgnoreCase(ext, ".png") or std.ascii.eqlIgnoreCase(ext, ".ppm"),
             .save_session => return std.ascii.eqlIgnoreCase(ext, ".zms"),
             .save_html => return std.ascii.eqlIgnoreCase(ext, ".html") or std.ascii.eqlIgnoreCase(ext, ".htm"),
+            .save_movie => return std.ascii.eqlIgnoreCase(ext, ".gif") or std.ascii.eqlIgnoreCase(ext, ".apng") or std.ascii.eqlIgnoreCase(ext, ".mp4"),
+            .save_script => return std.ascii.eqlIgnoreCase(ext, ".zmc"),
             .open => {
                 for (structure_exts) |e| if (std.ascii.eqlIgnoreCase(ext, e)) return true;
                 return false;
@@ -220,13 +286,14 @@ pub const FileDialog = struct {
                 return;
             }
         }
-        const cmd = switch (d.mode) {
+        const cmd = switch (d.verb) {
             .open => std.fmt.bufPrint(&cb, "open \"{s}\"", .{path}) catch return,
-            .save_image, .save_session, .save_html => std.fmt.bufPrint(&cb, "save \"{s}\"", .{path}) catch return,
+            .save, .movie => std.fmt.bufPrint(&cb, "{s} \"{s}\"{s}{s}", .{ @tagName(d.verb), path, if (d.extra_len > 0) " " else "", d.extra() }) catch return,
         };
         const out = engine.run(.gui, cmd);
         if (out.ok) {
             d.open = false;
+            d.from_prompt = false;
         } else {
             d.setError("{s}", .{out.message});
         }
@@ -239,6 +306,11 @@ pub const FileDialog = struct {
 
     pub fn draw(d: *FileDialog, gpa: std.mem.Allocator, engine: *Engine, font_ui: [*c]c.ImFont, font_mono: [*c]c.ImFont, s: f32) void {
         d.pollNative(gpa, engine);
+        // an agent asked to save with a bare name: ask where (one dialog at a time)
+        if (!d.open and d.native_thread == null and engine.pending_prompts.items.len > 0) {
+            const p = engine.pending_prompts.orderedRemove(0);
+            d.showPrompt(gpa, engine, p);
+        }
         if (!d.open) return;
         const io = engine.io;
         if (d.needs_refresh) d.refresh(gpa, io);
@@ -260,17 +332,11 @@ pub const FileDialog = struct {
             c.igPopStyleColor(2);
             c.igPopStyleVar(3);
         }
-        if (!keep_open or c.igIsKeyPressed_Bool(c.ImGuiKey_Escape, false)) d.open = false;
+        if (!keep_open or c.igIsKeyPressed_Bool(c.ImGuiKey_Escape, false)) d.cancelled();
 
         // header
-        const title: []const u8 = switch (d.mode) {
-            .open => "Open structure or session",
-            .save_image => "Save image",
-            .save_session => "Save session",
-            .save_html => "Export web page",
-        };
         w.pushFont(font_ui, theme.font_ui);
-        w.textSlice(title);
+        w.textSlice(native.title(d.mode));
         w.popFont();
         c.igSameLine(0, 12 * s);
         w.pushFont(font_ui, theme.font_small);
@@ -279,6 +345,8 @@ pub const FileDialog = struct {
             .save_image => ".png or .ppm",
             .save_session => ".zms",
             .save_html => ".html",
+            .save_movie => ".gif / .apng / .mp4",
+            .save_script => ".zmc",
         });
         w.popFont();
 
@@ -429,7 +497,7 @@ pub const FileDialog = struct {
             } else d.confirmName(engine);
         }
         c.igSetCursorScreenPos(w.v2(x1 - bw - 8 * s - cancel_w, y));
-        if (w.outlineButton("##fd-cancel", "cancel", s)) d.open = false;
+        if (w.outlineButton("##fd-cancel", "cancel", s)) d.cancelled();
         c.igDummy(w.v2(0, 2 * s));
     }
 

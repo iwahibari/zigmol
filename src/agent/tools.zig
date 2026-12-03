@@ -210,7 +210,7 @@ pub fn call(host: Host, gpa: std.mem.Allocator, name: []const u8, args_json: []c
             js.beginObject() catch return error.OutOfMemory;
             js.objectField("command") catch return error.OutOfMemory;
             js.write(text) catch return error.OutOfMemory;
-            if (!confirm) if (irreversible(text)) |why| {
+            if (!confirm) if (irreversible(text, host.engine)) |why| {
                 js.objectField("ok") catch return error.OutOfMemory;
                 js.write(false) catch return error.OutOfMemory;
                 js.objectField("error") catch return error.OutOfMemory;
@@ -293,6 +293,19 @@ pub fn call(host: Host, gpa: std.mem.Allocator, name: []const u8, args_json: []c
         const ss: u32 = if (obj.get("supersample")) |v| (if (v == .integer and v.integer > 0) @intCast(@min(v.integer, 4)) else 2) else 2;
         const overwrite = if (obj.get("overwrite")) |v| v == .bool and v.bool else false;
         const render = host.render_file orelse return errorResult(gpa, "no GPU available for render_to_file");
+        if (host.engine.wantsSavePrompt(host.source, path)) {
+            // a window is open and the name has no folder: the person picks where it goes
+            var eb: [96]u8 = undefined;
+            var ew: std.Io.Writer = .fixed(&eb);
+            ew.print("width {d}", .{w}) catch {};
+            if (h > 0) ew.print(" height {d}", .{h}) catch {};
+            if (transparent) ew.writeAll(" transparent") catch {};
+            ew.print(" supersample {d}", .{ss}) catch {};
+            host.engine.queueSavePrompt(.save, path, ew.buffered()) catch return errorResult(gpa, "path too long");
+            aw.deinit();
+            const msg = try std.fmt.allocPrint(gpa, "{{\"path\":{f},\"pending\":true,\"message\":\"a save dialog is open: the user chooses the folder and the file is written then; nothing is on disk yet\"}}", .{std.json.fmt(path, .{})});
+            return .{ .json = msg };
+        }
         if (!overwrite) {
             if (std.Io.Dir.cwd().access(host.engine.io, path, .{})) |_| {
                 aw.deinit();
@@ -749,14 +762,19 @@ fn errorResult(gpa: std.mem.Allocator, msg: []const u8) std.mem.Allocator.Error!
 }
 
 /// Commands an LLM may only run after the user agreed (docs/SPEC.md §8).
-fn irreversible(line: []const u8) ?[]const u8 {
+fn irreversible(line: []const u8, engine: *const Engine) ?[]const u8 {
     var it = std.mem.splitScalar(u8, line, ';');
     while (it.next()) |stmt| {
         const t = std.mem.trim(u8, stmt, " \t");
         const name = t[0 .. std.mem.indexOfScalar(u8, t, ' ') orelse t.len];
         if (std.mem.eql(u8, name, "quit")) return "quit exits the application";
         if (std.mem.eql(u8, name, "close")) return "close discards open models (not undoable)";
-        if (std.mem.eql(u8, name, "save")) return "save writes a file";
+        if (std.mem.eql(u8, name, "save")) {
+            // with a window and a bare name the file dialog is the confirmation
+            var args: engine_mod.Args = .{ .line = t[name.len..], .i = 0 };
+            const file = args.next() orelse return "save writes a file";
+            if (!engine.wantsSavePrompt(.chat, file.text)) return "save writes a file";
+        }
     }
     return null;
 }

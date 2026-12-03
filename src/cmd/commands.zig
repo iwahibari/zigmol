@@ -125,7 +125,7 @@ pub const all = [_]Command{
             .{ .name = "spec", .kind = .spec, .optional = true, .desc = "target (selection or everything when omitted; `label off` alone clears all, text labels included)" },
             .{ .name = "mode", .kind = .choice, .optional = true, .choices = &.{ "residues", "atoms", "off", "text" }, .desc = "what to label (default residues); `text` places the rest of the line at the target's center" },
         },
-        .examples = &.{ "label sel residues", "label ligand atoms", "label off" , "label ligand text \"heme\""},
+        .examples = &.{ "label sel residues", "label ligand atoms", "label off", "label ligand text \"heme\"" },
         .run = cmdLabel,
     },
     .{
@@ -665,6 +665,7 @@ fn cmdMovie(ctx: *Context, args: *Args) RunError!Result {
     const usage_text = "usage: movie <out.gif|out.apng|out.mp4|dir> [turntable [DEG]] [rock [DEG]] [keyframes] [frames N] [from A] [to B] [step S] [fps F] [width W] [height H]";
     const out = args.next() orelse return ctx.fail(null, "{s}", .{usage_text});
     if (out.text.len >= 400) return ctx.fail(out.pos, "path too long", .{});
+    const extra = std.mem.trim(u8, args.line[args.i..], " \t");
     const n = eng.frameCount();
     var from: usize = 0;
     var to: usize = 0;
@@ -743,6 +744,7 @@ fn cmdMovie(ctx: *Context, args: *Args) RunError!Result {
         std.mem.trimEnd(u8, out.text, "/\\")
     else
         "";
+    if (eng.wantsSavePrompt(ctx.source, out.text)) return deferToDialog(ctx, .movie, out, extra);
     if (!to_encoder) std.Io.Dir.cwd().createDirPath(eng.io, dir) catch |e| return ctx.fail(out.pos, "cannot create '{s}': {s}", .{ dir, @errorName(e) });
 
     const base = ctx.scene().camera;
@@ -1319,12 +1321,26 @@ fn applyPreset(ctx: *Context, n: usize) RunError!void {
     ctx.engine.s.preset = @intCast(n);
 }
 
+/// An agent's `save` / `movie` with a bare file name while a window is open: the file dialog
+/// asks the person where to put it and runs the statement again with the chosen path.
+fn deferToDialog(ctx: *Context, verb: @import("engine.zig").SavePrompt.Verb, file: @import("engine.zig").Token, extra: []const u8) RunError!Result {
+    ctx.engine.queueSavePrompt(verb, file.text, extra) catch |e| switch (e) {
+        error.NameTooLong => return ctx.fail(file.pos, "path too long", .{}),
+        error.OutOfMemory => return error.OutOfMemory,
+    };
+    return ctx.ok(0, "asking the user where to save {s} (a file dialog is open; the file is written once they pick a folder)", .{file.text});
+}
+
 fn cmdSave(ctx: *Context, args: *Args) RunError!Result {
     const file = args.next() orelse return ctx.fail(null, "usage: save <file.png|.html|.zms> [width W] [height H] [transparent] [supersample N]", .{});
+    // the options as typed, for the file dialog (which runs the statement again with the chosen path)
+    const extra = std.mem.trim(u8, args.line[args.i..], " \t");
+    const ask = ctx.engine.wantsSavePrompt(ctx.source, file.text);
     const ext = std.fs.path.extension(file.text);
     if (std.ascii.eqlIgnoreCase(ext, ".html") or std.ascii.eqlIgnoreCase(ext, ".htm")) {
         try ctx.rejectExtra(args);
         try ctx.requireModels();
+        if (ask) return deferToDialog(ctx, .save, file, extra);
         var aw: std.Io.Writer.Allocating = .init(ctx.arena);
         const stats = html_export.write(ctx.arena, &aw.writer, ctx.scene()) catch |e| return ctx.fail(file.pos, "cannot build the page: {s}", .{@errorName(e)});
         std.Io.Dir.cwd().writeFile(ctx.engine.io, .{ .sub_path = file.text, .data = aw.written() }) catch |e| return ctx.fail(file.pos, "cannot write '{s}': {s}", .{ file.text, @errorName(e) });
@@ -1332,6 +1348,7 @@ fn cmdSave(ctx: *Context, args: *Args) RunError!Result {
     }
     if (std.ascii.eqlIgnoreCase(ext, ".zmc")) {
         try ctx.rejectExtra(args);
+        if (ask) return deferToDialog(ctx, .save, file, extra);
         var aw: std.Io.Writer.Allocating = .init(ctx.arena);
         const n = writeScript(ctx, &aw.writer) catch return error.OutOfMemory;
         std.Io.Dir.cwd().writeFile(ctx.engine.io, .{ .sub_path = file.text, .data = aw.written() }) catch |e| return ctx.fail(file.pos, "cannot write '{s}': {s}", .{ file.text, @errorName(e) });
@@ -1340,6 +1357,7 @@ fn cmdSave(ctx: *Context, args: *Args) RunError!Result {
     if (std.ascii.eqlIgnoreCase(ext, ".zms")) {
         try ctx.rejectExtra(args);
         try ctx.requireModels();
+        if (ask) return deferToDialog(ctx, .save, file, extra);
         const sess = session.capture(ctx.arena, ctx.scene()) catch return error.OutOfMemory;
         var aw: std.Io.Writer.Allocating = .init(ctx.arena);
         session.write(&aw.writer, sess) catch return error.OutOfMemory;
@@ -1365,6 +1383,7 @@ fn cmdSave(ctx: *Context, args: *Args) RunError!Result {
     if (req.width > 16384 or req.height > 16384) return ctx.fail(null, "image size must be at most 16384 pixels", .{});
     if (req.supersample < 1 or req.supersample > 4) return ctx.fail(null, "supersample must be 1..4", .{});
     try ctx.requireModels();
+    if (ask) return deferToDialog(ctx, .save, file, extra);
     try ctx.engine.pending_saves.append(ctx.engine.gpa, req);
     return ctx.ok(0, "rendering {s}…", .{file.text});
 }

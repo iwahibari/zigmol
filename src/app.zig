@@ -377,6 +377,8 @@ pub const App = struct {
 
         // a lone `open` loads in the background (not in headless / bench runs)
         self.engine.async_open = !opts.headless and !opts.bench;
+        // with a window, an agent's `save x.png` / `movie x.gif` asks where to put the file
+        self.engine.prompt_saves = !opts.headless and !opts.bench;
         if (opts.file) |f| {
             if (!opts.headless) self.load_started_at = Window.time();
             // interactive start: the window comes up at once and the file loads behind a progress

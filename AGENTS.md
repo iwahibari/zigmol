@@ -19,13 +19,19 @@ figure look: white background, outline, ambient occlusion, shadows, quality high
 
 | Tool | Use it for |
 | --- | --- |
-| `run_commands` | Everything that changes the scene (`open`, `select`, `show`, `color`, `view`, `set`, `movie`, …). Returns ok / atom count / message per command. `save`, `close`, `quit` need `confirm: true` after asking the user. |
+| `run_commands` | Everything that changes the scene (`open`, `select`, `show`, `color`, `view`, `set`, `movie`, …). Returns ok / atom count / message per command. `close`, `quit` and a `save` to a path with a folder need `confirm: true` after asking the user. |
 | `get_scene` | What is open: chains, ligands, representations, selection size. Call it first. |
 | `describe_model` | Sequence and secondary structure per chain, ligands, numbering, B-factor range. |
 | `query` | Residues matched by a specifier (check a selection before acting on it). |
 | `get_measurements` | Distances / angles / hydrogen bonds drawn in the view and the analysis tables as rows. |
 | `get_view` / `set_view` | Camera as numbers (target, distance, rotation, fov). `get_view.command` is a `camera …` line that reproduces the view exactly. |
 | `render_to_file` | The figure itself: PNG at any size, transparent background, supersampling. Refuses to overwrite unless `overwrite: true`; `thumbnail: true` returns a small preview inline. |
+
+Where files go: when zigmol has a window, `save x.png`, `movie x.gif` and `render_to_file` with a
+bare file name open a save dialog, the person picks the folder, and the file is written then (the
+result says "asking the user where to save"; nothing is on disk yet, so do not report the file as
+written). Use a bare name unless the person named a folder; a path with a folder is written as
+given. Headless runs write at once.
 | `capture_view` | A small PNG returned inline so you can look at the result before rendering. |
 | `check_framing` | Numbers instead of a look: atoms on screen, bounding box and coverage of the view, how many atom centres are visible, which residues hide them, and a suggested fix. Call it after `view` / `turn` / `zoom`. |
 | `get_atoms` | Per-atom chain, residue, name, element, coordinates, B-factor (for distances, closest residues, numeric cameras). |

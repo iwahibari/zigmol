@@ -191,6 +191,11 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   ImGui のキャレット位置へ動かす（変換中の文字列は IME の窓がその場に出す）。
 - ファイル選択は OS のダイアログ（src/platform/native_dialog.zig: zenity / kdialog / comdlg32、別スレッド）を優先し、
   無ければ src/ui/file_dialog.zig の内蔵ブラウザ。--ui open は内蔵ブラウザ、--ui open-native は OS 側（テストは PATH に偽 zenity）。
+  エージェント（source .chat: チャットと MCP 接続）の `save x.png` / `movie x.gif` / render_to_file は、窓があり（engine.prompt_saves）
+  ファイル名にフォルダが無ければ書かずに engine.pending_prompts（SavePrompt: verb・名前・残りの引数）に積み、file_dialog.draw が
+  1 件ずつ showPrompt で保存ダイアログ（提案名＝その名前、.gif なら save_movie、.zmc なら save_script）を開く。確定で
+  `save|movie "<選んだパス>" <残りの引数>` を .gui で実行し、キャンセルは log に出す。フォルダ付きのパスは従来どおり直接書く
+  （run_commands の confirm 要求はその場合だけ）。ヘッドレスは常に直接書く。確認は偽 zenity を PATH に置き MCP ソケットから送る。
 - chat の接続先チップ（右ドックのヘッダー、layout.drawModelChip）はモデルメニュー（layout.drawModelMenu、チップの下に開く）: provider ごとの候補は src/agent/chat.zig の
   modelChoices、保存先キーは chat.modelKey（agent.model / agent.copilot_model / agent.claude_model）。確認は --ui chat-model。
   anthropic / openai（互換エンドポイント含む）はメニューを開いたときに `/v1/models` を裏で 1 回取得し（chat.requestModels、

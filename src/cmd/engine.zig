@@ -157,6 +157,25 @@ pub const SaveRequest = struct {
     }
 };
 
+/// A `save` / `movie` an agent asked for with a bare file name while a window is open: the
+/// file dialog asks the person where to put it, then runs `<verb> "<chosen path>" <extra>`.
+pub const SavePrompt = struct {
+    pub const Verb = enum { save, movie };
+    verb: Verb,
+    name_buf: [256]u8 = undefined,
+    name_len: usize = 0,
+    /// The rest of the statement after the file name (options), as typed.
+    extra_buf: [256]u8 = undefined,
+    extra_len: usize = 0,
+
+    pub fn name(p: *const SavePrompt) []const u8 {
+        return p.name_buf[0..p.name_len];
+    }
+    pub fn extra(p: *const SavePrompt) []const u8 {
+        return p.extra_buf[0..p.extra_len];
+    }
+};
+
 /// A file to open in the background (see Engine.async_open).
 pub const OpenRequest = struct {
     path_buf: [1024]u8 = undefined,
@@ -633,6 +652,11 @@ pub const Engine = struct {
     /// Set by `movie x.mp4` after its frames were queued; the app encodes them.
     /// Movies queued by `movie` (encoded after their frames are rendered; several per line are fine).
     pending_movies: std.ArrayList(MovieRequest) = .empty,
+    /// Set by the app while a window is open: `save` / `movie` (and render_to_file) from an
+    /// agent (source .chat) with a bare file name do not write into the working directory;
+    /// they are queued here and the file dialog asks the person where to save.
+    prompt_saves: bool = false,
+    pending_prompts: std.ArrayList(SavePrompt) = .empty,
 
     // --- trajectory playback
 
@@ -721,9 +745,29 @@ pub const Engine = struct {
         self.history.deinit(self.gpa);
         self.pending_saves.deinit(self.gpa);
         self.pending_movies.deinit(self.gpa);
+        self.pending_prompts.deinit(self.gpa);
         self.dynamic.deinit(self.gpa);
         if (self.last_opened_dir) |d| self.gpa.free(d);
         self.arena_state.deinit();
+    }
+
+    /// Should a `save` / `movie` of `file` from `source` ask the person where to save instead
+    /// of writing? Only for agents, only with a window, and only when the name has no folder
+    /// (a path with a folder was chosen deliberately, usually by the person).
+    pub fn wantsSavePrompt(self: *const Engine, source: log.Source, file: []const u8) bool {
+        if (!self.prompt_saves or source != .chat) return false;
+        return std.mem.indexOfAny(u8, file, "/\\") == null;
+    }
+
+    /// Queue the question for the file dialog (see wantsSavePrompt).
+    pub fn queueSavePrompt(self: *Engine, verb: SavePrompt.Verb, file: []const u8, extra: []const u8) !void {
+        var p: SavePrompt = .{ .verb = verb };
+        if (file.len > p.name_buf.len or extra.len > p.extra_buf.len) return error.NameTooLong;
+        @memcpy(p.name_buf[0..file.len], file);
+        p.name_len = file.len;
+        @memcpy(p.extra_buf[0..extra.len], extra);
+        p.extra_len = extra.len;
+        try self.pending_prompts.append(self.gpa, p);
     }
 
     pub fn addDynamic(self: *Engine, cmd: DynCommand) !void {
@@ -1516,6 +1560,55 @@ test "label text places a free label; label off clears it" {
     try std.testing.expectEqual(@as(usize, 2), env.scene.texts.items.len);
     o = env.run("label off");
     try std.testing.expectEqual(@as(usize, 0), env.scene.texts.items.len);
+}
+
+test "an agent's save / movie with a bare name is handed to the file dialog" {
+    const gpa = std.testing.allocator;
+    const env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    _ = env.run("open 1crn.pdb");
+    // without a window (prompt_saves off) the agent's save renders at once
+    var o = env.engine.run(.chat, "save fig.png width 800");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(@as(usize, 1), env.engine.pending_saves.items.len);
+    env.engine.pending_saves.clearRetainingCapacity();
+
+    env.engine.prompt_saves = true;
+    o = env.engine.run(.chat, "save fig.png width 800 transparent");
+    try std.testing.expect(o.ok);
+    try std.testing.expect(std.mem.indexOf(u8, o.message, "asking") != null);
+    try std.testing.expectEqual(@as(usize, 0), env.engine.pending_saves.items.len);
+    try std.testing.expectEqual(@as(usize, 1), env.engine.pending_prompts.items.len);
+    const p = env.engine.pending_prompts.items[0];
+    try std.testing.expectEqual(SavePrompt.Verb.save, p.verb);
+    try std.testing.expectEqualStrings("fig.png", p.name());
+    try std.testing.expectEqualStrings("width 800 transparent", p.extra());
+    // bad options still fail before anything is asked
+    o = env.engine.run(.chat, "save fig.png widht 800");
+    try std.testing.expect(!o.ok);
+    try std.testing.expectEqual(@as(usize, 1), env.engine.pending_prompts.items.len);
+    // a path with a folder was chosen deliberately: written as asked
+    o = env.engine.run(.chat, "save out/fig.png");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(@as(usize, 1), env.engine.pending_saves.items.len);
+    env.engine.pending_saves.clearRetainingCapacity();
+    // the person's own command and the dialog's re-run (.gui) are never asked again
+    o = env.engine.run(.gui, "save \"/tmp/fig.png\" width 800 transparent");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(@as(usize, 1), env.engine.pending_saves.items.len);
+    try std.testing.expectEqual(@as(u32, 800), env.engine.pending_saves.items[0].width);
+    try std.testing.expect(env.engine.pending_saves.items[0].transparent);
+    env.engine.pending_saves.clearRetainingCapacity();
+    // movie: queued as a prompt, no frames rendered yet
+    o = env.engine.run(.chat, "movie turn.gif turntable frames 12");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(@as(usize, 0), env.engine.pending_saves.items.len);
+    try std.testing.expectEqual(@as(usize, 0), env.engine.pending_movies.items.len);
+    try std.testing.expectEqual(@as(usize, 2), env.engine.pending_prompts.items.len);
+    const m = env.engine.pending_prompts.items[1];
+    try std.testing.expectEqual(SavePrompt.Verb.movie, m.verb);
+    try std.testing.expectEqualStrings("turn.gif", m.name());
+    try std.testing.expectEqualStrings("turntable frames 12", m.extra());
 }
 
 test "a chat turn is one undo step" {

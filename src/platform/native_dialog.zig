@@ -5,7 +5,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-pub const Mode = enum { open, save_image, save_session, save_html };
+pub const Mode = enum { open, save_image, save_session, save_html, save_movie, save_script };
 
 pub const Result = struct {
     /// Chosen path (gpa-owned), null when cancelled or unavailable.
@@ -49,31 +49,45 @@ pub fn available(env: ?*const std.process.Environ.Map, io: std.Io) bool {
     return findTool(env, io) != null;
 }
 
+/// The file name a save dialog starts with (null = the mode's generic one).
+pub fn defaultName(mode: Mode, name: ?[]const u8) []const u8 {
+    if (name) |n| if (n.len > 0) return n;
+    return switch (mode) {
+        .open => "",
+        .save_image => "zigmol.png",
+        .save_session => "zigmol.zms",
+        .save_html => "zigmol.html",
+        .save_movie => "zigmol.gif",
+        .save_script => "zigmol.zmc",
+    };
+}
+
+pub fn title(mode: Mode) []const u8 {
+    return switch (mode) {
+        .open => "Open structure or session",
+        .save_image => "Save image",
+        .save_session => "Save session",
+        .save_html => "Export web page",
+        .save_movie => "Save movie",
+        .save_script => "Save command script",
+    };
+}
+
 /// Blocking: show the dialog and return the choice. Call from a worker thread.
-pub fn run(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.Map, mode: Mode, start_dir: ?[]const u8) Result {
-    if (builtin.os.tag == .windows) return runWindows(gpa, mode, start_dir);
+/// `name` is the file name a save dialog starts with (null = generic).
+pub fn run(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.Map, mode: Mode, start_dir: ?[]const u8, name: ?[]const u8) Result {
+    if (builtin.os.tag == .windows) return runWindows(gpa, mode, start_dir, name);
     if (builtin.os.tag != .linux) return .{ .problem = "no native file dialog on this platform" };
     const tool = findTool(env, io) orelse return .{ .problem = "no zenity / kdialog found" };
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     var argv: std.ArrayList([]const u8) = .empty;
-    const default_name: []const u8 = switch (mode) {
-        .open => "",
-        .save_image => "zigmol.png",
-        .save_session => "zigmol.zms",
-        .save_html => "zigmol.html",
-    };
-    const title: []const u8 = switch (mode) {
-        .open => "Open structure or session",
-        .save_image => "Save image",
-        .save_session => "Save session",
-        .save_html => "Export web page",
-    };
+    const default_name = defaultName(mode, name);
     const dir = start_dir orelse ".";
     switch (tool) {
         .zenity => {
-            argv.appendSlice(arena, &.{ "zenity", "--file-selection", "--title", title }) catch return .{ .problem = "out of memory" };
+            argv.appendSlice(arena, &.{ "zenity", "--file-selection", "--title", title(mode) }) catch return .{ .problem = "out of memory" };
             if (mode != .open) argv.appendSlice(arena, &.{ "--save", "--confirm-overwrite" }) catch return .{ .problem = "out of memory" };
             const filename = std.fmt.allocPrint(arena, "--filename={s}/{s}", .{ std.mem.trimEnd(u8, dir, "/"), default_name }) catch return .{ .problem = "out of memory" };
             argv.append(arena, filename) catch return .{ .problem = "out of memory" };
@@ -82,6 +96,8 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.
                 .save_image => "--file-filter=Images | *.png *.ppm",
                 .save_session => "--file-filter=zigmol sessions | *.zms",
                 .save_html => "--file-filter=Web pages | *.html *.htm",
+                .save_movie => "--file-filter=Movies | *.gif *.apng *.mp4",
+                .save_script => "--file-filter=zigmol scripts | *.zmc",
             };
             argv.appendSlice(arena, &.{ filter, "--file-filter=All files | *" }) catch return .{ .problem = "out of memory" };
         },
@@ -92,8 +108,10 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.
                 .save_image => "Images (*.png *.ppm);;All files (*)",
                 .save_session => "zigmol sessions (*.zms);;All files (*)",
                 .save_html => "Web pages (*.html *.htm);;All files (*)",
+                .save_movie => "Movies (*.gif *.apng *.mp4);;All files (*)",
+                .save_script => "zigmol scripts (*.zmc);;All files (*)",
             };
-            argv.appendSlice(arena, &.{ "kdialog", if (mode == .open) "--getopenfilename" else "--getsavefilename", start, filter, "--title", title }) catch return .{ .problem = "out of memory" };
+            argv.appendSlice(arena, &.{ "kdialog", if (mode == .open) "--getopenfilename" else "--getsavefilename", start, filter, "--title", title(mode) }) catch return .{ .problem = "out of memory" };
         },
     }
     const res = std.process.run(gpa, io, .{ .argv = argv.items, .stdout_limit = .limited(64 * 1024), .stderr_limit = .limited(16 * 1024) }) catch |e| {
@@ -143,7 +161,7 @@ const OFN_OVERWRITEPROMPT: u32 = 0x00000002;
 const OFN_NOCHANGEDIR: u32 = 0x00000008;
 const OFN_EXPLORER: u32 = 0x00080000;
 
-fn runWindows(gpa: std.mem.Allocator, mode: Mode, start_dir: ?[]const u8) Result {
+fn runWindows(gpa: std.mem.Allocator, mode: Mode, start_dir: ?[]const u8, name: ?[]const u8) Result {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -153,30 +171,23 @@ fn runWindows(gpa: std.mem.Allocator, mode: Mode, start_dir: ?[]const u8) Result
         .save_image => "PNG image\x00*.png\x00PPM image\x00*.ppm\x00",
         .save_session => "zigmol session\x00*.zms\x00",
         .save_html => "Web page\x00*.html\x00",
+        .save_movie => "GIF movie\x00*.gif\x00APNG movie\x00*.apng\x00MP4 movie\x00*.mp4\x00",
+        .save_script => "zigmol script\x00*.zmc\x00",
     };
     const filter = std.unicode.utf8ToUtf16LeAllocZ(arena, filter_utf8) catch return .{ .problem = "out of memory" };
     const file_buf = arena.allocSentinel(u16, 4096, 0) catch return .{ .problem = "out of memory" };
     @memset(file_buf, 0);
-    const default_name: []const u8 = switch (mode) {
-        .open => "",
-        .save_image => "zigmol.png",
-        .save_session => "zigmol.zms",
-        .save_html => "zigmol.html",
-    };
-    const name16 = std.unicode.utf8ToUtf16LeAlloc(arena, default_name) catch return .{ .problem = "out of memory" };
+    const name16 = std.unicode.utf8ToUtf16LeAlloc(arena, defaultName(mode, name)) catch return .{ .problem = "out of memory" };
     @memcpy(file_buf[0..name16.len], name16);
     const dir16 = if (start_dir) |d| (std.unicode.utf8ToUtf16LeAllocZ(arena, d) catch null) else null;
-    const title16 = std.unicode.utf8ToUtf16LeAllocZ(arena, switch (mode) {
-        .open => "Open structure or session",
-        .save_image => "Save image",
-        .save_session => "Save session",
-        .save_html => "Export web page",
-    }) catch return .{ .problem = "out of memory" };
+    const title16 = std.unicode.utf8ToUtf16LeAllocZ(arena, title(mode)) catch return .{ .problem = "out of memory" };
     const def_ext = std.unicode.utf8ToUtf16LeAllocZ(arena, switch (mode) {
         .open => "",
         .save_image => "png",
         .save_session => "zms",
         .save_html => "html",
+        .save_movie => "gif",
+        .save_script => "zmc",
     }) catch return .{ .problem = "out of memory" };
     var ofn: OPENFILENAMEW = std.mem.zeroes(OPENFILENAMEW);
     ofn.lStructSize = @sizeOf(OPENFILENAMEW);
