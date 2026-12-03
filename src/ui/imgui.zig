@@ -29,11 +29,12 @@ extern fn ImGui_ImplWGPU_Shutdown() void;
 const assets = @import("assets");
 const inter_ttf = assets.font_inter;
 const mono_ttf = assets.font_jetbrains_mono;
+const jp_ttf = assets.font_noto_jp;
 
 pub const Error = error{ ImGuiContext, GlfwBackend, WgpuBackend };
 
-/// System fonts with Japanese/CJK glyphs, merged into the embedded fonts as a fallback
-/// (the bundled Inter / JetBrains Mono cover Latin only).
+/// System fonts with CJK glyphs, merged after the bundled Noto Sans JP subset (JIS X 0208) as
+/// the fallback for what it lacks: Chinese and Korean, kanji outside JIS level 1-2 (髙, 﨑, …).
 const cjk_candidates = if (@import("builtin").os.tag == .windows) [_][:0]const u8{
     "C:\\Windows\\Fonts\\YuGothM.ttc",
     "C:\\Windows\\Fonts\\meiryo.ttc",
@@ -50,7 +51,8 @@ const cjk_candidates = if (@import("builtin").os.tag == .windows) [_][:0]const u
     "/System/Library/Fonts/ヒラギノ角ゴシック W4.ttc",
 };
 
-/// Set from the environment (ZIGMOL_NO_CJK) before the UI starts; skips the CJK fallback font.
+/// Set from the environment (ZIGMOL_NO_CJK) before the UI starts; skips the system CJK fallback
+/// (the bundled Japanese subset stays, so screenshots look the same on every machine).
 pub var disable_cjk: bool = false;
 
 fn findCjkFont() ?[:0]const u8 {
@@ -84,6 +86,10 @@ fn mapCjkFont(path: [:0]const u8) ?[]const u8 {
 
 fn mergeFont(fonts: [*c]c.ImFontAtlas, path: [:0]const u8) void {
     const data = mapCjkFont(path) orelse return;
+    mergeData(fonts, data);
+}
+
+fn mergeData(fonts: [*c]c.ImFontAtlas, data: []const u8) void {
     const cfg = c.ImFontConfig_ImFontConfig();
     cfg.*.MergeMode = true;
     cfg.*.FontDataOwnedByAtlas = false;
@@ -107,17 +113,21 @@ pub const Ui = struct {
         const cfg = c.ImFontConfig_ImFontConfig();
         cfg.*.FontDataOwnedByAtlas = false;
         const fonts = io_shim.zm_io_fonts();
+        // Japanese comes from the bundled Noto Sans JP subset (same look everywhere); a system
+        // CJK font, when there is one, follows for the characters outside it
         const font_ui = c.ImFontAtlas_AddFontFromMemoryTTF(fonts, @ptrCast(@constCast(inter_ttf.ptr)), @intCast(inter_ttf.len), 0, cfg, null);
         if (font_ui == null) return error.ImGuiContext;
+        mergeData(fonts, jp_ttf);
         const cjk = findCjkFont();
         if (cjk) |path| mergeFont(fonts, path);
         const font_mono = c.ImFontAtlas_AddFontFromMemoryTTF(fonts, @ptrCast(@constCast(mono_ttf.ptr)), @intCast(mono_ttf.len), 0, cfg, null);
         if (font_mono == null) return error.ImGuiContext;
+        mergeData(fonts, jp_ttf);
         if (cjk) |path| {
             mergeFont(fonts, path);
-            log.info("ui: CJK glyphs from {s}", .{path});
+            log.info("ui: Japanese from the bundled Noto Sans JP; other CJK glyphs from {s}", .{path});
         } else {
-            log.warn("ui: no CJK system font found; Japanese text shows as '?'", .{});
+            log.info("ui: Japanese from the bundled Noto Sans JP (no system CJK font for other scripts)", .{});
         }
         io_shim.zm_io_set_font_default(font_ui);
 

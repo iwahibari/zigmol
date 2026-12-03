@@ -182,6 +182,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   サイズ」（レジストリ TextScaleFactor、zm_win32_text_scale、advapi32）を掛ける。Wayland は xdg_toplevel.move、
   X11 は自前。自前の移動・リサイズは押した時点のカーソルの
   スクリーン座標を基準に計算する（毎フレームの差分だと窓が動いた分だけ次の差分がずれて震える）。
+- 日本語の文字: UI フォント（Inter / JetBrains Mono）に assets/fonts/NotoSansJP-Regular-jis.ttf（Noto Sans JP Regular を
+  JIS X 0208＋半角カナに絞った 2.2 MB のサブセット、tools/subset_jp_font.py で Google Fonts の可変フォントから生成）を合成し、
+  その後ろにシステムの CJK フォント（imgui.zig の cjk_candidates）を JIS 外の字（髙・﨑、中国語・韓国語）の予備として合成する。
+  ZIGMOL_NO_CJK=1 はシステム側だけを外す。3D ラベルのアトラスは Inter のみ（Latin-1）。
 - 日本語入力（IME）: Wayland では GLFW に IME 対応がないため、src/platform/glfw_wl.c が zwp_text_input_v3 を自前で
   話す（プロトコル表は手書き、wayland-scanner 不要）。確定文字列は GLFW の char コールバックへ、変換中の文字列は
   layout.drawPreedit がキャレット位置に描く（ImGui の Platform_SetImeDataFn で位置を受ける）。
