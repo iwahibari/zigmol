@@ -1,8 +1,8 @@
 //! Embedded assets (fonts, icons). Imported as `@import("assets")`.
-pub const font_inter = @embedFile("fonts/Inter-Regular.ttf");
 pub const font_jetbrains_mono = @embedFile("fonts/JetBrainsMono-Regular.ttf");
-/// Noto Sans JP Regular cut to JIS X 0208 + half-width katakana (tools/subset_jp_font.py): Japanese
-/// looks the same on every OS; a system CJK font is merged after it for the rest (Chinese, rare kanji).
+/// The UI font: Noto Sans JP Regular cut to Latin / Greek / symbols + JIS X 0208 + half-width katakana
+/// (tools/subset_jp_font.py), with Inter's vertical metrics. Also the 3D label atlas. A system CJK
+/// font is merged after it for what it lacks (Chinese, Korean, kanji outside JIS level 1-2).
 pub const font_noto_jp = @embedFile("fonts/NotoSansJP-Regular-jis.ttf");
 /// App icons rendered from assets/logo/zigmol-symbol-black-bg.svg (desktop entry, window icon).
 pub const icon_16 = @embedFile("icons/zigmol-16.png");

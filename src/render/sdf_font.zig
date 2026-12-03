@@ -1,5 +1,5 @@
 //! Glyph atlas for codepoints 32..255 (ASCII + Latin-1, so labels can show Å and °), built at
-//! runtime from the embedded Inter (a proportional sans is far more legible than a monospace at
+//! runtime from the embedded Noto Sans JP, the UI font (a proportional sans is far more legible than a monospace at
 //! label sizes). It is a plain anti-aliased coverage bitmap at the size the labels are shown at,
 //! not a distance field: see sdf_font.c. Rasterization is done by stb_truetype there; this
 //! module owns the pixel buffer and exposes the glyph table to the GPU label renderer.
@@ -76,10 +76,10 @@ pub const Atlas = struct {
 pub const default_padding: c_int = 2;
 const atlas_sizes = [_]u32{ 256, 512, 1024 };
 
-/// Build from the embedded Inter at `px_height` (the size labels are shown at) with `default_padding`,
+/// Build from the embedded UI font (Noto Sans JP) at `px_height` (the size labels are shown at) with `default_padding`,
 /// trying atlas sizes 256, 512, 1024 until the C builder succeeds.
 pub fn build(gpa: std.mem.Allocator, px_height: f32) !Atlas {
-    const ttf = assets.font_inter;
+    const ttf = assets.font_noto_jp;
     for (atlas_sizes) |size| {
         const pixels = try gpa.alloc(u8, @as(usize, size) * size);
         errdefer gpa.free(pixels);
@@ -116,7 +116,7 @@ pub fn build(gpa: std.mem.Allocator, px_height: f32) !Atlas {
     return error.AtlasTooSmall;
 }
 
-test "glyph atlas: Inter at 48 px" {
+test "glyph atlas: Noto Sans JP at 48 px" {
     const gpa = std.testing.allocator;
     var atlas = try build(gpa, 48);
     defer atlas.deinit(gpa);
@@ -154,7 +154,7 @@ test "glyph atlas: Inter at 48 px" {
     try std.testing.expect(atlas.glyph(0xC5).x1 > atlas.glyph(0xC5).x0);
     try std.testing.expect(atlas.glyph(0xB0).x1 > atlas.glyph(0xB0).x0);
 
-    // All boxes lie inside the atlas; Inter is proportional ('i' narrower than 'M').
+    // All boxes lie inside the atlas; the font is proportional ('i' narrower than 'M').
     const w: c_int = @intCast(atlas.width);
     const h: c_int = @intCast(atlas.height);
     for (atlas.glyphs) |g| {
@@ -163,4 +163,3 @@ test "glyph atlas: Inter at 48 px" {
     }
     try std.testing.expect(atlas.glyph('i').advance < atlas.glyph('M').advance);
 }
-

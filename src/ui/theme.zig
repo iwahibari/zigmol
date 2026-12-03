@@ -258,7 +258,7 @@ pub const center_min_w: f32 = 200;
 pub const row_h: f32 = 34;
 pub const dock_pad: f32 = 10;
 pub const radius: f32 = 2;
-/// Windows gets a larger base: next to Yu Gothic UI / Segoe UI at their usual sizes, Inter at
+/// Windows gets a larger base: next to Yu Gothic UI / Segoe UI at their usual sizes, the UI font at
 /// 13.5 px reads small (x-height), and Windows apps run at 9 pt = 12 px plus the text scale.
 pub const font_ui: f32 = if (@import("builtin").os.tag == .windows) 17 else 15.5;
 pub const font_mono: f32 = 14;

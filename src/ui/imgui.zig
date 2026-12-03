@@ -27,9 +27,8 @@ extern fn ImGui_ImplWGPU_RenderDrawData(draw_data: [*c]c.ImDrawData, pass: c.WGP
 extern fn ImGui_ImplWGPU_Shutdown() void;
 
 const assets = @import("assets");
-const inter_ttf = assets.font_inter;
+const ui_ttf = assets.font_noto_jp;
 const mono_ttf = assets.font_jetbrains_mono;
-const jp_ttf = assets.font_noto_jp;
 
 pub const Error = error{ ImGuiContext, GlfwBackend, WgpuBackend };
 
@@ -108,26 +107,25 @@ pub const Ui = struct {
 
         io_shim.zm_io_configure();
 
-        // Fonts: Inter for UI text, JetBrains Mono for sequence/command/log.
-        // Data is embedded in the binary; the atlas must not try to free it.
+        // Fonts: Noto Sans JP (Latin + Japanese) for UI text, JetBrains Mono for sequence/command/
+        // log/terminal with the Japanese glyphs of the UI font merged in. Data is embedded in the
+        // binary; the atlas must not try to free it.
         const cfg = c.ImFontConfig_ImFontConfig();
         cfg.*.FontDataOwnedByAtlas = false;
         const fonts = io_shim.zm_io_fonts();
-        // Japanese comes from the bundled Noto Sans JP subset (same look everywhere); a system
-        // CJK font, when there is one, follows for the characters outside it
-        const font_ui = c.ImFontAtlas_AddFontFromMemoryTTF(fonts, @ptrCast(@constCast(inter_ttf.ptr)), @intCast(inter_ttf.len), 0, cfg, null);
+        // a system CJK font, when there is one, follows for the characters outside the subset
+        const font_ui = c.ImFontAtlas_AddFontFromMemoryTTF(fonts, @ptrCast(@constCast(ui_ttf.ptr)), @intCast(ui_ttf.len), 0, cfg, null);
         if (font_ui == null) return error.ImGuiContext;
-        mergeData(fonts, jp_ttf);
         const cjk = findCjkFont();
         if (cjk) |path| mergeFont(fonts, path);
         const font_mono = c.ImFontAtlas_AddFontFromMemoryTTF(fonts, @ptrCast(@constCast(mono_ttf.ptr)), @intCast(mono_ttf.len), 0, cfg, null);
         if (font_mono == null) return error.ImGuiContext;
-        mergeData(fonts, jp_ttf);
+        mergeData(fonts, ui_ttf);
         if (cjk) |path| {
             mergeFont(fonts, path);
-            log.info("ui: Japanese from the bundled Noto Sans JP; other CJK glyphs from {s}", .{path});
+            log.info("ui: Noto Sans JP + JetBrains Mono; other CJK glyphs from {s}", .{path});
         } else {
-            log.info("ui: Japanese from the bundled Noto Sans JP (no system CJK font for other scripts)", .{});
+            log.info("ui: Noto Sans JP + JetBrains Mono (no system CJK font for other scripts)", .{});
         }
         io_shim.zm_io_set_font_default(font_ui);
 

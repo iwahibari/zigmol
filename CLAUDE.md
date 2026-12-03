@@ -140,7 +140,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   丸い縁に頂点を集める。既定は残基あたり 16 サンプル × 断面 32 頂点（2,000 残基超から段階的に落とす、Options.forResidueCount）。
   核酸は C4'（無ければ P）を通る筒に、塩基ごとの板（cartoon.addBaseSlab: 環原子の平面法線、骨格点から環の遠端＋0.2 Å、
   幅は環の 75%、厚さ Options.ladder_thickness、頂点の atom は C1'）を足す。Options.ladders で切れる。フィクスチャは 1BNA。
-- ラベルのグリフアトラス（Inter、表示サイズ＝18 px × UI スケールの整数 px、余白 2 px の被覆ビットマップ。sdf_font.zig / .c の
+- ラベルのグリフアトラス（UI フォント＝Noto Sans JP、表示サイズ＝18 px × UI スケールの整数 px、余白 2 px の被覆ビットマップ。sdf_font.zig / .c の
   名前は歴史的なもので距離場ではない）は Labels.init がスレッドで作り、最初のラベル／描画で ensureAtlas(px) が待ってテクスチャを
   作る。サイズが変わる（表示スケール、supersample 保存は app.scale_mul）と作り直す。1 テクセル＝1 画素で、3D ラベルのアンカーは
   整数ピクセルにスナップ（vs_label）、グリフの送りも整数に丸めるので UI の文字と同じ鮮明さになる。labels.wgsl は被覆に
@@ -182,10 +182,12 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   サイズ」（レジストリ TextScaleFactor、zm_win32_text_scale、advapi32）を掛ける。Wayland は xdg_toplevel.move、
   X11 は自前。自前の移動・リサイズは押した時点のカーソルの
   スクリーン座標を基準に計算する（毎フレームの差分だと窓が動いた分だけ次の差分がずれて震える）。
-- 日本語の文字: UI フォント（Inter / JetBrains Mono）に assets/fonts/NotoSansJP-Regular-jis.ttf（Noto Sans JP Regular を
-  JIS X 0208＋半角カナに絞った 2.2 MB のサブセット、tools/subset_jp_font.py で Google Fonts の可変フォントから生成）を合成し、
-  その後ろにシステムの CJK フォント（imgui.zig の cjk_candidates）を JIS 外の字（髙・﨑、中国語・韓国語）の予備として合成する。
-  ZIGMOL_NO_CJK=1 はシステム側だけを外す。3D ラベルのアトラスは Inter のみ（Latin-1）。
+- フォント: UI の文字（メニュー・パネル・チャット）と 3D ラベルは assets/fonts/NotoSansJP-Regular-jis.ttf（Noto Sans JP Regular を
+  Latin・ギリシャ・記号・JIS X 0208・半角カナに絞った 2.2 MB のサブセット。縦のメトリクスは Inter と同じ 0.969 / −0.242 em に
+  書き換えてあり、行の高さは以前の Inter のまま。tools/subset_jp_font.py で Google Fonts の可変フォントから生成）。
+  配列・コマンド・ログ・ターミナルは等幅の JetBrains Mono に同じ Noto Sans JP を合成。両方の後ろにシステムの CJK フォント
+  （imgui.zig の cjk_candidates）を JIS 外の字（髙・﨑、中国語・韓国語）の予備として合成する。ZIGMOL_NO_CJK=1 はシステム側だけを外す。
+  3D ラベルのアトラスは Latin-1 の範囲のみ。
 - 日本語入力（IME）: Wayland では GLFW に IME 対応がないため、src/platform/glfw_wl.c が zwp_text_input_v3 を自前で
   話す（プロトコル表は手書き、wayland-scanner 不要）。確定文字列は GLFW の char コールバックへ、変換中の文字列は
   layout.drawPreedit がキャレット位置に描く（ImGui の Platform_SetImeDataFn で位置を受ける）。
