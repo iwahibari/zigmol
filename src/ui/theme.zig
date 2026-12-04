@@ -246,7 +246,6 @@ pub const icon_btn_h: f32 = 22;
 pub const input_h: f32 = 30;
 pub const composer_h: f32 = 72;
 pub const splitter_w: f32 = 10;
-pub const dock_collapsed_w: f32 = 30;
 pub const dock_toggle_w: f32 = 30;
 pub const left_default_w: f32 = 300;
 pub const left_min_w: f32 = 200;

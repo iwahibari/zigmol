@@ -233,48 +233,37 @@ pub fn draw(ctx: *Context) void {
     const main_y0 = menubar_h;
     const main_y1 = H - footer_h;
 
-    // dock widths (logical px), keeping the center at least center_min_w wide
+    // dock widths (logical px), keeping the center at least center_min_w wide. A closed dock takes
+    // no room at all: the center reaches the window edge and its toggle sits in the tab strip.
     const logical_w = W / s;
-    const right_eff: f32 = if (st.right_open) st.right_w else theme.dock_collapsed_w;
+    const right_eff: f32 = if (st.right_open) st.right_w else 0;
     st.left_w = std.math.clamp(st.left_w, theme.left_min_w, @max(theme.left_min_w, @min(theme.left_max_w, logical_w - right_eff - theme.center_min_w)));
-    const left_eff: f32 = if (st.left_open) st.left_w else theme.dock_collapsed_w;
+    const left_eff: f32 = if (st.left_open) st.left_w else 0;
     st.right_w = std.math.clamp(st.right_w, theme.right_min_w, @max(theme.right_min_w, @min(theme.right_max_w, logical_w - left_eff - theme.center_min_w)));
-    const x_l1 = @round((if (st.left_open) st.left_w else theme.dock_collapsed_w) * s);
-    const x_r0 = @round(W - (if (st.right_open) st.right_w else theme.dock_collapsed_w) * s);
+    const x_l1: f32 = if (st.left_open) @round(st.left_w * s) else 0;
+    const x_r0: f32 = if (st.right_open) @round(W - st.right_w * s) else W;
 
     // splitter hit areas first (the first item submitted at a position gets the hover); the dock
     // contents stop short of the band so their child windows do not cover it
     const half = @floor(theme.splitter_w * s / 2);
     const mouse_x = io_shim.mousePos().x;
-    const sl = w.splitterHit("##split-left", .x, w.v2(x_l1 - half, main_y0), main_y1 - main_y0, s);
-    const sr = w.splitterHit("##split-right", .x, w.v2(x_r0 - half, main_y0), main_y1 - main_y0, s);
+    const sl: w.SplitterState = if (st.left_open) w.splitterHit("##split-left", .x, w.v2(x_l1 - half, main_y0), main_y1 - main_y0, s) else .{};
+    const sr: w.SplitterState = if (st.right_open) w.splitterHit("##split-right", .x, w.v2(x_r0 - half, main_y0), main_y1 - main_y0, s) else .{};
 
     drawMenuBar(ctx, W, menubar_h);
-    drawLeftDock(ctx, w.v2(0, main_y0), w.v2(x_l1, main_y1));
+    if (st.left_open) drawLeftDock(ctx, w.v2(0, main_y0), w.v2(x_l1, main_y1));
     drawCenter(ctx, w.v2(x_l1, main_y0), w.v2(x_r0, main_y1));
-    drawRightDock(ctx, w.v2(x_r0, main_y0), w.v2(W, main_y1));
-    w.splitterLine(.x, w.v2(x_l1 - half, main_y0), main_y1 - main_y0, sl, s);
-    w.splitterLine(.x, w.v2(x_r0 - half, main_y0), main_y1 - main_y0, sr, s);
+    if (st.right_open) drawRightDock(ctx, w.v2(x_r0, main_y0), w.v2(W, main_y1));
+    if (st.left_open) w.splitterLine(.x, w.v2(x_l1 - half, main_y0), main_y1 - main_y0, sl, s);
+    if (st.right_open) w.splitterLine(.x, w.v2(x_r0 - half, main_y0), main_y1 - main_y0, sr, s);
 
     // the pane width follows the mouse while a splitter is held
     if (sl.active) {
-        if (st.split_drag == null or st.split_drag.?.side != .left) {
-            if (!st.left_open) {
-                st.left_open = true;
-                st.left_w = theme.dock_collapsed_w;
-            }
-            st.split_drag = .{ .side = .left, .start_w = st.left_w, .start_x = mouse_x };
-        }
+        if (st.split_drag == null or st.split_drag.?.side != .left) st.split_drag = .{ .side = .left, .start_w = st.left_w, .start_x = mouse_x };
         st.left_w = st.split_drag.?.start_w + (mouse_x - st.split_drag.?.start_x) / s;
     }
     if (sr.active) {
-        if (st.split_drag == null or st.split_drag.?.side != .right) {
-            if (!st.right_open) {
-                st.right_open = true;
-                st.right_w = theme.dock_collapsed_w;
-            }
-            st.split_drag = .{ .side = .right, .start_w = st.right_w, .start_x = mouse_x };
-        }
+        if (st.split_drag == null or st.split_drag.?.side != .right) st.split_drag = .{ .side = .right, .start_w = st.right_w, .start_x = mouse_x };
         st.right_w = st.split_drag.?.start_w - (mouse_x - st.split_drag.?.start_x) / s;
     }
     if (!sl.active and !sr.active) st.split_drag = null;
@@ -583,6 +572,7 @@ fn dockHeader(p0: w.Vec2, x1: f32, s: f32) f32 {
 }
 
 /// The dock-header cell with the dock open/close toggle. `left_side` puts its border on the right.
+/// While the dock is closed the same cell is drawn at the end of the center's tab strip (no border).
 fn dockToggle(ctx: *Context, id: [:0]const u8, x: f32, y: f32, open: bool, icon: w.Icon, left_side: bool, font: [*c]c.ImFont, s: f32) bool {
     const cell_w = theme.dock_toggle_w * s;
     const h = theme.dock_bar_h * s;
@@ -597,31 +587,29 @@ fn dockToggle(ctx: *Context, id: [:0]const u8, x: f32, y: f32, open: bool, icon:
 
 // ---------------------------------------------------------------- left dock
 
+/// The open left dock (a closed one draws nothing: its toggle is in the center's tab strip).
 fn drawLeftDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
     const st = ctx.state;
     w.rect(p0, p1, theme.app_bg, 255, 0);
     const body_y = dockHeader(p0, p1.x, s);
     const toggle_x = p1.x - theme.dock_toggle_w * s;
-    if (st.left_open) {
-        // icon bar: one button per panel
-        var x = p0.x + 6 * s;
-        var id_buf: [24]u8 = undefined;
-        for (panel_labels, 0..) |label, i| {
-            if (x + theme.icon_btn_w * s > toggle_x - 2 * s) break;
-            c.igSetCursorScreenPos(w.v2(x, p0.y + (theme.dock_bar_h * s - 1 - theme.icon_btn_h * s) / 2));
-            const pnl: Panel = @fromBackingInt(@intCast(i));
-            if (w.iconButton(w.fmtZ(&id_buf, "##panel-{d}", .{i}), panel_icons[i], st.panel == pnl, .{}, s)) {
-                st.panel = pnl;
-                if (pnl == .command) st.focus_input = true;
-                if (pnl == .terminal) st.terminal_focus = true;
-            }
-            if (w.itemTooltip(ctx.font_ui, label)) ctx.keep_awake = true;
-            x = c.igGetItemRectMax().x + 3 * s;
+    // icon bar: one button per panel
+    var x = p0.x + 6 * s;
+    var id_buf: [24]u8 = undefined;
+    for (panel_labels, 0..) |label, i| {
+        if (x + theme.icon_btn_w * s > toggle_x - 2 * s) break;
+        c.igSetCursorScreenPos(w.v2(x, p0.y + (theme.dock_bar_h * s - 1 - theme.icon_btn_h * s) / 2));
+        const pnl: Panel = @fromBackingInt(@intCast(i));
+        if (w.iconButton(w.fmtZ(&id_buf, "##panel-{d}", .{i}), panel_icons[i], st.panel == pnl, .{}, s)) {
+            st.panel = pnl;
+            if (pnl == .command) st.focus_input = true;
+            if (pnl == .terminal) st.terminal_focus = true;
         }
+        if (w.itemTooltip(ctx.font_ui, label)) ctx.keep_awake = true;
+        x = c.igGetItemRectMax().x + 3 * s;
     }
-    if (dockToggle(ctx, "##left-toggle", toggle_x, p0.y, st.left_open, .sidebar_left, true, ctx.font_ui, s)) st.left_open = !st.left_open;
-    if (!st.left_open) return;
+    if (dockToggle(ctx, "##left-toggle", toggle_x, p0.y, true, .sidebar_left, true, ctx.font_ui, s)) st.left_open = false;
 
     // body (stops short of the splitter band so the splitter keeps the hover)
     const pad: f32 = switch (st.panel) {
@@ -826,7 +814,7 @@ fn drawViewPanel(ctx: *Context) void {
     {
         const g = Grid.init(x0, x1, 3, s);
         const quick = [_][2][]const u8{
-            .{ "all", "select all" },   .{ "protein", "select protein" }, .{ "ligand", "select ligand" },
+            .{ "all", "select all" },         .{ "protein", "select protein" }, .{ "ligand", "select ligand" },
             .{ "solvent", "select solvent" }, .{ "nucleic", "select nucleic" },
         };
         y = commandGrid(ctx, "sel", x0, x1, y, 3, &quick) - (cell_h * s);
@@ -887,8 +875,8 @@ fn drawViewPanel(ctx: *Context) void {
         y = c.igGetCursorScreenPos().y + 2 * s;
         y = subLabel(x0, y, "Colored by", s);
         const by = [_][2][]const u8{
-            .{ "chain", "color bychain" },     .{ "element", "color byelement" }, .{ "hetero", "color byhetero" },
-            .{ "rainbow", "color rainbow" },   .{ "B-factor", "color bfactor" },  .{ "hydrophobic", "color hydrophobic" },
+            .{ "chain", "color bychain" },   .{ "element", "color byelement" }, .{ "hetero", "color byhetero" },
+            .{ "rainbow", "color rainbow" }, .{ "B-factor", "color bfactor" },  .{ "hydrophobic", "color hydrophobic" },
         };
         y = commandGrid(ctx, "by", x0, x1, y, 3, &by);
         y = subLabel(x0, y + 10 * s, "Background", s);
@@ -968,7 +956,6 @@ fn sectionEnd(x0: f32, x1: f32, y: f32, pad: f32, s: f32) f32 {
     w.hline(x0 - pad, x1 + pad, y + 12 * s, theme.border);
     return y + 12 * s + 1 + 10 * s;
 }
-
 
 /// ".row": name (mono) over a muted description, an action button at the right. Hover tints the row.
 fn drawListRows(ctx: *Context, rows: []const [3][]const u8, action: []const u8) void {
@@ -1575,17 +1562,29 @@ fn submitCommand(ctx: *Context) void {
 
 fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
+    const st = ctx.state;
+    const eng = ctx.engine;
     const strip_h = theme.tab_h * s;
     const strip_y1 = p0.y + strip_h;
     w.rect(p0, w.v2(p1.x, strip_y1), theme.panel_bg, 255, 0);
 
-    // one tab per session; the active one is black and merges into the view
+    // a closed dock is only its toggle, at the matching end of the tab strip
     var x = p0.x;
+    var strip_x1 = p1.x;
+    if (!st.left_open) {
+        if (dockToggle(ctx, "##left-toggle", x, p0.y, false, .sidebar_left, true, ctx.font_ui, s)) st.left_open = true;
+        x += theme.dock_toggle_w * s;
+        w.hline(p0.x, x, strip_y1 - 1, theme.border);
+    }
+    if (!st.right_open) {
+        strip_x1 -= theme.dock_toggle_w * s;
+        if (dockToggle(ctx, "##right-toggle", strip_x1, p0.y, false, .sidebar_right, false, ctx.font_ui, s)) st.right_open = true;
+    }
+
+    // one tab per session; the active one is black and merges into the view
     var id_buf: [32]u8 = undefined;
     var lb: [96]u8 = undefined;
-    c.igPushClipRect(p0, w.v2(p1.x - 30 * s, strip_y1), true);
-    const st = ctx.state;
-    const eng = ctx.engine;
+    c.igPushClipRect(p0, w.v2(strip_x1 - 30 * s, strip_y1), true);
     // a page a command just filled takes the center; a closed page drops out
     if (eng.s.analysis_focus) |k| {
         st.analysis_active = k;
@@ -1596,7 +1595,7 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         st.analysis_active = null;
     };
     for (ctx.tabs, 0..) |tab, i| {
-        if (x >= p1.x - 30 * s) break;
+        if (x >= strip_x1 - 30 * s) break;
         c.igSetCursorScreenPos(w.v2(x, p0.y));
         const shown = if (tab.models == 0 and tab.loading != null) tab.loading.? else tab.name;
         const name = if (shown.len > 28) shown[0..28] else shown;
@@ -1622,7 +1621,7 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     }
     // analysis pages of the active session ("Contacts", "Contacts (2)", …)
     for (eng.s.pages.items, 0..) |page, k| {
-        if (x >= p1.x - 30 * s) break;
+        if (x >= strip_x1 - 30 * s) break;
         c.igSetCursorScreenPos(w.v2(x, p0.y));
         const ord = eng.s.pageOrdinal(k);
         const rl = if (ord > 1) w.fmtZ(&lb, "{s} ({d})", .{ page.kind.title(), ord }) else w.fmtZ(&lb, "{s}", .{page.kind.title()});
@@ -1638,7 +1637,7 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
             break;
         }
     }
-    if (st.settings_tab and x < p1.x - 30 * s) {
+    if (st.settings_tab and x < strip_x1 - 30 * s) {
         c.igSetCursorScreenPos(w.v2(x, p0.y));
         const tr = w.tab("##tab-settings", "Settings", .sliders, st.settings_active, s);
         x = c.igGetItemRectMax().x;
@@ -2119,14 +2118,14 @@ fn drawView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
 
 // ---------------------------------------------------------------- right dock: chat
 
+/// The open right dock (a closed one draws nothing: its toggle is in the center's tab strip).
 fn drawRightDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
     const st = ctx.state;
     const chat = ctx.chat;
     w.rect(p0, p1, theme.app_bg, 255, 0);
     const body_y = dockHeader(p0, p1.x, s);
-    if (dockToggle(ctx, "##right-toggle", p0.x, p0.y, st.right_open, .sidebar_right, false, ctx.font_ui, s)) st.right_open = !st.right_open;
-    if (!st.right_open) return;
+    if (dockToggle(ctx, "##right-toggle", p0.x, p0.y, true, .sidebar_right, false, ctx.font_ui, s)) st.right_open = false;
 
     // header actions, right-aligned: new thread, more
     const by = p0.y + (theme.dock_bar_h * s - 1 - theme.icon_btn_h * s) / 2;

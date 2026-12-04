@@ -77,7 +77,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 
 <div class="ws">
 
-<aside class="dock" aria-label="左パネル" style="flex: 0 0 {{leftBasis}}px; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: #333333">
+<aside class="dock" aria-label="左パネル" style="flex: 0 0 {{leftBasis}}px; min-width: 0; min-height: 0; display: {{leftDockDisplay}}; flex-direction: column; background: #333333">
 <div style="display: flex; align-items: stretch; height: 22px; background: #2b2b2b; border-bottom: 1px solid #bdbdbd; flex: none">
 <div style="flex: 1; min-width: 0; display: {{leftInnerDisplay}}; align-items: center; gap: 2px; padding: 0 5px; overflow: hidden">
 <button type="button" class="ib {{lv.view}}" aria-label="view" sc-camel-on-click="{{showView}}"><svg aria-hidden="true" width="16" height="16" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z"></path><circle cx="8" cy="8" r="2"></circle></svg></button>
@@ -197,9 +197,15 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 
 <main class="center" style="flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column">
 <div style="display: flex; align-items: stretch; height: 22px; background: #2b2b2b; flex: none">
+<div style="display: {{leftClosedDisplay}}; align-items: center; justify-content: center; width: 26px; border-bottom: 1px solid #bdbdbd; flex: none">
+<button type="button" class="ib" aria-label="左パネルを開閉" sc-camel-on-click="{{toggleLeft}}" style="width: 20px; height: 18px"><svg aria-hidden="true" width="15" height="15" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><rect x="1.5" y="2" width="13" height="12" rx="1.5"></rect><path d="M6 2v12"></path><path d="M3.3 5h1M3.3 7.5h1" stroke-linecap="round"></path></svg></button>
+</div>
 <sc-for list="{{fileTabs}}" as="t" hint-placeholder-count="2"><button type="button" class="tab {{t.cls}}" sc-camel-on-click="{{t.pick}}">{{t.label}}</button></sc-for>
 <div style="flex: 1; display: flex; align-items: center; padding: 0 6px; border-bottom: 1px solid #bdbdbd">
 <button type="button" class="ib" aria-label="構造を開く" style="height: 18px"><svg aria-hidden="true" width="12" height="12" sc-camel-view-box="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"><path d="M6 1v10M1 6h10"></path></svg></button>
+</div>
+<div style="display: {{rightClosedDisplay}}; align-items: center; justify-content: center; width: 26px; border-bottom: 1px solid #bdbdbd; flex: none">
+<button type="button" class="ib" aria-label="右パネルを開閉" sc-camel-on-click="{{toggleRight}}" style="width: 20px; height: 18px"><svg aria-hidden="true" width="15" height="15" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><rect x="1.5" y="2" width="13" height="12" rx="1.5"></rect><path d="M10 2v12"></path><path d="M11.7 5h1M11.7 7.5h1" stroke-linecap="round"></path></svg></button>
 </div>
 </div>
 <section aria-label="3Dビュー" style="flex: 1 1 0; min-height: 200px; position: relative; background: {{bg}}">
@@ -216,7 +222,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 
 <button type="button" class="split split-x" aria-label="右パネルの幅をドラッグで変更" sc-camel-on-pointer-down="{{splitRightDown}}" sc-camel-on-pointer-move="{{splitMove}}" sc-camel-on-pointer-up="{{splitUp}}" sc-camel-on-pointer-cancel="{{splitUp}}" style="flex: 0 0 11px; margin: 0 -5px; align-self: stretch"></button>
 
-<aside class="dock" aria-label="右パネル（chat）" style="flex: 0 0 {{rightBasis}}px; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: #333333">
+<aside class="dock" aria-label="右パネル（chat）" style="flex: 0 0 {{rightBasis}}px; min-width: 0; min-height: 0; display: {{rightDockDisplay}}; flex-direction: column; background: #333333">
 <div style="display: flex; align-items: stretch; height: 22px; background: #2b2b2b; border-bottom: 1px solid #bdbdbd; flex: none">
 <div style="display: flex; align-items: center; justify-content: center; width: 26px; border-right: {{rightToggleBorder}}; flex: none">
 <button type="button" class="ib" aria-label="右パネルを開閉" sc-camel-on-click="{{toggleRight}}" style="width: 20px; height: 18px"><svg aria-hidden="true" width="15" height="15" sc-camel-view-box="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><rect x="1.5" y="2" width="13" height="12" rx="1.5"></rect><path d="M10 2v12"></path><path d="M11.7 5h1M11.7 7.5h1" stroke-linecap="round"></path></svg></button>
@@ -494,8 +500,12 @@ class Component extends DCLogic {
       selCount: Object.keys(sel).length,
       clearSel: () => this.setState({ sel: {} }),
       noop: (e) => { if (e && e.preventDefault) e.preventDefault(); },
-      leftBasis: leftOpen ? leftW : 27,
-      rightBasis: rightOpen ? rightW : 27,
+      leftBasis: leftOpen ? leftW : 0,
+      rightBasis: rightOpen ? rightW : 0,
+      leftDockDisplay: leftOpen ? 'flex' : 'none',
+      rightDockDisplay: rightOpen ? 'flex' : 'none',
+      leftClosedDisplay: leftOpen ? 'none' : 'flex',
+      rightClosedDisplay: rightOpen ? 'none' : 'flex',
       leftInnerDisplay: leftOpen ? 'flex' : 'none',
       leftBodyDisplay: leftOpen ? 'flex' : 'none',
       leftToggleBorder: leftOpen ? '1px solid #bdbdbd' : '0',
