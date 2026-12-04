@@ -31,6 +31,8 @@ pub const FileDialog = struct {
     focus_path: bool = false,
     /// Environment for the native dialog (PATH, desktop), set by the app.
     env: ?*const std.process.Environ.Map = null,
+    /// The main window, for a modal native dialog (set by the app).
+    owner: native.Owner = .{},
     /// Prefer the OS dialog (setting files.dialog); the in-app browser is the fallback.
     prefer_native: bool = true,
     /// Native dialog in flight on a worker thread.
@@ -84,7 +86,7 @@ pub const FileDialog = struct {
 
     fn nativeMain(d: *FileDialog, gpa: std.mem.Allocator, io: std.Io) void {
         const dir: ?[]const u8 = if (d.native_dir_len > 0) d.native_dir[0..d.native_dir_len] else null;
-        d.native_result = native.run(gpa, io, d.env, d.native_mode, dir, d.defaultName());
+        d.native_result = native.run(gpa, io, d.env, d.native_mode, dir, d.defaultName(), d.owner);
         d.native_done.store(true, .release);
     }
 

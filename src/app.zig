@@ -266,6 +266,8 @@ pub const App = struct {
     frame_count: u64 = 0,
     /// A frame is being drawn (the resize hook must not re-enter).
     in_frame: bool = false,
+    /// A native file dialog was up last frame (focus comes back to the window when it closes).
+    dialog_was_up: bool = false,
     /// Frames still owed after an input event (ImGui needs one extra frame to settle hover state).
     pending_frames: u32 = 3,
     last_frame_time: f64 = 0,
@@ -339,6 +341,7 @@ pub const App = struct {
             const decorated = self.settings.getBool("window.decorations");
             self.window = try Window.init(.{ .width = opts.width, .height = opts.height, .platform = opts.platform, .libdecor = opts.libdecor and decorated, .decorated = decorated });
             self.gpu = try Gpu.init(&self.window, .{ .vsync = opts.vsync and !opts.bench });
+            self.state.file_dialog.owner = self.window.dialogOwner();
         }
         errdefer self.gpu.deinit();
         errdefer if (!opts.headless) self.window.deinit();
@@ -1819,6 +1822,14 @@ pub const App = struct {
                 self.window.imePositionWin32(@intFromFloat(ix), @intFromFloat(iy), @intFromFloat(@max(ih, 1)));
             }
         }
+
+        // A native file dialog is modal: until it closes nothing reaches the UI or the 3D view
+        // (Windows disables the window itself and flashes the dialog on a click; on Linux the
+        // events are dropped here). Focus returns to the window once the dialog is gone.
+        const dialog_up = self.state.file_dialog.nativeBusy();
+        if (dialog_up) io_shim.zm_io_clear_input();
+        if (self.dialog_was_up and !dialog_up) self.window.focus();
+        self.dialog_was_up = dialog_up;
 
         // --- UI layout first: it yields the 3D view rectangle and the mouse input in it.
         self.ui.newFrameBackend();

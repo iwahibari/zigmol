@@ -203,7 +203,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   毎フレーム app.frame が zm_win32_ime_position（imm32: ImmSetCompositionWindow / ImmSetCandidateWindow）で
   ImGui のキャレット位置へ動かす（変換中の文字列は IME の窓がその場に出す）。
 - ファイル選択は OS のダイアログ（src/platform/native_dialog.zig: zenity / kdialog / comdlg32、別スレッド）を優先し、
-  無ければ src/ui/file_dialog.zig の内蔵ブラウザ。--ui open は内蔵ブラウザ、--ui open-native は OS 側（テストは PATH に偽 zenity）。
+  無ければ src/ui/file_dialog.zig の内蔵ブラウザ。OS のダイアログはメインウィンドウに対してモーダル（native_dialog.Owner を
+  window.dialogOwner が渡す）: Windows は hwndOwner で OS が窓を無効化し、窓をクリックするとダイアログが点滅する。X11 は
+  kdialog / zenity 3 の --attach（zenity 4 は無視）。どの OS でも app.frame がダイアログ中は zm_io_clear_input で入力を捨て、
+  閉じたら window.focus で戻す。Wayland は窓の紐付けができないので入力を捨てるだけ。--ui open は内蔵ブラウザ、--ui open-native は OS 側（テストは PATH に偽 zenity）。
   エージェント（source .chat: チャットと MCP 接続）の `save x.png` / `movie x.gif` / render_to_file は、窓があり（engine.prompt_saves）
   ファイル名にフォルダが無ければ書かずに engine.pending_prompts（SavePrompt: verb・名前・残りの引数）に積み、file_dialog.draw が
   1 件ずつ showPrompt で保存ダイアログ（提案名＝その名前、.gif なら save_movie、.zmc なら save_script）を開く。確定で

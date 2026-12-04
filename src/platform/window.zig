@@ -3,6 +3,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const c = @import("c");
+const native_dialog = @import("native_dialog.zig");
 const log = @import("../log.zig");
 
 pub const Platform = enum { any, x11, wayland, win32 };
@@ -177,6 +178,18 @@ pub const Window = struct {
 
     pub fn isWayland() bool {
         return c.glfwGetPlatform() == c.GLFW_PLATFORM_WAYLAND;
+    }
+
+    /// The handle a native file dialog is made modal to (none on Wayland).
+    pub fn dialogOwner(self: *const Window) native_dialog.Owner {
+        if (@import("builtin").os.tag == .windows) return .{ .hwnd = glfwGetWin32Window(self.handle) };
+        if (@import("builtin").os.tag == .linux and !isWayland()) return .{ .x11_window = glfwGetX11Window(self.handle) };
+        return .{};
+    }
+
+    /// Bring the window to the front with keyboard focus (after a modal dialog on another thread closes).
+    pub fn focus(self: *Window) void {
+        c.glfwFocusWindow(self.handle);
     }
 
     /// Wayland: connect to the compositor's text input (IME) protocol. False when not offered

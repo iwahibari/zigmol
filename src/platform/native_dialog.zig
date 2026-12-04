@@ -15,6 +15,14 @@ pub const Result = struct {
     problem: []const u8 = "",
 };
 
+/// The window the dialog belongs to. Windows makes the dialog modal to it (the window is
+/// disabled, and a click on it flashes the dialog, as with any Windows app); on X11 kdialog and
+/// zenity 3 attach to it so the window manager keeps the dialog in front. Wayland has no handle.
+pub const Owner = struct {
+    hwnd: ?*anyopaque = null,
+    x11_window: c_ulong = 0,
+};
+
 const Tool = enum { zenity, kdialog };
 
 fn findTool(env: ?*const std.process.Environ.Map, io: std.Io) ?Tool {
@@ -75,8 +83,8 @@ pub fn title(mode: Mode) []const u8 {
 
 /// Blocking: show the dialog and return the choice. Call from a worker thread.
 /// `name` is the file name a save dialog starts with (null = generic).
-pub fn run(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.Map, mode: Mode, start_dir: ?[]const u8, name: ?[]const u8) Result {
-    if (builtin.os.tag == .windows) return runWindows(gpa, mode, start_dir, name);
+pub fn run(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.Map, mode: Mode, start_dir: ?[]const u8, name: ?[]const u8, owner: Owner) Result {
+    if (builtin.os.tag == .windows) return runWindows(gpa, mode, start_dir, name, owner);
     if (builtin.os.tag != .linux) return .{ .problem = "no native file dialog on this platform" };
     const tool = findTool(env, io) orelse return .{ .problem = "no zenity / kdialog found" };
     var arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -100,6 +108,9 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.
                 .save_script => "--file-filter=zigmol scripts | *.zmc",
             };
             argv.appendSlice(arena, &.{ filter, "--file-filter=All files | *" }) catch return .{ .problem = "out of memory" };
+            // modal to the window on X11 (zenity 4 accepts --attach and ignores it)
+            argv.append(arena, "--modal") catch return .{ .problem = "out of memory" };
+            if (owner.x11_window != 0) argv.append(arena, std.fmt.allocPrint(arena, "--attach={d}", .{owner.x11_window}) catch return .{ .problem = "out of memory" }) catch return .{ .problem = "out of memory" };
         },
         .kdialog => {
             const start = if (mode == .open) dir else (std.fmt.allocPrint(arena, "{s}/{s}", .{ std.mem.trimEnd(u8, dir, "/"), default_name }) catch return .{ .problem = "out of memory" });
@@ -112,6 +123,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.
                 .save_script => "zigmol scripts (*.zmc);;All files (*)",
             };
             argv.appendSlice(arena, &.{ "kdialog", if (mode == .open) "--getopenfilename" else "--getsavefilename", start, filter, "--title", title(mode) }) catch return .{ .problem = "out of memory" };
+            if (owner.x11_window != 0) argv.appendSlice(arena, &.{ "--attach", std.fmt.allocPrint(arena, "{d}", .{owner.x11_window}) catch return .{ .problem = "out of memory" } }) catch return .{ .problem = "out of memory" };
         },
     }
     const res = std.process.run(gpa, io, .{ .argv = argv.items, .stdout_limit = .limited(64 * 1024), .stderr_limit = .limited(16 * 1024) }) catch |e| {
@@ -161,7 +173,7 @@ const OFN_OVERWRITEPROMPT: u32 = 0x00000002;
 const OFN_NOCHANGEDIR: u32 = 0x00000008;
 const OFN_EXPLORER: u32 = 0x00080000;
 
-fn runWindows(gpa: std.mem.Allocator, mode: Mode, start_dir: ?[]const u8, name: ?[]const u8) Result {
+fn runWindows(gpa: std.mem.Allocator, mode: Mode, start_dir: ?[]const u8, name: ?[]const u8, owner: Owner) Result {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -191,6 +203,9 @@ fn runWindows(gpa: std.mem.Allocator, mode: Mode, start_dir: ?[]const u8, name: 
     }) catch return .{ .problem = "out of memory" };
     var ofn: OPENFILENAMEW = std.mem.zeroes(OPENFILENAMEW);
     ofn.lStructSize = @sizeOf(OPENFILENAMEW);
+    // the dialog is modal to the main window: the OS disables it until the dialog closes and
+    // flashes the dialog when the window is clicked
+    ofn.hwndOwner = owner.hwnd;
     ofn.lpstrFilter = filter.ptr;
     ofn.nFilterIndex = 1;
     ofn.lpstrFile = file_buf.ptr;

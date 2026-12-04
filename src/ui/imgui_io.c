@@ -40,6 +40,13 @@ bool zm_io_ime_data(float* x, float* y, float* line_h) {
 ImFontAtlas* zm_io_fonts(void) { return igGetIO_Nil()->Fonts; }
 void zm_io_set_font_default(ImFont* font) { igGetIO_Nil()->FontDefault = font; }
 bool zm_io_want_capture_mouse(void) { return igGetIO_Nil()->WantCaptureMouse; }
+// Drop the input of this frame and release every key / button (a modal dialog has the input).
+void zm_io_clear_input(void) {
+    ImGuiIO* io = igGetIO_Nil();
+    ImGuiIO_ClearEventsQueue(io);
+    ImGuiIO_ClearInputKeys(io);
+    ImGuiIO_ClearInputMouse(io);
+}
 bool zm_io_want_capture_keyboard(void) { return igGetIO_Nil()->WantCaptureKeyboard; }
 bool zm_io_want_text_input(void) { return igGetIO_Nil()->WantTextInput; }
 float zm_io_framerate(void) { return igGetIO_Nil()->Framerate; }

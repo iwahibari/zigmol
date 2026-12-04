@@ -9,6 +9,7 @@ pub extern fn zm_io_set_font_default(font: [*c]c.ImFont) void;
 pub extern fn zm_io_want_capture_mouse() bool;
 pub extern fn zm_io_want_capture_keyboard() bool;
 pub extern fn zm_io_want_text_input() bool;
+pub extern fn zm_io_clear_input() void;
 pub extern fn zm_io_framerate() f32;
 pub extern fn zm_io_mouse_delta(dx: *f32, dy: *f32) void;
 pub extern fn zm_io_mouse_pos(x: *f32, y: *f32) void;
