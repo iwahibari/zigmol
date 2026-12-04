@@ -190,6 +190,11 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   配列・コマンド・ログ・ターミナルは等幅の JetBrains Mono に同じ Noto Sans JP を合成。両方の後ろにシステムの CJK フォント
   （imgui.zig の cjk_candidates）を JIS 外の字（髙・﨑、中国語・韓国語）の予備として合成する。ZIGMOL_NO_CJK=1 はシステム側だけを外す。
   3D ラベルのアトラスは Latin-1 の範囲のみ。
+- アイコン: すべて Google Fonts の Material Icons（Two Tone）。assets/fonts/MaterialIconsTwoTone-zigmol.otf は使う 31 個だけに絞った
+  フォントで、2 トーンの各層（30 % と 100 %）が別のグリフ（私用領域 U+E000〜）になっている。widgets.icon がその層を順にテキストとして
+  描く（widgets.icon_font_ptr、表は生成物 src/ui/icon_font.zig）。アイコンを足す・替えるときは tools/subset_icon_font.py の ICONS に
+  Material の名前を書いて再生成する（元のフォントと codepoints は github.com/google/material-design-icons の font/）。
+  手描きのアイコンは置かない（ロゴだけは widgets.logo）。
 - 日本語入力（IME）: Wayland では GLFW に IME 対応がないため、src/platform/glfw_wl.c が zwp_text_input_v3 を自前で
   話す（プロトコル表は手書き、wayland-scanner 不要）。確定文字列は GLFW の char コールバックへ、変換中の文字列は
   layout.drawPreedit がキャレット位置に描く（ImGui の Platform_SetImeDataFn で位置を受ける）。

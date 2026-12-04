@@ -5,6 +5,7 @@ const std = @import("std");
 const c = @import("c");
 const theme = @import("theme.zig");
 const io_shim = @import("io_shim.zig");
+const icon_font = @import("icon_font.zig");
 
 pub const Vec2 = c.ImVec2;
 
@@ -287,186 +288,23 @@ pub fn vline(x: f32, y0: f32, y1: f32, rgb: theme.Rgb) void {
 // ---------------------------------------------------------------- icons
 
 /// Line icons of the mock (16×16 viewBox SVGs), drawn with the draw list.
-pub const Icon = enum {
-    eye, // view panel
-    sequence, // three rows of dashes
-    terminal, // framed prompt
-    clock, // log
-    chart_doc, // analysis
-    puzzle, // plugin
-    sidebar_left, // left dock toggle
-    sidebar_right, // right dock toggle
-    plus,
-    dots, // "more"
-    send, // paper plane
-    check,
-    close,
-    chevron_down,
-    chevron_right,
-    eye_off, // eye with a slash (hidden in 3D)
-    minimize,
-    maximize,
-    prompt, // ">_" command line
-    molecule, // three atoms: structure tab
-    sliders, // three slider rows: settings tab
-    search, // magnifier
-    copy, // two sheets
-    link, // two chain links (external link)
-    minus,
-    play,
-    pause,
-    step_back, // ◀
-    step_fwd, // ▶
-    skip_back, // |◀
-    skip_fwd, // ▶|
-};
+/// The icons: Material Icons Two Tone (Google Fonts), bundled as a small font. The names are
+/// zigmol's; src/ui/icon_font.zig (generated) maps them to the glyphs.
+pub const Icon = icon_font.Icon;
 
-/// Draw `icon` inside the `size`×`size` box at `pos` (screen px) in `col`.
+/// The icon font, set by imgui.zig once the atlas is built. Icons are text drawn with it.
+pub var icon_font_ptr: [*c]c.ImFont = null;
+
+/// Draw `icon` inside the `size`×`size` box at `pos` (screen px) in `col`. A two-tone icon is two
+/// glyphs: the tone at 30 % of `col`'s alpha first, then the full tone.
 pub fn icon(dl: [*c]c.ImDrawList, which: Icon, pos: Vec2, size: f32, col: c.ImU32, scale: f32) void {
-    const k = size / 16.0;
-    const th = @max(1.0, 1.2 * scale);
-    const P = struct {
-        o: Vec2,
-        k: f32,
-        fn at(self: @This(), x: f32, y: f32) Vec2 {
-            return .{ .x = self.o.x + x * self.k, .y = self.o.y + y * self.k };
-        }
-    };
-    const p: P = .{ .o = pos, .k = k };
-    switch (which) {
-        .eye => {
-            const pts = [_]Vec2{ p.at(1.5, 8), p.at(3.5, 5.3), p.at(8, 3.5), p.at(12.5, 5.3), p.at(14.5, 8), p.at(12.5, 10.7), p.at(8, 12.5), p.at(3.5, 10.7), p.at(1.5, 8) };
-            c.ImDrawList_AddPolyline(dl, &pts, pts.len, col, th, 0);
-            c.ImDrawList_AddCircle(dl, p.at(8, 8), 2 * k, col, 0, th, 0);
-        },
-        .sequence => {
-            const rows = [_]f32{ 4.5, 8, 11.5 };
-            for (rows, 0..) |y, i| {
-                c.ImDrawList_AddLine(dl, p.at(2, y), p.at(5, y), col, th, 0);
-                c.ImDrawList_AddLine(dl, p.at(6.5, y), p.at(9.5, y), col, th, 0);
-                if (i < 2) c.ImDrawList_AddLine(dl, p.at(11, y), p.at(14, y), col, th, 0);
-            }
-        },
-        .terminal => {
-            c.ImDrawList_AddRect(dl, p.at(1.5, 2.5), p.at(14.5, 13.5), col, 1.5 * k, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(4.5, 6), p.at(6.5, 8), col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(6.5, 8), p.at(4.5, 10), col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(8, 10), p.at(11, 10), col, th, 0);
-        },
-        .clock => {
-            c.ImDrawList_AddCircle(dl, p.at(8, 8), 6 * k, col, 0, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(8, 4.5), p.at(8, 8), col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(8, 8), p.at(10.5, 9.5), col, th, 0);
-        },
-        .chart_doc => {
-            const pts = [_]Vec2{ p.at(4, 1.5), p.at(9.5, 1.5), p.at(13, 5), p.at(13, 14.5), p.at(4, 14.5), p.at(4, 1.5) };
-            c.ImDrawList_AddPolyline(dl, &pts, pts.len, col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(6.5, 12), p.at(6.5, 9.5), col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(8.5, 12), p.at(8.5, 7), col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(10.5, 12), p.at(10.5, 10.5), col, th, 0);
-        },
-        .puzzle => {
-            // square body with a knob on the top and on the right, a notch at the bottom and on the left
-            const pts = [_]Vec2{ p.at(6, 5), p.at(6, 3.5), p.at(7.5, 2.2), p.at(9, 3.5), p.at(9, 5), p.at(12, 5), p.at(12, 8), p.at(13.5, 8), p.at(14.5, 9.5), p.at(13.5, 11), p.at(12, 11), p.at(12, 14), p.at(9, 14), p.at(9, 12.5), p.at(7.5, 11.5), p.at(6, 12.5), p.at(6, 14), p.at(3, 14), p.at(3, 11), p.at(4.5, 11), p.at(5.5, 9.5), p.at(4.5, 8), p.at(3, 8), p.at(3, 5), p.at(6, 5) };
-            c.ImDrawList_AddPolyline(dl, &pts, pts.len, col, th, 0);
-        },
-        .sidebar_left, .sidebar_right => {
-            c.ImDrawList_AddRect(dl, p.at(1.5, 2), p.at(14.5, 14), col, 1.5 * k, th, 0);
-            const x: f32 = if (which == .sidebar_left) 6 else 10;
-            c.ImDrawList_AddLine(dl, p.at(x, 2), p.at(x, 14), col, th, 0);
-            const dx: f32 = if (which == .sidebar_left) 3.3 else 11.7;
-            c.ImDrawList_AddLine(dl, p.at(dx, 5), p.at(dx + 1, 5), col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(dx, 7.5), p.at(dx + 1, 7.5), col, th, 0);
-        },
-        .plus => {
-            c.ImDrawList_AddLine(dl, p.at(8, 2.5), p.at(8, 13.5), col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(2.5, 8), p.at(13.5, 8), col, th, 0);
-        },
-        .dots => {
-            c.ImDrawList_AddCircleFilled(dl, p.at(3.5, 8), 1.3 * k, col, 0);
-            c.ImDrawList_AddCircleFilled(dl, p.at(8, 8), 1.3 * k, col, 0);
-            c.ImDrawList_AddCircleFilled(dl, p.at(12.5, 8), 1.3 * k, col, 0);
-        },
-        .send => {
-            const pts = [_]Vec2{ p.at(14.5, 1.5), p.at(10, 14.5), p.at(7, 9), p.at(1.5, 6), p.at(14.5, 1.5) };
-            c.ImDrawList_AddPolyline(dl, &pts, pts.len, col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(14.5, 1.5), p.at(7, 9), col, th, 0);
-        },
-        .check => {
-            c.ImDrawList_AddLine(dl, p.at(3, 8.5), p.at(6.5, 12), col, 1.8 * scale, 0);
-            c.ImDrawList_AddLine(dl, p.at(6.5, 12), p.at(13, 4.5), col, 1.8 * scale, 0);
-        },
-        .close => {
-            c.ImDrawList_AddLine(dl, p.at(3.5, 3.5), p.at(12.5, 12.5), col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(12.5, 3.5), p.at(3.5, 12.5), col, th, 0);
-        },
-        .chevron_down => {
-            c.ImDrawList_AddLine(dl, p.at(4, 6.5), p.at(8, 10.5), col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(8, 10.5), p.at(12, 6.5), col, th, 0);
-        },
-        .chevron_right => {
-            c.ImDrawList_AddLine(dl, p.at(6.5, 4), p.at(10.5, 8), col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(10.5, 8), p.at(6.5, 12), col, th, 0);
-        },
-        .eye_off => {
-            const pts = [_]Vec2{ p.at(1.5, 8), p.at(3.5, 5.3), p.at(8, 3.5), p.at(12.5, 5.3), p.at(14.5, 8), p.at(12.5, 10.7), p.at(8, 12.5), p.at(3.5, 10.7), p.at(1.5, 8) };
-            c.ImDrawList_AddPolyline(dl, &pts, pts.len, col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(3, 13), p.at(13, 3), col, th, 0);
-        },
-        .prompt => {
-            c.ImDrawList_AddLine(dl, p.at(2.5, 4.5), p.at(6.5, 8), col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(6.5, 8), p.at(2.5, 11.5), col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(8.5, 12), p.at(13.5, 12), col, th, 0);
-        },
-        .molecule => {
-            c.ImDrawList_AddLine(dl, p.at(5, 10), p.at(8, 5), col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(8, 5), p.at(11.5, 10.5), col, th, 0);
-            c.ImDrawList_AddCircleFilled(dl, p.at(4.5, 11), 2.2 * k, col, 0);
-            c.ImDrawList_AddCircleFilled(dl, p.at(8, 4.5), 2.2 * k, col, 0);
-            c.ImDrawList_AddCircleFilled(dl, p.at(12, 11), 2.2 * k, col, 0);
-        },
-        .link => {
-            // two rounded links joined on the diagonal
-            c.ImDrawList_AddRect(dl, p.at(2.0, 7.5), p.at(8.5, 11.5), col, 2 * k, th, 0);
-            c.ImDrawList_AddRect(dl, p.at(7.5, 4.5), p.at(14.0, 8.5), col, 2 * k, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(5.5, 9.5), p.at(10.5, 6.5), col, th, 0);
-        },
-        .copy => {
-            c.ImDrawList_AddRect(dl, p.at(5.5, 5.5), p.at(13.5, 13.5), col, 1.5 * k, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(3.5, 10.5), p.at(2.5, 10.5), col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(2.5, 10.5), p.at(2.5, 2.5), col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(2.5, 2.5), p.at(10.5, 2.5), col, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(10.5, 2.5), p.at(10.5, 3.5), col, th, 0);
-        },
-        .search => {
-            c.ImDrawList_AddCircle(dl, p.at(7, 7), 4.3 * k, col, 0, th, 0);
-            c.ImDrawList_AddLine(dl, p.at(10.3, 10.3), p.at(14, 14), col, th * 1.2, 0);
-        },
-        .sliders => {
-            const rows = [_]struct { y: f32, knob: f32 }{ .{ .y = 4, .knob = 10.5 }, .{ .y = 8, .knob = 5.5 }, .{ .y = 12, .knob = 8.5 } };
-            for (rows) |r| {
-                c.ImDrawList_AddLine(dl, p.at(2.5, r.y), p.at(13.5, r.y), col, th, 0);
-                c.ImDrawList_AddCircleFilled(dl, p.at(r.knob, r.y), 1.9 * k, col, 0);
-            }
-        },
-        .play => c.ImDrawList_AddTriangleFilled(dl, p.at(4.5, 3), p.at(13, 8), p.at(4.5, 13), col),
-        .pause => {
-            c.ImDrawList_AddRectFilled(dl, p.at(4, 3), p.at(7, 13), col, 0, 0);
-            c.ImDrawList_AddRectFilled(dl, p.at(9, 3), p.at(12, 13), col, 0, 0);
-        },
-        .step_back => c.ImDrawList_AddTriangleFilled(dl, p.at(11.5, 3), p.at(4, 8), p.at(11.5, 13), col),
-        .step_fwd => c.ImDrawList_AddTriangleFilled(dl, p.at(4.5, 3), p.at(12, 8), p.at(4.5, 13), col),
-        .skip_back => {
-            c.ImDrawList_AddRectFilled(dl, p.at(3, 3), p.at(4.5, 13), col, 0, 0);
-            c.ImDrawList_AddTriangleFilled(dl, p.at(13, 3), p.at(5.5, 8), p.at(13, 13), col);
-        },
-        .skip_fwd => {
-            c.ImDrawList_AddTriangleFilled(dl, p.at(3, 3), p.at(10.5, 8), p.at(3, 13), col);
-            c.ImDrawList_AddRectFilled(dl, p.at(11.5, 3), p.at(13, 13), col, 0, 0);
-        },
-        .minus => c.ImDrawList_AddLine(dl, p.at(4, 8), p.at(12, 8), col, th * 1.1, 0),
-        .minimize => c.ImDrawList_AddLine(dl, p.at(3.5, 8.5), p.at(12.5, 8.5), col, th, 0),
-        .maximize => c.ImDrawList_AddRect(dl, p.at(3.5, 3.5), p.at(12.5, 12.5), col, 0, th, 0),
+    _ = scale;
+    const at = v2(@round(pos.x), @round(pos.y));
+    for (icon_font.layers(which)) |layer| {
+        var buf: [4]u8 = undefined;
+        const n = std.unicode.utf8Encode(layer.cp, &buf) catch unreachable;
+        const alpha: u32 = ((col >> 24) * layer.alpha + 127) / 255;
+        c.ImDrawList_AddText_FontPtr(dl, icon_font_ptr, size, at, (col & 0x00FF_FFFF) | (alpha << 24), &buf, buf[n..].ptr, 0, null);
     }
 }
 

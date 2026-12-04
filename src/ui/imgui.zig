@@ -3,6 +3,7 @@ const std = @import("std");
 const c = @import("c");
 const theme = @import("theme.zig");
 const io_shim = @import("io_shim.zig");
+const widgets = @import("widgets.zig");
 const log = @import("../log.zig");
 const Window = @import("../platform/window.zig").Window;
 const Gpu = @import("../render/gpu.zig").Gpu;
@@ -29,6 +30,7 @@ extern fn ImGui_ImplWGPU_Shutdown() void;
 const assets = @import("assets");
 const ui_ttf = assets.font_noto_jp;
 const mono_ttf = assets.font_jetbrains_mono;
+const icon_otf = assets.font_material_icons;
 
 pub const Error = error{ ImGuiContext, GlfwBackend, WgpuBackend };
 
@@ -127,6 +129,10 @@ pub const Ui = struct {
         } else {
             log.info("ui: Noto Sans JP + JetBrains Mono (no system CJK font for other scripts)", .{});
         }
+        // the icons: Material Icons Two Tone, drawn as text by widgets.icon at any size
+        const font_icon = c.ImFontAtlas_AddFontFromMemoryTTF(fonts, @ptrCast(@constCast(icon_otf.ptr)), @intCast(icon_otf.len), 0, cfg, null);
+        if (font_icon == null) return error.ImGuiContext;
+        widgets.icon_font_ptr = font_icon;
         io_shim.zm_io_set_font_default(font_ui);
 
         const style = c.igGetStyle();

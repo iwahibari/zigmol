@@ -19,6 +19,7 @@ attribution requirements. Keep this file with any redistribution.
 | ztraj | 0.10.0 | MIT | Fetched as zsasa's build dependency (its I/O module); nothing from it is linked into zigmol. Copyright (c) 2026 N283T. |
 | JetBrains Mono | 2.x | SIL Open Font License 1.1 | Embedded monospace font. Copyright 2020 The JetBrains Mono Project Authors. `assets/fonts/JetBrainsMono-OFL.txt` |
 | Noto Sans JP | 2.004 (Google Fonts) | SIL Open Font License 1.1 | Embedded UI font (menus, panels, chat, 3D labels): the Regular instance subset to Latin, Greek, symbols, JIS X 0208 and half-width katakana (`tools/subset_jp_font.py`). Copyright 2014-2021 Adobe, with Reserved Font Name 'Source'. `assets/fonts/NotoSansJP-OFL.txt` |
+| Material Icons | 4.0.0 (Two Tone) | Apache License 2.0 | Embedded icon font: the Two Tone icons zigmol's UI uses, each tone as its own glyph (`tools/subset_icon_font.py`). Copyright Google LLC. `assets/fonts/MaterialIcons-LICENSE.txt` |
 | Wayland protocols (xdg-shell, xdg-decoration, pointer-constraints, relative-pointer, idle-inhibit, viewporter, fractional-scale, xdg-activation, text-input-v3) | — | MIT | Generated client code in `vendor/glfw-wayland/`; the text-input-v3 tables in `src/platform/glfw_wl.c` are hand-written from the protocol specification (Copyright © 2012, 2013 Intel Corporation; 2015, 2016 Jan Arne Petersen; 2017, 2018 Red Hat, Inc.; 2018 Purism SPC). |
 
 System CJK fonts (Noto Sans CJK, Yu Gothic, Meiryo, …) are read from the user's system at run
@@ -56,4 +57,5 @@ time, after the bundled Noto Sans JP subset, and are not distributed with zigmol
 - zlib/libpng (GLFW): https://www.glfw.org/license.html
 - Apache License 2.0 (WAMR, wgpu-native option, Khronos EGL headers): https://www.apache.org/licenses/LICENSE-2.0
 - SIL Open Font License 1.1: `assets/fonts/JetBrainsMono-OFL.txt`, `assets/fonts/NotoSansJP-OFL.txt`
+- Apache License 2.0 (Material Icons): `assets/fonts/MaterialIcons-LICENSE.txt`
 - BSD-3-Clause (`webgpu.h`): https://github.com/webgpu-native/webgpu-headers/blob/main/LICENSE

@@ -4,6 +4,9 @@ pub const font_jetbrains_mono = @embedFile("fonts/JetBrainsMono-Regular.ttf");
 /// (tools/subset_jp_font.py), with Inter's vertical metrics. Also the 3D label atlas. A system CJK
 /// font is merged after it for what it lacks (Chinese, Korean, kanji outside JIS level 1-2).
 pub const font_noto_jp = @embedFile("fonts/NotoSansJP-Regular-jis.ttf");
+/// The UI icons: Material Icons Two Tone cut to the icons zigmol uses, one glyph per tone
+/// (tools/subset_icon_font.py; the table is src/ui/icon_font.zig).
+pub const font_material_icons = @embedFile("fonts/MaterialIconsTwoTone-zigmol.otf");
 /// App icons rendered from assets/logo/zigmol-symbol-black-bg.svg (desktop entry, window icon).
 pub const icon_16 = @embedFile("icons/zigmol-16.png");
 pub const icon_24 = @embedFile("icons/zigmol-24.png");
