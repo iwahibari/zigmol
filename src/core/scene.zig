@@ -193,7 +193,9 @@ pub const Scene = struct {
         try self.models.append(self.gpa, s);
         applyDefaultStyle(s, self.default_repr);
         self.dirty.models = true;
-        if (self.models.items.len == 1) self.fitCamera();
+        // every model refits the view: the clip range (camera.scene_radius) must cover the new
+        // one too, else a structure far from the first is cut by the near / far planes
+        self.fitCamera();
         return self.models.items.len - 1;
     }
 

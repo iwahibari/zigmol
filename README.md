@@ -41,7 +41,7 @@ To build from source you need Zig 0.17.1: `zig build` then `zig-out/bin/zigmol`.
 ## Usage
 
 ```sh
-zigmol 1crn.pdb                 # open a file
+zigmol 1crn.pdb                 # open a file (several files open into one tab)
 zigmol 4hhb                     # fetch a PDB ID and open it
 zigmol af:P69905                # an AlphaFold model
 ```

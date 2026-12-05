@@ -37,7 +37,7 @@ English: [README.md](README.md)
 ## 使い方
 
 ```sh
-zigmol 1crn.pdb                 # ファイルを開く
+zigmol 1crn.pdb                 # ファイルを開く（複数なら同じタブに並べて開く）
 zigmol 4hhb                     # PDB ID で取得して開く
 zigmol af:P69905                # AlphaFold モデル
 ```

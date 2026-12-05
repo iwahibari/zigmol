@@ -980,6 +980,23 @@ pub const Engine = struct {
 
     /// The camera commands, saves and tools work with: the end of a running transition, else
     /// the one on screen.
+    /// The app changed the camera outside a command (a background load added a model and the
+    /// scene refit): `before` is the camera it started from; ease to the new one as `run` would.
+    pub fn beginCameraChange(self: *Engine) Camera {
+        if (self.s.anim) |a| {
+            const sh = self.scene.camera;
+            self.scene.camera = a.end;
+            return sh;
+        }
+        return self.scene.camera;
+    }
+
+    pub fn endCameraChange(self: *Engine, shown_before: Camera) void {
+        const shown: ?Camera = if (self.s.anim) |_| shown_before else null;
+        const before = if (self.s.anim) |a| a.end else shown_before;
+        self.settleCamera(.gui, shown, before);
+    }
+
     pub fn logicalCamera(self: *const Engine) Camera {
         return if (self.s.anim) |a| a.end else self.scene.camera;
     }

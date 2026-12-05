@@ -114,7 +114,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   コマンドも GUI も chat も「今のタブ」に対して効く。Engine は共有で、engine.attach(scene, &state) でタブを切り替える
   （セッション固有の状態は engine.s: *SessionState）。GPU バッファ（renderer.models / labels.models）はタブごとに
   Session に退避・復帰するので切り替えで再アップロードしない。`tab new | tab <n> | tab close [n]` は engine.tab_hook
-  経由で同期的に切り替わる（`tab new; open 4hhb` が新しいタブで開く）。File > Open in new tab は現在のタブが空でなければ新しいタブに開き、File > Open in this tab（file_dialog.into_new_tab = false）とタブの右クリックメニュー（layout.drawTabMenu: open file in this tab… / rename… / reload。`tab rename [n] <name>` は Session.title、`reload` は commands.cmdReload が session.capture → restoreSession で全ファイルを読み直し、原子数が同じならスタイル・選択・カメラ・計測を戻す。確認は --ui tab-menu / tab-rename）は今のタブに足す（file_dialog.confirm は `tab new` と `open` を別々に run する。1 行にまとめると
+  経由で同期的に切り替わる（`tab new; open 4hhb` が新しいタブで開く）。File > Open in new tab は現在のタブが空でなければ新しいタブに開き、scene.addModel は 2 つ目以降のモデルでも fitCamera する（camera.scene_radius が全モデルを覆わないと near / far 面で切れる。裏読みの追加は app.collectLoads が engine.beginCameraChange / endCameraChange で `run` と同じ遷移にする）。起動引数のファイルは複数可（Options.more_files、同じタブに順に開く）。File > Open in this tab（file_dialog.into_new_tab = false）とタブの右クリックメニュー（layout.drawTabMenu: open file in this tab… / rename… / reload。`tab rename [n] <name>` は Session.title、`reload` は commands.cmdReload が session.capture → restoreSession で全ファイルを読み直し、原子数が同じならスタイル・選択・カメラ・計測を戻す。確認は --ui tab-menu / tab-rename）は今のタブに足す（file_dialog.confirm は `tab new` と `open` を別々に run する。1 行にまとめると
   単独文でなくなり同期読み込みになって進捗バーが出ない）。
   確認: --ui tabs（2 タブで起動）、ヘッドレスは CI の tabs.log を参照。
 - 3D ビューのホバーはピック（renderer.pick、ポインタが動いたときだけ）で残基・原子名をツールチップに出す。

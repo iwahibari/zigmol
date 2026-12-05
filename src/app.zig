@@ -56,8 +56,13 @@ const SaveRequest = @import("cmd/engine.zig").SaveRequest;
 const spec = @import("cmd/spec.zig");
 const png = @import("io/png.zig");
 
+pub const max_more_files = 15;
+
 pub const Options = struct {
     file: ?[]const u8 = null,
+    /// Further files on the command line: opened into the same tab after `file`.
+    more_files: [max_more_files][]const u8 = undefined,
+    more_files_len: usize = 0,
     platform: window_mod.Platform = .any,
     /// Exit after this many rendered frames (CI smoke tests, spikes). 0 = run until closed.
     frames: u32 = 0,
@@ -394,22 +399,26 @@ pub const App = struct {
         self.engine.async_open = !opts.headless and !opts.bench;
         // with a window, an agent's `save x.png` / `movie x.gif` asks where to put the file
         self.engine.prompt_saves = !opts.headless and !opts.bench;
-        if (opts.file) |f| {
+        if (opts.file) |first_file| {
             if (!opts.headless) self.load_started_at = Window.time();
-            // interactive start: the window comes up at once and the file loads behind a progress
-            // bar; test hooks (frames, screenshot, commands) need the model before the first frame
-            const background = self.engine.async_open and opts.frames == 0 and opts.cmd == null and opts.screenshot == null and f.len < 1024;
-            if (background) {
-                var req: @import("cmd/engine.zig").OpenRequest = .{};
-                @memcpy(req.path_buf[0..f.len], f);
-                req.path_len = f.len;
-                self.engine.pending_opens.append(self.gpa, req) catch {};
-                log.command(.cmd, f);
-            } else {
-                self.engine.async_open = false;
-                var cb: [1024]u8 = undefined;
-                _ = self.engine.run(.cmd, std.fmt.bufPrint(&cb, "open \"{s}\"", .{f}) catch "open");
-                self.engine.async_open = !opts.headless and !opts.bench;
+            var k: usize = 0;
+            while (k <= opts.more_files_len) : (k += 1) {
+                const f = if (k == 0) first_file else opts.more_files[k - 1];
+                // interactive start: the window comes up at once and the file loads behind a progress
+                // bar; test hooks (frames, screenshot, commands) need the model before the first frame
+                const background = self.engine.async_open and opts.frames == 0 and opts.cmd == null and opts.screenshot == null and f.len < 1024;
+                if (background) {
+                    var req: @import("cmd/engine.zig").OpenRequest = .{};
+                    @memcpy(req.path_buf[0..f.len], f);
+                    req.path_len = f.len;
+                    self.engine.pending_opens.append(self.gpa, req) catch {};
+                    log.command(.cmd, f);
+                } else {
+                    self.engine.async_open = false;
+                    var cb: [1024]u8 = undefined;
+                    _ = self.engine.run(.cmd, std.fmt.bufPrint(&cb, "open \"{s}\"", .{f}) catch "open");
+                    self.engine.async_open = !opts.headless and !opts.bench;
+                }
             }
         }
         if (opts.cmd) |line| self.runStartupLine(line);
@@ -857,6 +866,7 @@ pub const App = struct {
                     }
                     const active = si == self.active;
                     const scene = if (active) self.scene else &sess.scene;
+                    const cam_shown = if (active) self.engine.beginCameraChange() else scene.camera;
                     const index = scene.addModel(st) catch |err| {
                         log.err("cannot add model: {s}", .{@errorName(err)});
                         st.deinit();
@@ -881,6 +891,7 @@ pub const App = struct {
                         e.clearHistory();
                         e.models_changed = true;
                         e.needs_redraw = true;
+                        e.endCameraChange(cam_shown);
                     } else {
                         sess.scene.dirty.models = true;
                     }

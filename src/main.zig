@@ -19,7 +19,7 @@ pub const std_options: std.Options = .{
 };
 
 const usage =
-    \\usage: zigmol [file|PDB id] [options]
+    \\usage: zigmol [file|PDB id ...] [options]
     \\       zigmol mcp [--headless]           MCP server on stdio: relayed to the running window,
     \\                                         or served in this process without a window (--headless,
     \\                                         also when no window is running)
@@ -306,8 +306,12 @@ pub fn parseArgs(args: []const [:0]const u8) ParseError!Cli {
         } else if (std.mem.eql(u8, a, "open") and opts.file == null and i + 1 < args.len) {
             i += 1;
             cli.open_remote = args[i];
-        } else {
+        } else if (opts.file == null) {
             opts.file = a;
+        } else {
+            if (opts.more_files_len >= @import("app.zig").max_more_files) return error.InvalidArgument;
+            opts.more_files[opts.more_files_len] = a;
+            opts.more_files_len += 1;
         }
     }
     return cli;
@@ -317,6 +321,10 @@ test "parseArgs" {
     const cli = try parseArgs(&.{ "model.cif", "--frames", "3", "--platform", "x11", "--no-vsync", "--size", "640x480", "--cmd", "color red; show spheres" });
     const o = cli.app;
     try std.testing.expectEqualStrings("model.cif", o.file.?);
+    const two = try parseArgs(&.{ "a.pdb", "--no-vsync", "b.cif", "c.sdf" });
+    try std.testing.expectEqualStrings("a.pdb", two.app.file.?);
+    try std.testing.expectEqual(@as(usize, 2), two.app.more_files_len);
+    try std.testing.expectEqualStrings("c.sdf", two.app.more_files[1]);
     try std.testing.expectEqual(@as(u32, 3), o.frames);
     try std.testing.expectEqual(Platform.x11, o.platform);
     try std.testing.expect(!o.vsync);
