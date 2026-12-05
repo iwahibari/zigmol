@@ -373,12 +373,18 @@ fn drawMenuBar(ctx: *Context, W: f32, h: f32) void {
     // menu buttons are bar_h tall, centered in the taller header
     const item_y = @floor((h - 1 - theme.bar_h * s) / 2);
     var id_buf: [32]u8 = undefined;
+    // while one menu is open, hovering another menu's name switches to it (opening a popup at
+    // this level closes the one that was open)
+    var any_open = false;
+    for (menus, 0..) |_, i| any_open = any_open or c.igIsPopupOpen_Str(w.fmtZ(&id_buf, "##menu-{d}", .{i}).ptr, 0);
     for (menus, 0..) |menu, i| {
         c.igSetCursorScreenPos(w.v2(x, item_y));
         const popup_id = w.fmtZ(&id_buf, "##menu-{d}", .{i});
         const item_pos = c.igGetCursorScreenPos();
         var ib: [32]u8 = undefined;
-        if (w.menuItem(w.fmtZ(&ib, "##menu-btn-{d}", .{i}), menu.label, s)) {
+        const clicked = w.menuItem(w.fmtZ(&ib, "##menu-btn-{d}", .{i}), menu.label, s);
+        const switch_to = any_open and !c.igIsPopupOpen_Str(popup_id.ptr, 0) and c.igIsItemHovered(c.ImGuiHoveredFlags_AllowWhenBlockedByPopup);
+        if (clicked or switch_to) {
             _ = c.igOpenPopup_Str(popup_id.ptr, 0);
         }
         x = c.igGetItemRectMax().x;
