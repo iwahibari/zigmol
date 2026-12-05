@@ -13,8 +13,11 @@ Setting メニューに並ぶ。選択中のテーマのファイルを編集し
 
 ## 作り方
 
-1. ヘッダーの Setting メニュー「save theme as a file…」か、コマンド `theme save <名前>`（名前省略で
-   `custom`）。今のテーマが全キー入りで `themes/<名前>.json` に書かれ、そのテーマに切り替わる。
+1. ヘッダーの Setting > theme > ＋ new theme… で中央のタブにテーマ編集画面が開く。名前を入れ、各色の
+   見本をクリックしてピッカーで選ぶ（窓はその場で色が変わる）、フォントのサイズはスライダー、鎖パレットは
+   ＋ / − で増減。Save で `themes/<名前>.json` に書かれ、そのテーマに切り替わる（Revert は未保存の変更を捨てる）。
+   コマンドなら `theme set <キー> <値>`（例 `theme set ui.accent #5bd1ff`）と `theme save <名前>`（名前省略で
+   `custom`）。今のテーマが全キー入りで書かれる。
 2. ファイルを編集する。書かなかったキーは `base`（`"dark"` か `"light"`、省略時 dark）の値のまま。
    変えたい色だけ書いた短いファイルでもよい。
 3. `theme` で現在のテーマとフォルダ、`theme list` で一覧、`theme reload` で手動再読み込み。

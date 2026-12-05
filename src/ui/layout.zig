@@ -26,6 +26,7 @@ const vt_mod = @import("../terminal/vt.zig");
 const Picker = @import("color_picker.zig").Picker;
 const color_mod = @import("../cmd/color.zig");
 const SettingsWindow = @import("settings_window.zig").SettingsWindow;
+const ThemeEditor = @import("theme_editor.zig").ThemeEditor;
 const sequence = @import("sequence.zig");
 const math = @import("../render/math.zig");
 
@@ -58,6 +59,10 @@ pub const State = struct {
     /// The setting page as a center tab (exists / is the active tab).
     settings_tab: bool = false,
     settings_active: bool = false,
+    /// The theme editor as a center tab (Setting > theme > +).
+    theme_editor: ThemeEditor = .{},
+    theme_tab: bool = false,
+    theme_active: bool = false,
     /// Analysis page shown in the center (index into engine.s.pages).
     analysis_active: ?usize = null,
     file_dialog: FileDialog = .{},
@@ -109,6 +114,12 @@ pub const State = struct {
         if (std.mem.eql(u8, name, "settings")) {
             st.settings_tab = true;
             st.settings_active = true;
+            return true;
+        }
+        if (std.mem.eql(u8, name, "theme")) {
+            st.theme_tab = true;
+            st.theme_active = true;
+            st.theme_editor.open();
             return true;
         }
         const alias = if (std.mem.eql(u8, name, "log")) "command" else name;
@@ -416,39 +427,61 @@ fn drawSettingMenu(ctx: *Context, popup_id: [:0]const u8, x: f32, h: f32) void {
     if (!c.igBeginPopup(popup_id.ptr, c.ImGuiWindowFlags_NoMove)) return;
     defer c.igEndPopup();
     const item: w.ButtonStyle = .{ .pad_x = 10, .min_width = 200, .height = theme.bar_h, .rounding = 0, .align_x = 0, .bg_hover = theme.btn_hover_bg };
-    // themes: the built-in two, then the files in the themes folder (check mark on the current one)
+    // theme ▸ submenu: dark, light, the files in the themes folder, and + (the theme editor)
     const current = ctx.settings.getKey("appearance.theme").?.choice;
     const dl = c.igGetWindowDrawList();
-    var ib: [32]u8 = undefined;
-    var cb: [160]u8 = undefined;
     const menu_w = 200 * s;
-    const builtin_names = [_][]const u8{ "dark", "light" };
-    var all: [theme_file.max_themes + 2][]const u8 = undefined;
-    var n: usize = 0;
-    for (builtin_names) |name| {
-        all[n] = name;
-        n += 1;
-    }
-    for (theme_file.customNames()) |name| if (n < all.len) {
-        all[n] = name;
-        n += 1;
-    };
-    for (all[0..n], 0..) |name, i| {
-        const row = c.igGetCursorScreenPos();
-        var style = item;
-        style.verbatim = i >= builtin_names.len;
-        if (w.button(w.fmtZ(&ib, "##sm-theme-{d}", .{i}), name, style, s)) {
-            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "setting appearance.theme {s}", .{name}));
+    const row = c.igGetCursorScreenPos();
+    const theme_clicked = w.button("##sm-theme", "theme", item, s);
+    const theme_hovered = c.igIsItemHovered(0);
+    w.icon(dl, .chevron_right, w.v2(row.x + menu_w - 10 * s - 12 * s, row.y + (theme.bar_h * s - 12 * s) / 2), 12 * s, theme.col32(theme.text_soft, 255), s);
+    if (theme_clicked or theme_hovered) _ = c.igOpenPopup_Str("##sm-theme-sub", 0);
+    var close_all = false;
+    c.igSetNextWindowPos(w.v2(row.x + menu_w, row.y - 2 * s), c.ImGuiCond_Always, w.v2(0, 0));
+    if (c.igBeginPopup("##sm-theme-sub", c.ImGuiWindowFlags_NoMove)) {
+        var ib: [32]u8 = undefined;
+        var cb: [160]u8 = undefined;
+        const builtin_names = [_][]const u8{ "dark", "light" };
+        var all: [theme_file.max_themes + 2][]const u8 = undefined;
+        var n: usize = 0;
+        for (builtin_names) |name| {
+            all[n] = name;
+            n += 1;
+        }
+        for (theme_file.customNames()) |name| if (n < all.len) {
+            all[n] = name;
+            n += 1;
+        };
+        const sub_w = 160 * s;
+        const sub_item: w.ButtonStyle = .{ .pad_x = 10, .min_width = 160, .height = theme.bar_h, .rounding = 0, .align_x = 0, .bg_hover = theme.btn_hover_bg };
+        for (all[0..n], 0..) |name, i| {
+            const r = c.igGetCursorScreenPos();
+            var style = sub_item;
+            style.verbatim = i >= builtin_names.len;
+            if (w.button(w.fmtZ(&ib, "##sm-theme-{d}", .{i}), name, style, s)) {
+                _ = ctx.engine.run(.gui, w.fmtZ(&cb, "setting appearance.theme {s}", .{name}));
+                close_all = true;
+                c.igCloseCurrentPopup();
+            }
+            if (std.mem.eql(u8, name, current)) w.icon(c.igGetWindowDrawList(), .check, w.v2(r.x + sub_w - 10 * s - 12 * s, r.y + (theme.bar_h * s - 12 * s) / 2), 12 * s, theme.col32(theme.accent, 255), s);
+        }
+        w.hline(c.igGetCursorScreenPos().x, c.igGetCursorScreenPos().x + sub_w, c.igGetCursorScreenPos().y, theme.border);
+        c.igSetCursorScreenPos(w.v2(c.igGetCursorScreenPos().x, c.igGetCursorScreenPos().y + 1));
+        const plus_row = c.igGetCursorScreenPos();
+        if (w.button("##sm-theme-new", "    new theme…", sub_item, s)) {
+            st.theme_tab = true;
+            st.theme_active = true;
+            st.settings_active = false;
+            st.analysis_active = null;
+            st.theme_editor.open();
+            log.command(.gui, "theme (open editor)");
+            close_all = true;
             c.igCloseCurrentPopup();
         }
-        if (std.mem.eql(u8, name, current)) w.icon(dl, .check, w.v2(row.x + menu_w - 10 * s - 12 * s, row.y + (theme.bar_h * s - 12 * s) / 2), 12 * s, theme.col32(theme.accent, 255), s);
+        w.icon(c.igGetWindowDrawList(), .plus, w.v2(plus_row.x + 10 * s, plus_row.y + (theme.bar_h * s - 12 * s) / 2), 12 * s, theme.col32(theme.text_soft, 255), s);
+        c.igEndPopup();
     }
-    w.hline(c.igGetCursorScreenPos().x, c.igGetCursorScreenPos().x + menu_w, c.igGetCursorScreenPos().y, theme.border);
-    c.igSetCursorScreenPos(w.v2(c.igGetCursorScreenPos().x, c.igGetCursorScreenPos().y + 1));
-    if (w.button("##sm-save-theme", "save theme as a file…", item, s)) {
-        _ = ctx.engine.run(.gui, "theme save");
-        c.igCloseCurrentPopup();
-    }
+    if (close_all) c.igCloseCurrentPopup();
     if (w.button("##sm-copy-themes", "copy themes folder path", item, s)) {
         var pb: [std.fs.max_path_bytes]u8 = undefined;
         var db: [std.fs.max_path_bytes]u8 = undefined;
@@ -1064,6 +1097,7 @@ fn drawAnalysisPanel(ctx: *Context) void {
             if (eng.s.openPage(ctx.gpa, k)) |idx| {
                 st.analysis_active = idx;
                 st.settings_active = false;
+                st.theme_active = false;
             } else |e| log.err("analysis page: {s}", .{@errorName(e)});
         }
         y += row_h;
@@ -1620,6 +1654,7 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     if (eng.s.analysis_focus) |k| {
         st.analysis_active = k;
         st.settings_active = false;
+        st.theme_active = false;
         eng.s.analysis_focus = null;
     }
     if (st.analysis_active) |k| if (k >= eng.s.pages.items.len) {
@@ -1631,10 +1666,11 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         const shown = if (tab.models == 0 and tab.loading != null) tab.loading.? else tab.name;
         const name = if (shown.len > 28) shown[0..28] else shown;
         const label = if (tab.models > 1) w.fmtZ(&lb, "{s} +{d}", .{ name, tab.models - 1 }) else if (tab.models == 0 and tab.loading != null) w.fmtZ(&lb, "{s} …", .{name}) else w.fmtZ(&lb, "{s}", .{name});
-        const tr = w.tab(w.fmtZ(&id_buf, "##tab-{d}", .{i}), label, .molecule, i == ctx.active_tab and !st.settings_active and st.analysis_active == null, s);
+        const tr = w.tab(w.fmtZ(&id_buf, "##tab-{d}", .{i}), label, .molecule, i == ctx.active_tab and !st.settings_active and !st.theme_active and st.analysis_active == null, s);
         const tab_x1 = c.igGetItemRectMax().x;
         if (tr.clicked) {
             st.settings_active = false;
+            st.theme_active = false;
             st.analysis_active = null;
             if (i != ctx.active_tab) {
                 var cb: [32]u8 = undefined;
@@ -1661,6 +1697,7 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         if (tr.clicked) {
             st.analysis_active = k;
             st.settings_active = false;
+            st.theme_active = false;
         }
         if (tr.close or (c.igIsItemHovered(0) and c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Middle, false))) {
             eng.s.closePage(ctx.gpa, k);
@@ -1674,11 +1711,26 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         x = c.igGetItemRectMax().x;
         if (tr.clicked) {
             st.settings_active = true;
+            st.theme_active = false;
             st.analysis_active = null;
         }
         if (tr.close or (c.igIsItemHovered(0) and c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Middle, false))) {
             st.settings_tab = false;
             st.settings_active = false;
+        }
+    }
+    if (st.theme_tab and x < strip_x1 - 30 * s) {
+        c.igSetCursorScreenPos(w.v2(x, p0.y));
+        const tr = w.tab("##tab-theme", "Theme", .sliders, st.theme_active, s);
+        x = c.igGetItemRectMax().x;
+        if (tr.clicked) {
+            st.theme_active = true;
+            st.settings_active = false;
+            st.analysis_active = null;
+        }
+        if (tr.close or (c.igIsItemHovered(0) and c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Middle, false))) {
+            st.theme_tab = false;
+            st.theme_active = false;
         }
     }
     c.igPopClipRect();
@@ -1693,6 +1745,11 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     if (st.settings_active) {
         ctx.view_rect = .{};
         st.settings_win.drawInline(ctx.engine, ctx.settings, &st.picker, ctx.font_ui, ctx.font_mono, s, w.v2(p0.x, strip_y1), p1);
+        return;
+    }
+    if (st.theme_active) {
+        ctx.view_rect = .{};
+        st.theme_editor.drawInline(ctx.engine, &st.picker, ctx.font_ui, ctx.font_mono, s, w.v2(p0.x, strip_y1), p1);
         return;
     }
     if (st.analysis_active) |k| if (k < eng.s.pages.items.len) {

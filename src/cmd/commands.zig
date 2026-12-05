@@ -196,12 +196,12 @@ pub const all = [_]Command{
     .{
         .name = "theme",
         .summary = "Themes: every UI color, the structure palettes and the fonts as a JSON file; show the current one, list them, save the current theme as a file to edit, or reload it",
-        .usage = "theme [list | save [name] | reload]",
+        .usage = "theme [list | save [name] | reload | set <key> <value>]",
         .args = &.{
-            .{ .name = "action", .kind = .choice, .optional = true, .choices = &.{ "list", "save", "reload" }, .desc = "list the built-in and custom themes; save writes <config dir>/themes/<name>.json from the current theme and switches to it (the window follows edits to the file); reload re-reads the current file" },
-            .{ .name = "name", .kind = .text, .optional = true, .desc = "file name for save (letters, digits, - and _; default: the current custom theme, else `custom`)" },
+            .{ .name = "action", .kind = .choice, .optional = true, .choices = &.{ "list", "save", "reload", "set" }, .desc = "list the built-in and custom themes; save writes <config dir>/themes/<name>.json from the current theme and switches to it (the window follows edits to the file); reload re-reads the current file (a built-in drops unsaved edits); set changes one value in memory until save (the theme editor uses it)" },
+            .{ .name = "name", .kind = .text, .optional = true, .desc = "file name for save (letters, digits, - and _; default: the current custom theme, else `custom`); for set: the key (ui.<color>, structure.selection, structure.chains, structure.chains.<i>, structure.<bfactor|hydrophobic|electrostatic|plddt>.<i>, fonts.size_*, fonts.ui|mono) then the value" },
         },
-        .examples = &.{ "theme", "theme list", "theme save my-theme", "theme reload" },
+        .examples = &.{ "theme", "theme list", "theme set ui.accent #5bd1ff", "theme set structure.chains \"#ff7f50 #40e0d0 #ffd700\"", "theme save my-theme", "theme reload" },
         .undoable = false,
         .run = cmdTheme,
     },
@@ -1437,10 +1437,20 @@ fn cmdTheme(ctx: *Context, args: *Args) RunError!Result {
     }
     if (std.mem.eql(u8, sub.text, "reload")) {
         try ctx.rejectExtra(args);
-        if (theme_file.currentPath().len == 0) return ctx.ok(0, "theme {s} is built in (nothing to reload)", .{theme_file.currentName()});
-        if (!theme_file.reload(eng.gpa, eng.io)) return ctx.fail(sub.pos, "theme {s} could not be reloaded (see the log)", .{theme_file.currentPath()});
+        const path = theme_file.currentPath();
+        if (!theme_file.reload(eng.gpa, eng.io)) return ctx.fail(sub.pos, "theme {s} could not be reloaded (see the log)", .{theme_file.currentName()});
         eng.theme_changed = true;
-        return ctx.ok(0, "theme reloaded from {s}", .{theme_file.currentPath()});
+        if (path.len == 0) return ctx.ok(0, "theme {s} restored (built in)", .{theme_file.currentName()});
+        return ctx.ok(0, "theme reloaded from {s}", .{path});
+    }
+    if (std.mem.eql(u8, sub.text, "set")) {
+        const key = args.next() orelse return ctx.fail(args.i, "usage: theme set <key> <value>", .{});
+        const value = args.rest();
+        if (value.len == 0) return ctx.fail(args.i, "theme set {s}: expected a value", .{key.text});
+        var err_buf: [256]u8 = @splat(0);
+        theme_file.setValue(eng.gpa, eng.io, key.text, value, &err_buf) catch return ctx.fail(key.pos, "{s}", .{std.mem.sliceTo(&err_buf, 0)});
+        eng.theme_changed = true;
+        return ctx.ok(0, "theme {s} = {s} (unsaved: theme save <name> writes it)", .{ key.text, std.mem.trim(u8, value, "\"") });
     }
     if (std.mem.eql(u8, sub.text, "save")) {
         const d = dir orelse return ctx.fail(sub.pos, "no config directory: themes cannot be saved", .{});
@@ -1480,7 +1490,7 @@ fn cmdTheme(ctx: *Context, args: *Args) RunError!Result {
         eng.theme_changed = true;
         return ctx.ok(0, "theme saved to {s} and selected; edit the file and the window follows", .{path});
     }
-    return ctx.failUnknown(sub, "theme action", spec.closest(sub.text, &.{ "list", "save", "reload" }, 2));
+    return ctx.failUnknown(sub, "theme action", spec.closest(sub.text, &.{ "list", "save", "reload", "set" }, 2));
 }
 
 fn cmdSetting(ctx: *Context, args: *Args) RunError!Result {

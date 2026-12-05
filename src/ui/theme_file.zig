@@ -530,10 +530,129 @@ pub fn poll(gpa: std.mem.Allocator, io: std.Io) bool {
     return true;
 }
 
-/// Re-read the current theme's file now (`theme reload`).
+/// Re-read the current theme's file now (`theme reload`); a built-in is re-applied, which drops
+/// unsaved `theme set` edits.
 pub fn reload(gpa: std.mem.Allocator, io: std.Io) bool {
+    if (path_len == 0) {
+        const t = builtin(currentName()) orelse return false;
+        apply(gpa, io, &t, null);
+        return true;
+    }
     file_mtime = -1;
     return poll(gpa, io);
+}
+
+/// Change one value of the current theme (`theme set <key> <value>`) and apply it. Keys:
+/// `ui.<color>`, `structure.selection`, `structure.chains` (a list: "#a #b" or "#a,#b"),
+/// `structure.chains.<i>`, `structure.<bfactor|hydrophobic|electrostatic|plddt>.<i>`,
+/// `fonts.<size_*>`, `fonts.<ui|mono>` (a path). The edit lives in memory until `theme save`.
+pub fn setValue(gpa: std.mem.Allocator, io: std.Io, key: []const u8, value: []const u8, err_buf: []u8) error{InvalidValue}!void {
+    var t = current;
+    try setField(&t, key, value, err_buf);
+    const base_dir: ?[]const u8 = if (path_len > 0) std.fs.path.dirname(currentPath()) else null;
+    apply(gpa, io, &t, base_dir);
+}
+
+fn invalid(err_buf: []u8, comptime fmt: []const u8, args: anytype) error{InvalidValue} {
+    _ = std.fmt.bufPrint(err_buf, fmt, args) catch {};
+    return error.InvalidValue;
+}
+
+fn colorValue(value: []const u8, key: []const u8, err_buf: []u8) error{InvalidValue}![3]u8 {
+    return color.parse(std.mem.trim(u8, value, " \t\"")) orelse invalid(err_buf, "{s}: expected #rrggbb or a color name, got '{s}'", .{ key, value });
+}
+
+fn setField(t: *Theme, key: []const u8, value: []const u8, err_buf: []u8) error{InvalidValue}!void {
+    if (std.mem.startsWith(u8, key, "ui.")) {
+        const name = key[3..];
+        if (!isPaletteKey(name)) return invalid(err_buf, "unknown theme key '{s}' (see docs/themes.md)", .{key});
+        setPaletteColor(&t.palette, name, try colorValue(value, key, err_buf));
+        return;
+    }
+    if (std.mem.startsWith(u8, key, "structure.")) {
+        const rest = key[10..];
+        if (std.mem.eql(u8, rest, "selection")) {
+            t.structure.selection = try colorValue(value, key, err_buf);
+            return;
+        }
+        if (std.mem.eql(u8, rest, "chains")) {
+            var list: [max_chains][3]u8 = @splat(.{ 0, 0, 0 });
+            var n: usize = 0;
+            var it = std.mem.tokenizeAny(u8, value, " ,\t\"");
+            while (it.next()) |tok| {
+                if (n >= max_chains) return invalid(err_buf, "structure.chains: at most {d} colors", .{max_chains});
+                list[n] = try colorValue(tok, key, err_buf);
+                n += 1;
+            }
+            if (n == 0) return invalid(err_buf, "structure.chains: expected a list of colors", .{});
+            t.structure.chains = list;
+            t.structure.n_chains = @intCast(n);
+            return;
+        }
+        const dot = std.mem.indexOfScalar(u8, rest, '.') orelse return invalid(err_buf, "unknown theme key '{s}' (see docs/themes.md)", .{key});
+        const list_name = rest[0..dot];
+        const idx = std.fmt.parseInt(usize, rest[dot + 1 ..], 10) catch return invalid(err_buf, "{s}: expected an index after the list name", .{key});
+        const rgb = try colorValue(value, key, err_buf);
+        if (std.mem.eql(u8, list_name, "chains")) {
+            if (idx >= t.structure.n_chains) return invalid(err_buf, "structure.chains has {d} colors (index {d})", .{ t.structure.n_chains, idx });
+            t.structure.chains[idx] = rgb;
+        } else if (std.mem.eql(u8, list_name, "bfactor")) {
+            if (idx >= 3) return invalid(err_buf, "structure.bfactor has 3 colors", .{});
+            t.structure.bfactor[idx] = rgb;
+        } else if (std.mem.eql(u8, list_name, "hydrophobic")) {
+            if (idx >= 3) return invalid(err_buf, "structure.hydrophobic has 3 colors", .{});
+            t.structure.hydrophobic[idx] = rgb;
+        } else if (std.mem.eql(u8, list_name, "electrostatic")) {
+            if (idx >= 3) return invalid(err_buf, "structure.electrostatic has 3 colors", .{});
+            t.structure.electrostatic[idx] = rgb;
+        } else if (std.mem.eql(u8, list_name, "plddt")) {
+            if (idx >= 4) return invalid(err_buf, "structure.plddt has 4 colors", .{});
+            t.structure.plddt[idx] = rgb;
+        } else return invalid(err_buf, "unknown theme key '{s}' (see docs/themes.md)", .{key});
+        return;
+    }
+    if (std.mem.startsWith(u8, key, "fonts.")) {
+        const name = key[6..];
+        if (std.mem.eql(u8, name, "ui") or std.mem.eql(u8, name, "mono")) {
+            const path = std.mem.trim(u8, value, " \t\"");
+            if (path.len >= t.fonts.ui.len) return invalid(err_buf, "{s}: path too long", .{key});
+            const dst = if (name[0] == 'u') &t.fonts.ui else &t.fonts.mono;
+            @memset(dst, 0);
+            @memcpy(dst[0..path.len], path);
+            return;
+        }
+        const size = std.fmt.parseFloat(f32, std.mem.trim(u8, value, " \t")) catch return invalid(err_buf, "{s}: expected a size in px, got '{s}'", .{ key, value });
+        if (!(size >= 6 and size <= 48)) return invalid(err_buf, "{s}: size must be between 6 and 48 px", .{key});
+        inline for (.{ "size_ui", "size_ui_windows", "size_mono", "size_code", "size_chat", "size_small", "size_tooltip", "size_tiny" }) |f| {
+            if (std.mem.eql(u8, name, f)) {
+                @field(t.fonts, f) = size;
+                return;
+            }
+        }
+        return invalid(err_buf, "unknown theme key '{s}' (see docs/themes.md)", .{key});
+    }
+    return invalid(err_buf, "unknown theme key '{s}' (see docs/themes.md)", .{key});
+}
+
+test "setField edits one value and validates" {
+    var t = defaults;
+    var eb: [256]u8 = @splat(0);
+    try setField(&t, "ui.accent", "#ff0000", &eb);
+    try std.testing.expectEqual(@as(u8, 0xff), t.palette.accent.r);
+    try setField(&t, "structure.chains", "#010203, red #0000ff", &eb);
+    try std.testing.expectEqual(@as(u8, 3), t.structure.n_chains);
+    try setField(&t, "structure.chains.2", "white", &eb);
+    try std.testing.expectEqual([3]u8{ 255, 255, 255 }, t.structure.chains[2]);
+    try std.testing.expectError(error.InvalidValue, setField(&t, "structure.chains.3", "white", &eb));
+    try setField(&t, "structure.plddt.3", "#123456", &eb);
+    try setField(&t, "fonts.size_ui", "18", &eb);
+    try std.testing.expectEqual(@as(f32, 18), t.fonts.size_ui);
+    try setField(&t, "fonts.mono", "fonts/Mono.ttf", &eb);
+    try std.testing.expectEqualStrings("fonts/Mono.ttf", t.fonts.monoPath());
+    try std.testing.expectError(error.InvalidValue, setField(&t, "ui.nothing", "#000", &eb));
+    try std.testing.expectError(error.InvalidValue, setField(&t, "fonts.size_ui", "200", &eb));
+    try std.testing.expectError(error.InvalidValue, setField(&t, "ui.accent", "notacolor", &eb));
+    try std.testing.expect(std.mem.indexOf(u8, std.mem.sliceTo(&eb, 0), "ui.accent") != null);
 }
 
 /// Write the current theme to `<dir>/<name>.json` (creating the folder) and return the path

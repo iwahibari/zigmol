@@ -12,7 +12,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - 画面確認: zigmol <file> --frames 10 --screenshot out.ppm（GPU 読み戻し）。ピッキング確認: --pick x,y、ID バッファのダンプは環境変数 ZIGMOL_DEBUG_PICK=out.pgm。
   ドラッグ確認: --drag x0,y0,x1,y1（論理 px、フレーム 3〜23 で左ドラッグを合成し、終了後にドック幅をログに出す）
 - コマンド確認: zigmol <file> --cmd "select :1-10; color sel red" --frames 6 --ui command --screenshot out.ppm
-  （--ui は view|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|tabs|settings|picker|open|open-native）。
+  （--ui は view|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|tabs|settings|theme|picker|open|open-native）。
   テスト中は ZIGMOL_NO_SETTINGS=1 か XDG_CONFIG_HOME を一時ディレクトリにして、実際の setting.json を汚さない。
 - docs/commands.md の再生成: zig build docs（レジストリ src/cmd/commands.zig から生成。手で編集しない）
 - ゴールデン画像テスト: zig build golden（tests/golden/cases.txt をヘッドレスで描画し参照 PNG と比較。描画結果は zig-out/golden/）。
@@ -156,8 +156,12 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   カメラの target での値（app.hudFor）。ヘッドレスは 1 タイル（4096 px 以下）のときだけ描く。
   鎖パレットは `setting render.palette`（schemes.palette: default / okabe_ito / tol）。
 - アイコンのツールチップは w.itemTooltip（0.5 s の遅延、style.HoverDelayNormal）。遅延中は ctx.keep_awake で描画を続ける。
-- Setting メニューはドロップダウン（テーマの一覧と選択、save theme as a file…、themes フォルダと setting.json のパスを
-  コピー、Open settings）。設定画面は中央のタブ（layout.State.settings_tab / settings_active、SettingsWindow.drawInline）。
+- Setting メニューはドロップダウン（theme ▸ サブメニュー: dark / light / themes フォルダのファイル / ＋ new theme…、
+  themes フォルダと setting.json のパスをコピー、Open settings）。設定画面は中央のタブ（layout.State.settings_tab /
+  settings_active、SettingsWindow.drawInline）。テーマ編集画面も中央のタブ（layout.State.theme_tab / theme_active、
+  src/ui/theme_editor.zig: 名前欄・Save・Revert と全値の行。各コントロールは `theme set <key> <value>` を run し
+  （色の見本はピッカーに prefix "theme set <key> " を渡す）、Save は `theme save <name>`、Revert は `theme reload`。
+  確認は --ui theme）。
 - テーマ（docs/themes.md）: 配色・構造の色分け・フォントは JSON ファイル。組み込みの dark / light は assets/themes/*.json
   （埋め込み。dark.json は theme.zig のコンパイル時既定値と同じで、テストが一致を確認する）、カスタムは
   `<設定ディレクトリ>/themes/<名前>.json`。src/ui/theme_file.zig が読み（`base` で欠けたキーを補う、不正な値は警告して
