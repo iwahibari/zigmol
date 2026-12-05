@@ -437,8 +437,14 @@ fn drawSettingMenu(ctx: *Context, popup_id: [:0]const u8, x: f32, h: f32) void {
     w.icon(dl, .chevron_right, w.v2(row.x + menu_w - 10 * s - 12 * s, row.y + (theme.bar_h * s - 12 * s) / 2), 12 * s, theme.col32(theme.text_soft, 255), s);
     if (theme_clicked or theme_hovered) _ = c.igOpenPopup_Str("##sm-theme-sub", 0);
     var close_all = false;
+    // the parent menu's rect: hovering one of its other rows closes the submenu
+    const parent_min = c.igGetWindowPos();
+    const parent_size = c.igGetWindowSize();
+    const parent_max = w.v2(parent_min.x + parent_size.x, parent_min.y + parent_size.y);
+    const row_max = w.v2(row.x + menu_w, row.y + theme.bar_h * s);
     c.igSetNextWindowPos(w.v2(row.x + menu_w, row.y - 2 * s), c.ImGuiCond_Always, w.v2(0, 0));
     if (c.igBeginPopup("##sm-theme-sub", c.ImGuiWindowFlags_NoMove)) {
+        if (c.igIsMouseHoveringRect(parent_min, parent_max, false) and !c.igIsMouseHoveringRect(row, row_max, false)) c.igCloseCurrentPopup();
         var ib: [32]u8 = undefined;
         var cb: [160]u8 = undefined;
         const builtin_names = [_][]const u8{ "dark", "light" };
