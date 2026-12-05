@@ -902,10 +902,11 @@ pub const Engine = struct {
                 break :blk sh;
             } else null;
             const cam_before = self.scene.camera;
+            const scene_before = self.scene;
             self.anim_hint = null;
             defer self.anim_hint = null;
             const res = self.execute(source, text) catch |e| {
-                self.settleCamera(source, shown, cam_before);
+                if (self.scene == scene_before) self.settleCamera(source, shown, cam_before);
                 const msg = switch (e) {
                     error.CommandFailed => self.err_text,
                     error.OutOfMemory => "out of memory",
@@ -919,7 +920,9 @@ pub const Engine = struct {
             self.addJournal(source, text, true, res.count);
             self.journalUndo(text, undo_before);
             if (self.flush_hook) |h| if (self.pending_saves.items.len > 0 or self.pending_movies.items.len > 0) h.run(h.ctx);
-            self.settleCamera(source, shown, cam_before);
+            // a statement that switched tabs (`tab`, a session file) shows the other tab's camera
+            // as it is: comparing it with the previous tab's would start a transition between them
+            if (self.scene == scene_before) self.settleCamera(source, shown, cam_before);
             outcome.count = res.count;
             outcome.message = res.message;
             if (res.message.len > 0 and source == .cmd) self.addTranscript(.output, res.message);
@@ -1820,6 +1823,47 @@ test "color layers: cartoon, surface and labels keep their own colors" {
     o = env.run("color :1 #00ff00ff atom");
     try std.testing.expect(o.ok);
     try std.testing.expectEqual(@as(u8, 255), s.atom_color[0][3]);
+}
+
+test "switching tabs does not start a camera transition" {
+    const gpa = std.testing.allocator;
+    var env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    env.engine.animate_camera = true;
+    // a second tab: its own scene and state, swapped in by a fake tab hook
+    var scene2 = Scene.init(gpa);
+    defer scene2.deinit();
+    var state2: SessionState = .{};
+    defer state2.deinit(gpa);
+    scene2.camera.distance = 123;
+    const Tabs = struct {
+        env: *TestEnv,
+        scene2: *Scene,
+        state2: *SessionState,
+        fn run(ctx: *anyopaque, arena: std.mem.Allocator, sub: []const u8, arg: []const u8) anyerror![]const u8 {
+            const t: *@This() = @ptrCast(@alignCast(ctx));
+            if (!std.mem.eql(u8, sub, "select")) return error.NoSuchTab;
+            if (std.mem.eql(u8, arg, "2")) t.env.engine.attach(t.scene2, t.state2) else t.env.engine.attach(&t.env.scene, t.env.engine.own);
+            return arena.dupe(u8, "tab");
+        }
+    };
+    var tabs: Tabs = .{ .env = env, .scene2 = &scene2, .state2 = &state2 };
+    env.engine.tab_hook = .{ .ctx = &tabs, .run = Tabs.run };
+
+    // a transition is running in tab 1
+    try std.testing.expect(env.run("turn y 90").ok);
+    try std.testing.expect(env.engine.s.anim != null);
+    const anim_end = env.engine.s.anim.?.end;
+    // tab 2 shows its own camera as it is, no transition
+    try std.testing.expect(env.run("tab 2").ok);
+    try std.testing.expect(env.engine.scene == &scene2);
+    try std.testing.expect(env.engine.s.anim == null);
+    try std.testing.expectEqual(@as(f32, 123), scene2.camera.distance);
+    // back in tab 1 the earlier transition is still the one in place (not one from tab 2's camera)
+    try std.testing.expect(env.run("tab 1").ok);
+    try std.testing.expect(env.engine.s.anim != null);
+    try std.testing.expect(std.meta.eql(anim_end, env.engine.s.anim.?.end));
+    try std.testing.expect(env.engine.s.anim.?.start.distance != 123);
 }
 
 test "errors carry position and suggestions" {
