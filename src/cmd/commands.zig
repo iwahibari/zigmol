@@ -67,12 +67,12 @@ pub const all = [_]Command{
     .{
         .name = "hide",
         .summary = "Hide a representation (all representations when none is given)",
-        .usage = "hide [spec] [repr]",
+        .usage = "hide [spec] [repr|atoms]",
         .args = &.{
             .{ .name = "spec", .kind = .spec, .optional = true, .desc = "target (selection or everything when omitted)" },
-            .{ .name = "repr", .kind = .repr, .optional = true, .choices = &registry.repr_names, .desc = "representation to hide" },
+            .{ .name = "repr", .kind = .repr, .optional = true, .choices = &registry.repr_names, .desc = "representation to hide; `atoms` = every atom style (sticks, spheres, ballstick, lines) at once" },
         },
-        .examples = &.{ "hide solvent", "hide /B spheres" },
+        .examples = &.{ "hide solvent", "hide /B spheres", "hide sel atoms" },
         .run = cmdHide,
     },
     .{
@@ -940,7 +940,10 @@ fn cmdHide(ctx: *Context, args: *Args) RunError!Result {
     var repr: ?Repr = null;
     var name: []const u8 = "all representations";
     if (args.next()) |tok| {
-        repr = parseRepr(tok.text) orelse return ctx.failUnknown(tok, "representation", spec.closest(tok.text, &registry.repr_names, 2));
+        repr = if (std.mem.eql(u8, tok.text, "atoms"))
+            Repr{ .sticks = true, .spheres = true, .ballstick = true, .lines = true }
+        else
+            parseRepr(tok.text) orelse return ctx.failUnknown(tok, "representation", spec.closest(tok.text, &registry.repr_names, 2));
         name = tok.text;
     }
     try ctx.rejectExtra(args);

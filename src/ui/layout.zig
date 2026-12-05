@@ -34,6 +34,11 @@ const math = @import("../render/math.zig");
 pub const Panel = enum { view, sequence, command, terminal, analysis, plugin };
 
 pub const panel_labels = [_][]const u8{ "view", "sequence", "command", "terminal", "analysis", "plugin" };
+
+/// How the view panel's Atom row shows atoms (its options menu picks one).
+pub const AtomStyle = enum { sticks, spheres, ballstick, lines };
+const atom_style_labels = [_][]const u8{ "sticks", "spheres", "ball & stick", "lines" };
+pub const LabelMode = enum { residues, atoms };
 const panel_icons = [_]w.Icon{ .eye, .sequence, .prompt, .terminal, .chart_doc, .puzzle };
 
 /// Persistent UI state (owned by the app).
@@ -50,11 +55,15 @@ pub const State = struct {
     seq_search: [64]u8 = @splat(0),
     show_demo: bool = false,
     picker: Picker = .{},
-    /// The view panel's embedded picker (`color`), the specifier / custom label / background fields.
-    color_inline: Picker = .{},
+    /// The view panel: the specifier and background fields, the atom style and label mode the
+    /// Atom / Labels rows show with, and the row whose options menu (⋯) is open.
     spec_input: [128]u8 = @splat(0),
-    text_input: [64]u8 = @splat(0),
     bg_hex: [16]u8 = @splat(0),
+    atom_style: AtomStyle = .sticks,
+    label_mode: LabelMode = .residues,
+    repr_menu: ?usize = null,
+    repr_menu_open: bool = false,
+    repr_menu_pos: w.Vec2 = .{ .x = 0, .y = 0 },
     settings_win: SettingsWindow = .{},
     /// The setting page as a center tab (exists / is the active tab).
     settings_tab: bool = false,
@@ -103,7 +112,7 @@ pub const State = struct {
         return st.left_open and st.panel == .terminal;
     }
 
-    /// `--ui <name>` test hook: view|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|settings
+    /// `--ui <name>` test hook: view|view-menu|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|settings
     /// ("log" is an alias of command).
     pub fn selectUi(st: *State, name: []const u8) bool {
         if (std.mem.eql(u8, name, "docks-closed")) {
@@ -118,6 +127,13 @@ pub const State = struct {
         if (std.mem.eql(u8, name, "tab-menu")) {
             st.tab_menu = 0;
             st.tab_menu_open = true;
+            return true;
+        }
+        if (std.mem.eql(u8, name, "view-menu")) {
+            st.left_open = true;
+            st.panel = .view;
+            st.repr_menu = 0;
+            st.repr_menu_open = true;
             return true;
         }
         if (std.mem.eql(u8, name, "tab-rename")) {
@@ -882,12 +898,15 @@ fn sectionLabel(x: f32, y: f32, label: []const u8, s: f32) f32 {
 const grid_gap: f32 = 6;
 const cell_h: f32 = 28;
 
-/// Section title ("Select", "Show", …): a size up, strong text. Returns the y below it.
+/// Section title ("SELECTION", "SCENE", …): small, upper-case, muted. Returns the y below it.
 fn sectionTitle(ctx: *Context, x: f32, y: f32, title: []const u8) f32 {
     const s = ctx.scale;
+    var buf: [32]u8 = undefined;
+    const n = @min(title.len, buf.len);
+    for (title[0..n], 0..) |ch, i| buf[i] = std.ascii.toUpper(ch);
     c.igSetCursorScreenPos(w.v2(x, y));
-    w.pushFont(ctx.font_ui, theme.font_ui + 1.5);
-    w.textColored(theme.text_strong, title);
+    w.pushFont(ctx.font_ui, theme.font_small);
+    w.textColored(theme.text_muted, buf[0..n]);
     w.popFont();
     return c.igGetItemRectMax().y + 8 * s;
 }
@@ -989,6 +1008,233 @@ fn lineField(id: [:0]const u8, hint: [:0]const u8, buf: []u8, x: f32, y: f32, wi
     return c.igInputTextWithHint(id.ptr, hint.ptr, buf.ptr, buf.len, c.ImGuiInputTextFlags_EnterReturnsTrue, null, null);
 }
 
+/// Pill-shaped quick button ("All", "Protein", …) in a wrapping row.
+fn pillStyle() w.ButtonStyle {
+    return .{ .height = 26, .pad_x = 10, .rounding = 13, .border = theme.field_border, .border_hover = theme.btn_hover_border, .text = theme.text };
+}
+
+/// Outlined cell whose fill shows an on state (effects, projection).
+fn toggleCell(id: [:0]const u8, label: []const u8, on: bool, x: f32, y: f32, width: f32, s: f32) bool {
+    c.igSetCursorScreenPos(w.v2(x, y));
+    return w.button(id, label, .{
+        .height = cell_h,
+        .min_width = width / s,
+        .pad_x = 4,
+        .bg = if (on) theme.chip_on_bg else null,
+        .border = if (on) theme.chip_on_border else theme.field_border,
+        .border_hover = theme.btn_hover_border,
+        .text = if (on) theme.text_strong else theme.text,
+    }, s);
+}
+
+/// Target of the view panel's commands: the selection when there is one, else everything.
+/// Returns the first atom of it (model, atom) for the swatches, null without models.
+fn targetAtom(scene: *const Scene) ?struct { model: usize, atom: usize } {
+    for (scene.models.items, 0..) |m, mi| {
+        if (m.selected.findFirstSet()) |i| return .{ .model = mi, .atom = i };
+    }
+    if (scene.models.items.len > 0 and scene.models.items[0].atomCount() > 0) return .{ .model = 0, .atom = 0 };
+    return null;
+}
+
+/// One representation row: name, color swatch, show / hide, options (⋯).
+fn reprRow(ctx: *Context, layer: structure.Layer, x: f32, y: f32, width: f32) void {
+    const s = ctx.scale;
+    const st = ctx.state;
+    const scene = ctx.scene;
+    const i: usize = @intFromEnum(layer);
+    const h = 36 * s;
+    const dl = c.igGetWindowDrawList();
+    c.ImDrawList_AddRectFilled(dl, w.v2(x, y), w.v2(x + width, y + h), theme.col32(theme.panel_bg, 255), 6 * s, 0);
+    c.ImDrawList_AddRect(dl, w.v2(x, y), w.v2(x + width, y + h), theme.col32(theme.border, 255), 6 * s, 1, 0);
+    const names = [_][]const u8{ "Atom", "Cartoon", "Surface", "Labels" };
+    const ts = w.textSize(names[i]);
+    c.ImDrawList_AddText_Vec2(dl, w.v2(x + 10 * s, y + (h - ts.y) / 2), theme.col32(theme.text_strong, 255), names[i].ptr, names[i].ptr + names[i].len);
+
+    var id_buf: [48]u8 = undefined;
+    var cb: [96]u8 = undefined;
+    const sel_any = blk: {
+        for (scene.models.items) |m| if (m.selectedCount() > 0) break :blk true;
+        break :blk false;
+    };
+    // right to left: ⋯, show / hide, swatch
+    const dots_w = 24 * s;
+    const eye_w = 26 * s;
+    const act_h = 26 * s;
+    const act_y = y + (h - act_h) / 2;
+    const dots_x = x + width - 4 * s - dots_w;
+    c.igSetCursorScreenPos(w.v2(dots_x, act_y));
+    const menu_on = st.repr_menu == i and c.igIsPopupOpen_Str("##repr-menu", 0);
+    if (w.iconButton(w.fmtZ(&id_buf, "##repr-more-{d}", .{i}), .dots, menu_on, .{ .w = dots_w / s, .h = act_h / s, .icon_size = 15 }, s)) {
+        st.repr_menu = i;
+        st.repr_menu_pos = w.v2(dots_x, act_y + act_h + 2 * s);
+        _ = c.igOpenPopup_Str("##repr-menu", 0);
+    }
+    if (w.itemTooltip(ctx.font_ui, "Options")) ctx.keep_awake = true;
+    const act_x = dots_x - 6 * s - 2 * eye_w;
+    c.ImDrawList_AddRect(dl, w.v2(act_x, act_y), w.v2(act_x + 2 * eye_w, act_y + act_h), theme.col32(theme.field_border, 255), theme.radius * s, 1, 0);
+    w.vline(act_x + eye_w, act_y + 1, act_y + act_h - 1, theme.field_border);
+    const eye_style: w.IconStyle = .{ .w = eye_w / s - 1, .h = (act_h - 2) / s, .icon_size = 15, .rounding = 0 };
+    c.igSetCursorScreenPos(w.v2(act_x + 1, act_y + 1));
+    if (w.iconButton(w.fmtZ(&id_buf, "##repr-show-{d}", .{i}), .eye, false, eye_style, s)) {
+        const cmd: []const u8 = switch (layer) {
+            .atom => w.fmtZ(&cb, "show {s}", .{@tagName(st.atom_style)}),
+            .cartoon => "show cartoon",
+            .surface => "show surface",
+            .labels => w.fmtZ(&cb, "label {s}", .{@tagName(st.label_mode)}),
+        };
+        _ = ctx.engine.run(.gui, cmd);
+    }
+    if (w.itemTooltip(ctx.font_ui, "Show")) ctx.keep_awake = true;
+    c.igSetCursorScreenPos(w.v2(act_x + eye_w + 1, act_y + 1));
+    if (w.iconButton(w.fmtZ(&id_buf, "##repr-hide-{d}", .{i}), .eye_off, false, eye_style, s)) {
+        const cmd: []const u8 = switch (layer) {
+            .atom => "hide atoms",
+            .cartoon => "hide cartoon",
+            .surface => "hide surface",
+            // `label off` alone clears everything (free texts too): keep it to the selection when there is one
+            .labels => if (sel_any) "label sel off" else "label off",
+        };
+        _ = ctx.engine.run(.gui, cmd);
+    }
+    if (w.itemTooltip(ctx.font_ui, "Hide")) ctx.keep_awake = true;
+    // the swatch shows the layer's color of the target's first atom (labels: automatic = text color)
+    const sw = 18 * s;
+    var rgb: theme.Rgb = theme.text_strong;
+    if (targetAtom(scene)) |t| {
+        const m = scene.models.items[t.model];
+        if (layer != .labels or m.label_color != null) {
+            const col = m.layerColors(layer)[t.atom];
+            if (!(layer == .labels and col[3] == structure.label_auto_alpha)) rgb = .{ .r = col[0], .g = col[1], .b = col[2] };
+        }
+    }
+    c.igSetCursorScreenPos(w.v2(act_x - 8 * s - sw, y + (h - sw) / 2));
+    if (w.swatch(w.fmtZ(&id_buf, "##repr-color-{d}", .{i}), rgb, 18, s)) {
+        var lb: [24]u8 = undefined;
+        var sb: [16]u8 = undefined;
+        st.picker.showWith(w.fmtZ(&lb, "{s} color", .{names[i]}), "color ", w.fmtZ(&sb, " {s}", .{layer.name()}), .{ rgb.r, rgb.g, rgb.b }, w.v2(c.igGetItemRectMin().x, c.igGetItemRectMax().y + 6 * s));
+    }
+    if (w.itemTooltip(ctx.font_ui, "Color")) ctx.keep_awake = true;
+}
+
+/// A "label ▸" row of a popup menu: opens the submenu `sub_id` beside it while hovered.
+/// Returns true while the submenu is open (the caller draws its rows and calls igEndPopup).
+fn subMenuRow(id: [:0]const u8, sub_id: [:0]const u8, label: []const u8, item: w.ButtonStyle, menu_w: f32, s: f32) bool {
+    const row = c.igGetCursorScreenPos();
+    const clicked = w.button(id, label, item, s);
+    const hovered = c.igIsItemHovered(0);
+    w.icon(c.igGetWindowDrawList(), .chevron_right, w.v2(row.x + menu_w - 10 * s - 12 * s, row.y + (theme.bar_h * s - 12 * s) / 2), 12 * s, theme.col32(theme.text_soft, 255), s);
+    if (clicked or hovered) _ = c.igOpenPopup_Str(sub_id.ptr, 0);
+    const parent_min = c.igGetWindowPos();
+    const parent_size = c.igGetWindowSize();
+    const parent_max = w.v2(parent_min.x + parent_size.x, parent_min.y + parent_size.y);
+    const row_max = w.v2(row.x + menu_w, row.y + theme.bar_h * s);
+    c.igSetNextWindowPos(w.v2(row.x + menu_w, row.y - 2 * s), c.ImGuiCond_Always, w.v2(0, 0));
+    if (!c.igBeginPopup(sub_id.ptr, c.ImGuiWindowFlags_NoMove)) return false;
+    // hovering another row of the parent closes the submenu
+    if (c.igIsMouseHoveringRect(parent_min, parent_max, false) and !c.igIsMouseHoveringRect(row, row_max, false)) c.igCloseCurrentPopup();
+    return true;
+}
+
+/// Options menu (⋯) of a representation row: the atom style, the color scheme, and per
+/// representation extras. Every choice runs one command on the target.
+fn drawReprMenu(ctx: *Context) void {
+    const s = ctx.scale;
+    const st = ctx.state;
+    const i = st.repr_menu orelse return;
+    const layer: structure.Layer = @enumFromInt(@min(i, structure.layer_names.len - 1));
+    c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(0, 2 * s));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_PopupBg, theme.vec4(theme.panel_bg, 1));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.border, 1));
+    defer {
+        c.igPopStyleColor(2);
+        c.igPopStyleVar(1);
+    }
+    const menu_w = 150 * s;
+    const item: w.ButtonStyle = .{ .pad_x = 10, .min_width = 150, .height = theme.bar_h, .rounding = 0, .align_x = 0, .bg_hover = theme.btn_hover_bg };
+    const sub_item: w.ButtonStyle = .{ .pad_x = 26, .min_width = 140, .height = theme.bar_h, .rounding = 0, .align_x = 0, .bg_hover = theme.btn_hover_bg };
+    c.igSetNextWindowPos(st.repr_menu_pos, c.ImGuiCond_Appearing, w.v2(1, 0));
+    if (!c.igBeginPopup("##repr-menu", c.ImGuiWindowFlags_NoMove)) return;
+    defer c.igEndPopup();
+    var close_all = false;
+    var ib: [32]u8 = undefined;
+    var cb: [96]u8 = undefined;
+    const check = struct {
+        fn draw(r: w.Vec2, sc: f32) void {
+            w.icon(c.igGetWindowDrawList(), .check, w.v2(r.x + 8 * sc, r.y + (theme.bar_h * sc - 12 * sc) / 2), 12 * sc, theme.col32(theme.accent, 255), sc);
+        }
+    };
+    if (layer == .atom) {
+        if (subMenuRow("##rm-style", "##rm-style-sub", "atom style", item, menu_w, s)) {
+            for (std.enums.values(AtomStyle), 0..) |style, k| {
+                const r = c.igGetCursorScreenPos();
+                if (w.button(w.fmtZ(&ib, "##rm-style-{d}", .{k}), atom_style_labels[k], sub_item, s)) {
+                    st.atom_style = style;
+                    // the chosen style replaces the other atom styles on the target
+                    _ = ctx.engine.run(.gui, w.fmtZ(&cb, "hide atoms; show {s}", .{@tagName(style)}));
+                    close_all = true;
+                    c.igCloseCurrentPopup();
+                }
+                if (style == st.atom_style) check.draw(r, s);
+            }
+            c.igEndPopup();
+        }
+    }
+    if (layer == .labels) {
+        if (subMenuRow("##rm-label", "##rm-label-sub", "label", item, menu_w, s)) {
+            for (std.enums.values(LabelMode), 0..) |mode, k| {
+                const r = c.igGetCursorScreenPos();
+                if (w.button(w.fmtZ(&ib, "##rm-label-{d}", .{k}), @tagName(mode), sub_item, s)) {
+                    st.label_mode = mode;
+                    _ = ctx.engine.run(.gui, w.fmtZ(&cb, "label {s}", .{@tagName(mode)}));
+                    close_all = true;
+                    c.igCloseCurrentPopup();
+                }
+                if (mode == st.label_mode) check.draw(r, s);
+            }
+            c.igEndPopup();
+        }
+    }
+    if (subMenuRow("##rm-by", "##rm-by-sub", "colored by", item, menu_w, s)) {
+        const by = [_][2][]const u8{
+            .{ "chain", "bychain" },     .{ "element", "byelement" },         .{ "hetero", "byhetero" },
+            .{ "rainbow", "rainbow" },   .{ "B-factor", "bfactor" },          .{ "hydrophobic", "hydrophobic" },
+            .{ "charge", "electrostatic" },
+        };
+        for (by, 0..) |b, k| {
+            if (w.button(w.fmtZ(&ib, "##rm-by-{d}", .{k}), b[0], sub_item, s)) {
+                _ = ctx.engine.run(.gui, w.fmtZ(&cb, "color {s} {s}", .{ b[1], layer.name() }));
+                close_all = true;
+                c.igCloseCurrentPopup();
+            }
+        }
+        c.igEndPopup();
+    }
+    if (layer == .surface) {
+        if (subMenuRow("##rm-tr", "##rm-tr-sub", "transparency", item, menu_w, s)) {
+            const levels = [_][]const u8{ "0", "25", "50", "75" };
+            for (levels, 0..) |lv, k| {
+                var lb: [8]u8 = undefined;
+                if (w.button(w.fmtZ(&ib, "##rm-tr-{d}", .{k}), w.fmtZ(&lb, "{s} %", .{lv}), sub_item, s)) {
+                    _ = ctx.engine.run(.gui, w.fmtZ(&cb, "transparency {s}", .{lv}));
+                    close_all = true;
+                    c.igCloseCurrentPopup();
+                }
+            }
+            c.igEndPopup();
+        }
+    }
+    if (layer != .atom) {
+        const label: []const u8 = if (layer == .labels) "automatic color" else "follow atom colors";
+        if (w.button("##rm-auto", label, item, s)) {
+            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "color auto {s}", .{layer.name()}));
+            close_all = true;
+            c.igCloseCurrentPopup();
+        }
+    }
+    if (close_all) c.igCloseCurrentPopup();
+}
+
 fn drawViewPanel(ctx: *Context) void {
     const s = ctx.scale;
     const st = ctx.state;
@@ -999,26 +1245,61 @@ fn drawViewPanel(ctx: *Context) void {
     const pad = theme.dock_pad * s;
     const gap = grid_gap * s;
     var cb: [192]u8 = undefined;
+    var id_buf: [48]u8 = undefined;
+    const dl = c.igGetWindowDrawList();
 
-    // --- Select
-    y = sectionTitle(ctx, x0, y, "Select");
+    // --- Selection: what the rows below act on
+    y = sectionTitle(ctx, x0, y, "Selection");
     {
-        const g = Grid.init(x0, x1, 3, s);
+        var n_sel: usize = 0;
+        for (scene.models.items) |m| n_sel += m.selectedCount();
+        const h = 32 * s;
+        c.ImDrawList_AddRectFilled(dl, w.v2(x0, y), w.v2(x1, y + h), theme.col32(theme.panel_bg, 255), theme.radius * s, 0);
+        c.ImDrawList_AddRect(dl, w.v2(x0, y), w.v2(x1, y + h), theme.col32(theme.border, 255), theme.radius * s, 1, 0);
+        var nb: [48]u8 = undefined;
+        const summary: []const u8 = if (n_sel > 0) w.fmtZ(&nb, "{d} atoms selected", .{n_sel}) else "all atoms";
+        const ts = w.textSize(summary);
+        c.ImDrawList_AddText_Vec2(dl, w.v2(x0 + 10 * s, y + (h - ts.y) / 2), theme.col32(if (n_sel > 0) theme.text_strong else theme.text_muted, 255), summary.ptr, summary.ptr + summary.len);
+        if (n_sel > 0) {
+            c.igSetCursorScreenPos(w.v2(x1 - 4 * s - 24 * s, y + (h - 22 * s) / 2));
+            if (w.iconButton("##sel-clear", .close, false, .{ .w = 24, .h = 22, .icon_size = 13 }, s)) _ = ctx.engine.run(.gui, "select clear");
+            if (w.itemTooltip(ctx.font_ui, "Clear the selection")) ctx.keep_awake = true;
+        }
+        y += h + gap + 2 * s;
+        // quick picks in a wrapping row, then chain ▸
         const quick = [_][2][]const u8{
             .{ "all", "select all" },         .{ "protein", "select protein" }, .{ "ligand", "select ligand" },
-            .{ "solvent", "select solvent" }, .{ "nucleic", "select nucleic" },
+            .{ "nucleic", "select nucleic" }, .{ "solvent", "select solvent" },
         };
-        y = commandGrid(ctx, "sel", x0, x1, y, 3, &quick) - (cell_h * s);
-        // chain ▾: a popup with one row per chain
-        const cx = g.x(5);
-        if (gridButton("##sel-chain", "chain", cx, y, g.cell_w, s)) _ = c.igOpenPopup_Str("##chain-menu", 0);
-        w.icon(c.igGetWindowDrawList(), .chevron_down, w.v2(cx + g.cell_w - 18 * s, y + (cell_h * s - 10 * s) / 2), 10 * s, theme.col32(theme.text_soft, 255), s);
-        c.igSetNextWindowPos(w.v2(cx, y + cell_h * s), c.ImGuiCond_Always, w.v2(0, 0));
+        var x = x0;
+        const row_h = 26 * s;
+        for (quick, 0..) |q, i| {
+            const bw = w.buttonWidth(q[0], pillStyle(), s);
+            if (x + bw > x1 and x > x0) {
+                x = x0;
+                y += row_h + gap;
+            }
+            c.igSetCursorScreenPos(w.v2(x, y));
+            if (w.button(w.fmtZ(&id_buf, "##sel-{d}", .{i}), q[0], pillStyle(), s)) _ = ctx.engine.run(.gui, q[1]);
+            x += bw + gap;
+        }
+        var chain_style = pillStyle();
+        chain_style.pad_x = 10;
+        const chain_w = w.buttonWidth("chain", chain_style, s) + 14 * s;
+        if (x + chain_w > x1 and x > x0) {
+            x = x0;
+            y += row_h + gap;
+        }
+        c.igSetCursorScreenPos(w.v2(x, y));
+        chain_style.min_width = chain_w / s;
+        chain_style.align_x = 0;
+        if (w.button("##sel-chain", "chain", chain_style, s)) _ = c.igOpenPopup_Str("##chain-menu", 0);
+        w.icon(dl, .chevron_down, w.v2(x + chain_w - 10 * s - 10 * s, y + (row_h - 10 * s) / 2), 10 * s, theme.col32(theme.text_soft, 255), s);
+        c.igSetNextWindowPos(w.v2(x, y + row_h), c.ImGuiCond_Always, w.v2(0, 0));
         c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(0, 2 * s));
         c.igPushStyleColor_Vec4(c.ImGuiCol_PopupBg, theme.vec4(theme.panel_bg, 1));
         c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.border, 1));
         if (c.igBeginPopup("##chain-menu", c.ImGuiWindowFlags_NoMove)) {
-            var id_buf: [32]u8 = undefined;
             var lb: [48]u8 = undefined;
             var k: usize = 0;
             for (scene.models.items, 0..) |m, mi| {
@@ -1039,8 +1320,8 @@ fn drawViewPanel(ctx: *Context) void {
         }
         c.igPopStyleColor(2);
         c.igPopStyleVar(1);
-        y += cell_h * s + gap;
-        if (lineField("##sel-spec", "/A:35-39", &st.spec_input, x0, y, x1 - x0, true, ctx)) {
+        y += row_h + gap;
+        if (lineField("##sel-spec", "/A:35-39 or :HEM", &st.spec_input, x0, y, x1 - x0, true, ctx)) {
             const text = std.mem.trim(u8, std.mem.sliceTo(&st.spec_input, 0), " ");
             if (text.len > 0) _ = ctx.engine.run(.gui, w.fmtZ(&cb, "select {s}", .{text}));
         }
@@ -1048,35 +1329,39 @@ fn drawViewPanel(ctx: *Context) void {
     }
     y = sectionEnd(x0, x1, y, pad, s);
 
-    // --- Show
-    y = sectionTitle(ctx, x0, y, "Show");
+    // --- Representations: one row each, acting on the target
+    y = sectionTitle(ctx, x0, y, "Representations");
     {
-        const g = Grid.init(x0, x1, 2, s);
-        const reprs = [_][]const u8{ "cartoon", "sticks", "spheres", "ballstick", "lines", "surface" };
-        for (reprs, 0..) |name, i| reprCell(ctx, name, g.x(i), g.y(y, i, s), g.cell_w);
-        y += g.height(reprs.len, s);
+        const row_h = 36 * s;
+        for (std.enums.values(structure.Layer)) |layer| {
+            reprRow(ctx, layer, x0, y, x1 - x0);
+            y += row_h + 4 * s;
+        }
+        y -= 4 * s;
+        if (st.repr_menu_open) {
+            // test hook: open the first row's menu
+            st.repr_menu_open = false;
+            st.repr_menu_pos = w.v2(x1 - 4 * s, y - 3 * row_h);
+            _ = c.igOpenPopup_Str("##repr-menu", 0);
+        }
+        drawReprMenu(ctx);
     }
     y = sectionEnd(x0, x1, y, pad, s);
 
-    // --- Color
-    y = sectionTitle(ctx, x0, y, "Color");
+    // --- Scene: background, effects, camera
+    y = sectionTitle(ctx, x0, y, "Scene");
     {
-        c.igSetCursorScreenPos(w.v2(x0, y));
-        st.color_inline.drawInline(ctx.engine, ctx.font_mono, "color ", x1 - x0, s);
-        y = c.igGetCursorScreenPos().y + 2 * s;
-        y = subLabel(x0, y, "Colored by", s);
-        const by = [_][2][]const u8{
-            .{ "chain", "color bychain" },   .{ "element", "color byelement" }, .{ "hetero", "color byhetero" },
-            .{ "rainbow", "color rainbow" }, .{ "B-factor", "color bfactor" },  .{ "hydrophobic", "color hydrophobic" },
-        };
-        y = commandGrid(ctx, "by", x0, x1, y, 3, &by);
-        y = subLabel(x0, y + 10 * s, "Background", s);
+        const label_w = 80 * s;
+        const row_h = cell_h * s;
+        const lh = c.igGetTextLineHeight();
+        // background: swatch + hex field (the field follows the scene while not being edited)
+        c.igSetCursorScreenPos(w.v2(x0, y + (row_h - lh) / 2));
+        w.textColored(theme.text_muted, "Background");
         const bg: theme.Rgb = .{ .r = scene.view.bg[0], .g = scene.view.bg[1], .b = scene.view.bg[2] };
-        c.igSetCursorScreenPos(w.v2(x0, y + (cell_h * s - 22 * s) / 2));
+        c.igSetCursorScreenPos(w.v2(x0 + label_w, y + (row_h - 22 * s) / 2));
         if (w.swatch("##bg-swatch", bg, 22, s)) {
             st.picker.show("Background", "set bg ", scene.view.bg, w.v2(c.igGetItemRectMin().x, c.igGetItemRectMax().y + 6 * s));
         }
-        // the hex field follows the scene while it is not being edited; Enter applies it
         if (!c.igIsItemActive()) {
             var hb: [7]u8 = undefined;
             const hex = color_mod.hex(&hb, scene.view.bg);
@@ -1085,29 +1370,11 @@ fn drawViewPanel(ctx: *Context) void {
                 @memcpy(st.bg_hex[0..hex.len], hex);
             }
         }
-        if (lineField("##bg-hex", "#000000", &st.bg_hex, x0 + 30 * s, y, x1 - x0 - 30 * s, true, ctx)) {
+        if (lineField("##bg-hex", "#000000", &st.bg_hex, x0 + label_w + 30 * s, y, x1 - x0 - label_w - 30 * s, true, ctx)) {
             if (color_mod.parse(std.mem.sliceTo(&st.bg_hex, 0)) != null) _ = ctx.engine.run(.gui, w.fmtZ(&cb, "set bg {s}", .{std.mem.sliceTo(&st.bg_hex, 0)}));
         }
-        y += cell_h * s;
-    }
-    y = sectionEnd(x0, x1, y, pad, s);
-
-    // --- Label
-    y = sectionTitle(ctx, x0, y, "Label");
-    {
-        const items = [_][2][]const u8{ .{ "atoms", "label atoms" }, .{ "residues", "label residues" }, .{ "off", "label off" } };
-        y = commandGrid(ctx, "lab", x0, x1, y, 3, &items) + gap;
-        if (lineField("##lab-text", "custom text\u{2026}", &st.text_input, x0, y, x1 - x0, false, ctx)) {
-            const text = std.mem.trim(u8, std.mem.sliceTo(&st.text_input, 0), " ");
-            if (text.len > 0 and ctx.engine.run(.gui, w.fmtZ(&cb, "label text \"{s}\"", .{text})).ok) @memset(&st.text_input, 0);
-        }
-        y += cell_h * s;
-    }
-    y = sectionEnd(x0, x1, y, pad, s);
-
-    // --- Effects (toggles: the button flips the current state; "none" clears all)
-    y = sectionTitle(ctx, x0, y, "Effects");
-    {
+        y += row_h + gap + 2 * s;
+        // effects: toggles that show their state
         const v = scene.view;
         var any_glow = false;
         for (scene.models.items) |m| {
@@ -1117,26 +1384,28 @@ fn drawViewPanel(ctx: *Context) void {
             };
             if (any_glow) break;
         }
-        const items = [_][2][]const u8{
-            .{ "occlusion", if (v.ambient_occlusion) "set ao off" else "set ao on" },
-            .{ "outline", if (v.outline) "set outline off" else "set outline on" },
-            .{ "depth cue", if (v.depth_cue) "set depthcue off" else "set depthcue on" },
-            .{ "shadows", if (v.shadows) "set shadows off" else "set shadows on" },
-            .{ "glow", if (any_glow) "glow off" else "glow" },
-            .{ "none", if (any_glow) "set ao off; set outline off; set depthcue off; set shadows off; glow off" else "set ao off; set outline off; set depthcue off; set shadows off" },
+        c.igSetCursorScreenPos(w.v2(x0, y + (row_h - lh) / 2));
+        w.textColored(theme.text_muted, "Effects");
+        const fx = [_]struct { label: []const u8, on: bool, cmd: []const u8 }{
+            .{ .label = "AO", .on = v.ambient_occlusion, .cmd = if (v.ambient_occlusion) "set ao off" else "set ao on" },
+            .{ .label = "outline", .on = v.outline, .cmd = if (v.outline) "set outline off" else "set outline on" },
+            .{ .label = "depth cue", .on = v.depth_cue, .cmd = if (v.depth_cue) "set depthcue off" else "set depthcue on" },
+            .{ .label = "shadows", .on = v.shadows, .cmd = if (v.shadows) "set shadows off" else "set shadows on" },
+            .{ .label = "glow", .on = any_glow, .cmd = if (any_glow) "glow off" else "glow" },
         };
-        y = commandGrid(ctx, "fx", x0, x1, y, 3, &items);
-        y = subLabel(x0, y + 10 * s, "Quality", s);
-        const q = [_][2][]const u8{ .{ "low", "set quality low" }, .{ "medium", "set quality medium" }, .{ "high", "set quality high" } };
-        y = commandGrid(ctx, "q", x0, x1, y, 3, &q);
-    }
-    y = sectionEnd(x0, x1, y, pad, s);
-
-    // --- Projection
-    y = sectionTitle(ctx, x0, y, "Projection");
-    {
-        const items = [_][2][]const u8{ .{ "perspective", "set projection perspective" }, .{ "orthographic", "set projection orthographic" } };
-        y = commandGrid(ctx, "proj", x0, x1, y, 2, &items);
+        const g = Grid.init(x0 + label_w, x1, 3, s);
+        for (fx, 0..) |f, i| {
+            if (toggleCell(w.fmtZ(&id_buf, "##fx-{d}", .{i}), f.label, f.on, g.x(i), g.y(y, i, s), g.cell_w, s)) _ = ctx.engine.run(.gui, f.cmd);
+        }
+        y += g.height(fx.len, s) + gap + 2 * s;
+        // camera projection
+        c.igSetCursorScreenPos(w.v2(x0, y + (row_h - lh) / 2));
+        w.textColored(theme.text_muted, "Camera");
+        const g2 = Grid.init(x0 + label_w, x1, 2, s);
+        const ortho = scene.camera.ortho;
+        if (toggleCell("##proj-0", "perspective", !ortho, g2.x(0), y, g2.cell_w, s)) _ = ctx.engine.run(.gui, "set projection perspective");
+        if (toggleCell("##proj-1", "orthographic", ortho, g2.x(1), y, g2.cell_w, s)) _ = ctx.engine.run(.gui, "set projection orthographic");
+        y += row_h;
     }
     c.igSetCursorScreenPos(w.v2(x0, y));
     c.igDummy(w.v2(0, pad));

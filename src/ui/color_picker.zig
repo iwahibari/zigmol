@@ -19,9 +19,12 @@ pub const Picker = struct {
     open: bool = false,
     label_buf: [64]u8 = undefined,
     label_len: usize = 0,
-    /// Command prefix the hex color is appended to, e.g. "set bg ".
+    /// Command prefix the hex color is appended to, e.g. "set bg ", and what follows the
+    /// color (" cartoon": the layer of a `color` command).
     prefix_buf: [160]u8 = undefined,
     prefix_len: usize = 0,
+    suffix_buf: [32]u8 = undefined,
+    suffix_len: usize = 0,
     original: [3]u8 = .{ 0, 0, 0 },
     current: [3]u8 = .{ 0xf0, 0x8a, 0x7e },
     h: f32 = 0,
@@ -35,6 +38,13 @@ pub const Picker = struct {
 
     /// Open the picker next to `anchor` (screen px). `prefix` + "#rrggbb" is the command issued.
     pub fn show(p: *Picker, label: []const u8, prefix: []const u8, rgb: [3]u8, anchor: w.Vec2) void {
+        p.showWith(label, prefix, "", rgb, anchor);
+    }
+
+    /// `show` with text after the color: `prefix` + "#rrggbb" + `suffix` is the command.
+    pub fn showWith(p: *Picker, label: []const u8, prefix: []const u8, suffix: []const u8, rgb: [3]u8, anchor: w.Vec2) void {
+        p.suffix_len = @min(suffix.len, p.suffix_buf.len);
+        @memcpy(p.suffix_buf[0..p.suffix_len], suffix[0..p.suffix_len]);
         p.open = true;
         p.frames_open = 0;
         p.previewed = false;
@@ -74,7 +84,7 @@ pub const Picker = struct {
 
     fn command(p: *const Picker, buf: []u8) []const u8 {
         var hb: [7]u8 = undefined;
-        return std.fmt.bufPrint(buf, "{s}{s}", .{ p.prefix_buf[0..p.prefix_len], color.hex(&hb, p.current) }) catch buf[0..0];
+        return std.fmt.bufPrint(buf, "{s}{s}{s}", .{ p.prefix_buf[0..p.prefix_len], color.hex(&hb, p.current), p.suffix_buf[0..p.suffix_len] }) catch buf[0..0];
     }
 
     fn preview(p: *Picker, engine: *Engine) void {
@@ -159,6 +169,7 @@ pub const Picker = struct {
     /// Dragging previews; releasing the mouse (or a palette click, or a typed hex) commits one
     /// command. `prefix` is the command the hex is appended to ("color ").
     pub fn drawInline(p: *Picker, engine: *Engine, font_mono: [*c]c.ImFont, prefix: []const u8, width: f32, scale: f32) void {
+        p.suffix_len = 0;
         p.prefix_len = @min(prefix.len, p.prefix_buf.len);
         @memcpy(p.prefix_buf[0..p.prefix_len], prefix[0..p.prefix_len]);
         if (p.hex_buf[0] == 0) p.setRgb(p.current);

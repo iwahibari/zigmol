@@ -1,140 +1,175 @@
 <!DOCTYPE html>
 <html lang="ja"><head>
 <meta charset="utf-8">
-<title>zigmol view パネル（案）</title>
+<title>zigmol view パネル</title>
+<!-- 値は src/ui/theme.zig の dark パレットと同じ。実装は src/ui/layout.zig drawViewPanel -->
 <style>
-/* 値は src/ui/theme.zig の dark パレットと同じ */
-:root{
-  --app:#333333;--panel:#2b2b2b;--field:#1e1e1e;--border:#474747;--border-active:#8a8a8a;
-  --text:#ececec;--strong:#ffffff;--soft:#c4c4c4;--muted:#b0b0b0;--dim:#8f8f8f;--hover:#4a4a4a;
-  --ui:15.5px;--small:13px;--mono:14px;
-}
-body{margin:0;background:#1a1a1a;color:var(--text);font:var(--ui)/1.3 Inter,"Noto Sans JP","Noto Sans",system-ui,sans-serif;display:flex;gap:36px;padding:24px;align-items:flex-start}
-.mono{font-family:"JetBrains Mono","DejaVu Sans Mono",monospace;font-size:var(--mono)}
-.panel{width:300px;background:var(--app);border:1px solid var(--border);box-sizing:border-box;flex:none}
-.bar{height:34px;display:flex;align-items:center;gap:10px;padding:0 8px;background:var(--panel);border-bottom:1px solid var(--border)}
-.bar .ib{width:24px;height:22px;display:inline-flex;align-items:center;justify-content:center;border-radius:2px;color:var(--soft)}
-.bar .ib.on{background:#5e5e5e;color:var(--strong)}
-.sec{padding:10px 12px 14px;border-bottom:1px solid var(--border)}
+body{margin:0;padding:24px;display:flex;gap:36px;align-items:flex-start;background:#1a1a1a;color:#ececec;font-family:"Noto Sans JP","Inter",system-ui,sans-serif;font-size:15px;line-height:1.3}
+a{color:#e5c07b}a:hover{color:#ffffff}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+.mono{font-family:"JetBrains Mono","DejaVu Sans Mono",monospace;font-size:13.5px}
+.bar{height:34px;display:flex;align-items:center;gap:8px;padding:0 8px;background:#2b2b2b;border-bottom:1px solid #474747}
+.bar button{width:26px;height:24px;display:inline-flex;align-items:center;justify-content:center;border-radius:3px;color:#c4c4c4}
+.bar button.on{background:#555555;color:#ffffff}
+.sec{padding:12px 12px 14px;border-bottom:1px solid #474747;display:flex;flex-direction:column;gap:8px}
 .sec:last-child{border-bottom:0}
-.h{height:24px;margin-bottom:8px;font-size:17px;font-weight:600;color:var(--strong);display:flex;align-items:center}
-.lab{font-size:var(--small);color:var(--muted);margin:10px 0 5px}
-.g{display:grid;gap:6px}
-.g3{grid-template-columns:repeat(3,1fr)}
-.g2{grid-template-columns:repeat(2,1fr)}
-.b{height:28px;border:1px solid var(--border-active);border-radius:2px;color:var(--text);display:flex;align-items:center;justify-content:center;gap:4px;white-space:nowrap;box-sizing:border-box;padding:0 6px}
-.b:hover{background:var(--hover);border-color:var(--strong)}
-.rep{height:28px;border:1px solid var(--border-active);border-radius:2px;display:flex;align-items:center;box-sizing:border-box;padding-left:8px}
-.rep .nm{flex:1;color:var(--text)}
-.rep .ib{width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;color:var(--soft);border-left:1px solid var(--border-active)}
-.fld{background:var(--field);border:1px solid var(--border-active);border-radius:2px;height:28px;display:flex;align-items:center;padding:0 8px;color:var(--text);box-sizing:border-box;margin-top:6px}
-.fld .ph{color:var(--dim)}
-/* color picker: same as src/ui/color_picker.zig (200 px wide, SV square 120 px, hue bar 10 px, swatch 22 px, 8 palette swatches) */
-.pk{width:100%}
-.sv{width:100%;height:120px;position:relative;background:linear-gradient(to top,#000,rgba(0,0,0,0)),linear-gradient(to right,#fff,#e5484d)}
-.sv i{position:absolute;left:80px;top:40px;width:12px;height:12px;border:2px solid #fff;border-radius:50%;box-sizing:border-box;box-shadow:0 0 0 1px #000}
-.hue{width:100%;height:10px;margin-top:6px;position:relative;background:linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)}
-.hue i{position:absolute;top:-3px;left:-5px;width:10px;height:16px;background:#fff;border:1px solid #1e1e1e;box-sizing:border-box}
-.hexrow{display:flex;align-items:center;gap:8px;margin-top:8px}
-.sw{width:22px;height:22px;border:1px solid #bdbdbd;box-sizing:border-box;flex:none}
-.hex{flex:1;height:24px;background:var(--field);border:1px solid var(--border-active);border-radius:2px;display:flex;align-items:center;padding:0 6px;color:var(--text)}
-.pal{display:flex;justify-content:space-between;margin-top:8px}
-.pal .sw{width:18px;height:18px}
+.h{display:flex;align-items:center;font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:#b0b0b0;height:18px}
+.card{background:#2b2b2b;border:1px solid #474747;border-radius:4px;padding:0 6px 0 10px;height:32px;display:flex;align-items:center;gap:8px}
+.card .spec{color:#ffffff;flex:1}
+.card .cnt{color:#b0b0b0;font-size:13px}
+.card .x{width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;border-radius:3px;color:#c4c4c4}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{height:26px;padding:0 10px;border-radius:13px;border:1px solid #8a8a8a;color:#ececec;display:inline-flex;align-items:center;gap:4px;font-size:13.5px}
+.fld{background:#1e1e1e;border:1px solid #8a8a8a;border-radius:4px;height:30px;display:flex;align-items:center;padding:0 8px;gap:8px;box-sizing:border-box}
+.fld .ph{color:#8f8f8f;flex:1}
+.layers{display:flex;flex-direction:column;gap:4px}
+.layer{display:flex;align-items:center;gap:6px;height:36px;border:1px solid #474747;border-radius:6px;background:#2b2b2b;padding:0 4px 0 10px;box-sizing:border-box}
+.layer .nm{flex:1;font-weight:500;color:#ffffff;font-size:14px;text-align:left}
+.sw{width:18px;height:18px;border:1px solid #bdbdbd;border-radius:3px;box-sizing:border-box;flex:none}
+.act{display:flex;border:1px solid #8a8a8a;border-radius:4px;overflow:hidden;height:26px;flex:none}
+.act button{width:26px;display:inline-flex;align-items:center;justify-content:center;color:#ececec}
+.act button + button{border-left:1px solid #8a8a8a}
+.more{width:24px;height:26px;display:inline-flex;align-items:center;justify-content:center;border-radius:4px;color:#c4c4c4;flex:none}
+.more.on{background:#555555;color:#ffffff}
+.row{display:flex;align-items:center;gap:10px;height:30px}
+.sub{color:#b0b0b0;font-size:13px}
+.seg{display:flex;border:1px solid #8a8a8a;border-radius:4px;overflow:hidden;height:30px;box-sizing:border-box;flex:1}
+.seg button{flex:1;display:flex;align-items:center;justify-content:center;font-size:14px;color:#c4c4c4;border-right:1px solid #8a8a8a}
+.seg button:last-child{border-right:0}
+.seg button.on{background:#4a4a4a;color:#ffffff}
+.fx{display:flex;gap:6px}
+.fx button{flex:1;height:34px;border:1px solid #8a8a8a;border-radius:4px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:#c4c4c4;font-size:10.5px}
+.fx button.on{background:#4a4a4a;border-color:#bdbdbd;color:#ffffff}
+.menu{position:absolute;background:#2b2b2b;border:1px solid #474747;border-radius:4px;padding:4px 0;display:flex;flex-direction:column;box-shadow:0 6px 18px rgba(0,0,0,.45);min-width:140px}
+.menu button{height:30px;padding:0 12px;display:flex;align-items:center;gap:8px;font-size:14px;color:#ececec;text-align:left;white-space:nowrap}
+.menu button .lab{flex:1}
+.menu button.on{background:#444444}
+.menu .hr{height:1px;background:#474747;margin:4px 0}
+.menu .chk{width:12px;flex:none}
 svg{display:block}
-.notes{max-width:520px;color:var(--soft);font-size:14.5px;line-height:1.55}
-.notes h1{font-size:18px;color:var(--strong);margin:0 0 10px}
+</style>
+<style>
+.notes{max-width:520px;color:#c4c4c4;font-size:14.5px;line-height:1.55}
+.notes h1{font-size:18px;color:#ffffff;margin:0 0 10px}
 .notes ul{margin:0;padding-left:20px}
 .notes li{margin:4px 0}
 .notes code{font-family:"JetBrains Mono","DejaVu Sans Mono",monospace;font-size:13px;color:#e5c07b}
 </style>
 </head>
 <body>
+<div style="width: 560px; height: 880px; box-sizing: border-box; display: flex; background: #000000; position: relative; overflow: hidden">
+<div style="width: 300px; height: 880px; box-sizing: border-box; display: flex; flex-direction: column; background: #333333; border-right: 1px solid #474747; flex: none">
 
-<svg width="0" height="0" style="position:absolute">
- <symbol id="eye" viewBox="0 0 16 16"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.2"/></symbol>
- <symbol id="eye-off" viewBox="0 0 16 16"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M2.5 13.5l11-11" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
- <symbol id="chev-down" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-</svg>
-
-<div class="panel">
   <div class="bar">
-    <span class="ib on"><svg width="16" height="16"><use href="#eye"/></svg></span>
-    <span class="ib">⋮⋮</span><span class="ib">&gt;_</span><span class="ib">▣</span><span class="ib">▤</span><span class="ib">✚</span>
+    <button class="on" aria-label="View"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></button>
+    <button aria-label="Sequence"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h9M2 12h12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
+    <button aria-label="Command"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4L2 8l4 4M10 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <button aria-label="Terminal"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.5 6.5l2 1.5-2 1.5M8 10h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg></button>
+    <button aria-label="Analysis"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 13h12M4 11V6M8 11V3M12 11V8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+    <button aria-label="Plugins"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2v3H3v3h3v6h4V8h3V5h-3V2z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg></button>
   </div>
 
   <div class="sec">
-    <div class="h">Select</div>
-    <div class="g g3">
-      <span class="b">all</span><span class="b">protein</span><span class="b">ligand</span>
-      <span class="b">solvent</span><span class="b">nucleic</span><span class="b">chain <svg width="10" height="10"><use href="#chev-down"/></svg></span>
+    <div class="h">Selection</div>
+    <div class="card">
+      <span class="spec mono">/A:35-39</span>
+      <span class="cnt">128 atoms</span>
+      <button class="x" aria-label="Clear selection"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
     </div>
-    <div class="fld mono"><span class="ph">/A:35-39</span></div>
+    <div class="chips">
+      <button class="chip">All</button><button class="chip">Protein</button><button class="chip">Ligand</button><button class="chip">Nucleic</button><button class="chip">Solvent</button>
+      <button class="chip">Chain <svg width="10" height="10" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    </div>
+    <div class="fld mono"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="#8f8f8f" stroke-width="1.4"/><path d="M10.5 10.5L14 14" stroke="#8f8f8f" stroke-width="1.4" stroke-linecap="round"/></svg><span class="ph">/A:35-39 or resn HEM</span></div>
   </div>
 
   <div class="sec">
-    <div class="h">Show</div>
-    <div class="g g2">
-      <div class="rep"><span class="nm">cartoon</span><span class="ib"><svg width="16" height="16"><use href="#eye"/></svg></span><span class="ib"><svg width="16" height="16"><use href="#eye-off"/></svg></span></div>
-      <div class="rep"><span class="nm">sticks</span><span class="ib"><svg width="16" height="16"><use href="#eye"/></svg></span><span class="ib"><svg width="16" height="16"><use href="#eye-off"/></svg></span></div>
-      <div class="rep"><span class="nm">spheres</span><span class="ib"><svg width="16" height="16"><use href="#eye"/></svg></span><span class="ib"><svg width="16" height="16"><use href="#eye-off"/></svg></span></div>
-      <div class="rep"><span class="nm">ballstick</span><span class="ib"><svg width="16" height="16"><use href="#eye"/></svg></span><span class="ib"><svg width="16" height="16"><use href="#eye-off"/></svg></span></div>
-      <div class="rep"><span class="nm">lines</span><span class="ib"><svg width="16" height="16"><use href="#eye"/></svg></span><span class="ib"><svg width="16" height="16"><use href="#eye-off"/></svg></span></div>
-      <div class="rep"><span class="nm">surface</span><span class="ib"><svg width="16" height="16"><use href="#eye"/></svg></span><span class="ib"><svg width="16" height="16"><use href="#eye-off"/></svg></span></div>
+    <div class="h">Representations</div>
+    <div class="layers">
+
+      <div class="layer">
+        <span class="nm">Atom</span>
+        <button class="sw" aria-label="Atom color" style="background:#2aa198"></button>
+        <span class="act">
+          <button aria-label="Show atoms on the selection"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></button>
+          <button aria-label="Hide atoms on the selection"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M2.5 13.5l11-11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
+        </span>
+        <button class="more on" aria-label="Atom options"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.5" fill="currentColor"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><circle cx="8" cy="13" r="1.5" fill="currentColor"/></svg></button>
+      </div>
+
+      <div class="layer">
+        <span class="nm">Cartoon</span>
+        <button class="sw" aria-label="Cartoon color" style="background:#f08a7e"></button>
+        <span class="act">
+          <button aria-label="Show cartoon on the selection"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></button>
+          <button aria-label="Hide cartoon on the selection"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M2.5 13.5l11-11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
+        </span>
+        <button class="more" aria-label="Cartoon options"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.5" fill="currentColor"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><circle cx="8" cy="13" r="1.5" fill="currentColor"/></svg></button>
+      </div>
+
+      <div class="layer">
+        <span class="nm">Surface</span>
+        <button class="sw" aria-label="Surface color" style="background:#5b8fd6"></button>
+        <span class="act">
+          <button aria-label="Show surface on the selection"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></button>
+          <button aria-label="Hide surface on the selection"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M2.5 13.5l11-11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
+        </span>
+        <button class="more" aria-label="Surface options"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.5" fill="currentColor"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><circle cx="8" cy="13" r="1.5" fill="currentColor"/></svg></button>
+      </div>
+
+      <div class="layer">
+        <span class="nm">Labels</span>
+        <button class="sw" aria-label="Label color" style="background:#ffffff"></button>
+        <span class="act">
+          <button aria-label="Label the selection"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></button>
+          <button aria-label="Remove labels on the selection"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8s-2.5 4.5-6.5 4.5S1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M2.5 13.5l11-11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
+        </span>
+        <button class="more" aria-label="Label options"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.5" fill="currentColor"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><circle cx="8" cy="13" r="1.5" fill="currentColor"/></svg></button>
+      </div>
+
     </div>
   </div>
 
   <div class="sec">
-    <div class="h">Color</div>
-    <div class="pk">
-      <div class="sv"><i></i></div>
-      <div class="hue"><i></i></div>
-      <div class="hexrow"><span class="sw" style="background:#f08a7e"></span><span class="hex mono">#f08a7e</span></div>
-      <div class="pal">
-        <span class="sw" style="background:#000000"></span><span class="sw" style="background:#ffffff"></span><span class="sw" style="background:#7d838c"></span><span class="sw" style="background:#f08a7e"></span>
-        <span class="sw" style="background:#7b74f0"></span><span class="sw" style="background:#2aa198"></span><span class="sw" style="background:#e0a030"></span><span class="sw" style="background:#46a758"></span>
+    <div class="h">Scene</div>
+    <div class="row"><span class="sub" style="width:80px">Background</span><span class="sw" style="width:22px;height:22px;background:#000000"></span><span class="mono sub">#000000</span></div>
+    <div class="row" style="align-items:flex-start;height:auto"><span class="sub" style="width:80px;padding-top:9px">Effects</span>
+      <div class="fx" style="flex:1">
+        <button class="on" aria-label="Ambient occlusion"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 2.5a5.5 5.5 0 0 0 0 11z" fill="currentColor" opacity=".6"/></svg>AO</button>
+        <button class="on" aria-label="Outline"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="2.2"/></svg>Outline</button>
+        <button aria-label="Depth cue"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h12M3.5 8.5h9M5 12h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity=".9"/></svg>Depth</button>
+        <button aria-label="Shadows"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="6.5" r="4" fill="none" stroke="currentColor" stroke-width="1.3"/><ellipse cx="9" cy="13" rx="5" ry="1.5" fill="currentColor" opacity=".6"/></svg>Shadow</button>
+        <button aria-label="Glow"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3" fill="currentColor"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>Glow</button>
       </div>
     </div>
-    <div class="lab">Colored by</div>
-    <div class="g g3">
-      <span class="b">chain</span><span class="b">element</span><span class="b">hetero</span>
-      <span class="b">rainbow</span><span class="b">B-factor</span><span class="b">hydrophobic</span>
-    </div>
-    <div class="lab">Background</div>
-    <div class="hexrow" style="margin-top:0"><span class="sw" style="background:#000000"></span><span class="hex mono">#000000</span></div>
+    <div class="row"><span class="sub" style="width:80px">Camera</span><div class="seg"><button class="on">Perspective</button><button>Orthographic</button></div></div>
   </div>
 
-  <div class="sec">
-    <div class="h">Label</div>
-    <div class="g g3"><span class="b">atoms</span><span class="b">residues</span><span class="b">off</span></div>
-    <div class="fld"><span class="ph">custom text…</span></div>
-  </div>
+</div>
 
-  <div class="sec">
-    <div class="h">Effects</div>
-    <div class="g g3">
-      <span class="b">occlusion</span><span class="b">outline</span><span class="b">depth cue</span>
-      <span class="b">shadows</span><span class="b">glow</span><span class="b">none</span>
-    </div>
-    <div class="lab">Quality</div>
-    <div class="g g3"><span class="b">low</span><span class="b">medium</span><span class="b">high</span></div>
-  </div>
+<div class="menu" style="left: 262px; top: 302px">
+  <button><span class="chk"></span><span class="lab">Atom style</span><svg width="10" height="10" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  <button class="on"><span class="chk"></span><span class="lab">Colored by</span><svg width="10" height="10" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+</div>
+<div class="menu" style="left: 404px; top: 336px; min-width: 130px">
+  <button><span class="chk"></span><span class="lab">Chain</span></button>
+  <button><span class="chk"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6.5l2.5 2.5L10 3.5" fill="none" stroke="#e5c07b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="lab">Element</span></button>
+  <button><span class="chk"></span><span class="lab">Rainbow</span></button>
+  <button><span class="chk"></span><span class="lab">B-factor</span></button>
+  <button><span class="chk"></span><span class="lab">Hydrophobic</span></button>
+  <button><span class="chk"></span><span class="lab">Hetero</span></button>
+</div>
 
-  <div class="sec">
-    <div class="h">Projection</div>
-    <div class="g g2"><span class="b">perspective</span><span class="b">orthographic</span></div>
-  </div>
 </div>
 
 <div class="notes">
-  <h1>view パネル案</h1>
+  <h1>view パネル</h1>
   <ul>
-    <li>ボタンはすべて「押すとそのコマンドを実行する」。今の状態は表示しない。Effects の各ボタンはトグル、<code>none</code> で全部切る。</li>
-    <li>ボタンは等幅のグリッド（3 列、Show と Projection は 2 列）、高さ 28 px、間隔 6 px。セクションは 1 px の線で区切る。</li>
-    <li>Select: 指定子の欄は Enter で <code>select</code>。以降の Show / Color / Label は選択があれば選択に、無ければ全体に効く。</li>
-    <li>Show: 表現ごとに 👁 = <code>show</code>、👁̸ = <code>hide</code>。</li>
-    <li>Color: 今のカラーピッカーをそのまま埋め込む（SV 面 120 px、色相バー、スウォッチ＋hex、8 色のパレット。幅はパネルに合わせる）。色を変えると即 <code>color sel …</code>。Background はスウォッチを押すと同じピッカーがポップアップで開く。</li>
-    <li>Label の欄は選択位置に任意の文字列（新コマンド <code>label text "…"</code> が要る、Latin-1 のみ）。</li>
-    <li>外したもの: Preset、Apply to、透明度スライダー、選択の要約、カメラ操作、electrostatic / pLDDT / 二次構造の配色（コマンドで）。</li>
+    <li>幅 300 px。右の黒い部分は 3D ビューで、⋯ のメニュー（Atom 行で開いた状態）がその上に出る。</li>
+    <li>Selection: 今の選択（原子数）と ×（<code>select clear</code>）、種別のピル、指定子の欄（Enter で <code>select</code>）。下の行はすべて「選択があれば選択、無ければ全体」に効く。</li>
+    <li>Representations: Atom / Cartoon / Surface / Labels の 4 行。色見本＝その表現の色（原子は表現ごとに色を持つ。クリックでピッカー、<code>color … cartoon</code> など）、👁 / 👁̸ は動作ボタン（<code>show</code> / <code>hide</code>。状態は表示しない）、⋯ はオプション。</li>
+    <li>⋯ メニュー: Atom style ▸ sticks / spheres / ball &amp; stick / lines（Atom のみ、✓ が今の選び方）、Colored by ▸ chain / element / hetero / rainbow / B-factor / hydrophobic / charge、Transparency ▸（Surface）、Label ▸ residues / atoms（Labels）、Follow atom colors（<code>color auto …</code>）。</li>
+    <li>Scene: Background（スウォッチ＋hex）、Effects のトグル（塗りが今の状態）、Camera（perspective / orthographic）。Quality は設定画面（render.quality、既定 high）。</li>
   </ul>
 </div>
 </body></html>

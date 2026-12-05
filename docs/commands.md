@@ -14,7 +14,7 @@
 | `close` | `close [spec]` | Close models (all when no specifier is given) | — |
 | `select` | `select [add|subtract|clear] [spec]` | Replace, extend, reduce or clear the selection shared by the 3D view, the sequence panel and `sel` | ○ |
 | `show` | `show [spec] [sticks|spheres|ballstick|lines|cartoon|surface]` | Show atoms in a representation | ○ |
-| `hide` | `hide [spec] [repr]` | Hide a representation (all representations when none is given) | ○ |
+| `hide` | `hide [spec] [repr|atoms]` | Hide a representation (all representations when none is given) | ○ |
 | `color` | `color [spec] <color|scheme|auto> [atom|cartoon|surface|labels]` | Color atoms with a single color or a scheme, for every representation or one of them | ○ |
 | `glow` | `glow [spec] [<0-100>|off]` | Make atoms glow with a soft halo (figures: highlight a ligand or a site); `glow off` clears it | ○ |
 | `transparency` | `transparency [spec] <percent>` | Make the molecular surface of atoms see-through (0 = opaque, 100 = invisible); colors keep it | ○ |
@@ -124,20 +124,21 @@ show spheres
 
 ### hide
 
-`hide [spec] [repr]`
+`hide [spec] [repr|atoms]`
 
 Hide a representation (all representations when none is given)
 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
 | `spec`（省略可） | spec | target (selection or everything when omitted) |
-| `repr`（省略可） | repr: `sticks` / `spheres` / `ballstick` / `lines` / `cartoon` / `surface` | representation to hide |
+| `repr`（省略可） | repr: `sticks` / `spheres` / `ballstick` / `lines` / `cartoon` / `surface` | representation to hide; `atoms` = every atom style (sticks, spheres, ballstick, lines) at once |
 
 例:
 
 ```
 hide solvent
 hide /B spheres
+hide sel atoms
 ```
 
 ### color
