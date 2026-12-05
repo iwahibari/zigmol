@@ -1361,9 +1361,13 @@ pub const App = struct {
         self.collectSurfaces();
         if (d.colors) {
             for (self.scene.models.items, 0..) |m, i| {
-                const cols = try self.scene.displayColors(self.gpa, i);
+                const cols = try self.scene.displayColors(self.gpa, i, .atom);
                 defer self.gpa.free(cols);
-                self.renderer.updateColors(i, cols);
+                const cartoon_cols: ?[][4]u8 = if (m.cartoon_color != null) try self.scene.displayColors(self.gpa, i, .cartoon) else null;
+                defer if (cartoon_cols) |cc| self.gpa.free(cc);
+                const surface_cols: ?[][4]u8 = if (m.surface_color != null) try self.scene.displayColors(self.gpa, i, .surface) else null;
+                defer if (surface_cols) |sc| self.gpa.free(sc);
+                self.renderer.updateColors(i, cols, cartoon_cols, surface_cols);
                 try self.renderer.updateGlow(i, m.atom_glow);
                 try self.renderer.updateSelectionLines(i, m); // selection changes arrive as color changes
             }

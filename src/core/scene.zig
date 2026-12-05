@@ -298,10 +298,12 @@ pub const Scene = struct {
     }
 
     /// Colors as uploaded to the GPU: atom colors with selected atoms tinted by the accent.
-    pub fn displayColors(self: *const Scene, gpa: std.mem.Allocator, model: usize) ![][4]u8 {
+    pub fn displayColors(self: *const Scene, gpa: std.mem.Allocator, model: usize, layer: structure.Layer) ![][4]u8 {
         const m = self.models.items[model];
         const out = try gpa.alloc([4]u8, m.atomCount());
-        @memcpy(out, m.atom_color);
+        @memcpy(out, m.layerColors(layer));
+        // labels keep their own color (an automatic entry has no color to tint)
+        if (layer == .labels) return out;
         var it = m.selected.iterator(.{});
         while (it.next()) |i| {
             inline for (0..3) |k| out[i][k] = @intCast((@as(u16, m.atom_color[i][k]) + @as(u16, accent[k]) * 3) / 4);

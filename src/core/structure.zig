@@ -31,6 +31,24 @@ pub const SecondaryStructure = enum(u8) { none = 0, helix = 1, strand = 2 };
 /// Per-atom label state set by the `label` command.
 pub const Label = enum(u8) { none = 0, atom = 1, residue = 2 };
 
+/// Color layers: every atom has one color per kind of representation (`color … cartoon`).
+/// `atom` is the base color (spheres, sticks, ball & stick, lines); the cartoon and surface
+/// layers follow it until they are colored on their own, and the label layer is "automatic"
+/// (text color from the background) until then.
+pub const Layer = enum(u8) {
+    atom,
+    cartoon,
+    surface,
+    labels,
+
+    pub fn name(l: Layer) []const u8 {
+        return layer_names[@intFromEnum(l)];
+    }
+};
+pub const layer_names = [_][]const u8{ "atom", "cartoon", "surface", "labels" };
+/// Alpha of an entry in the label layer that is still automatic (no explicit color).
+pub const label_auto_alpha: u8 = 0;
+
 pub const Chain = struct {
     id: [4]u8, // chain id, NUL padded
     residue_start: u32,
@@ -89,6 +107,10 @@ pub const Structure = struct {
 
     // --- per-atom display data
     atom_color: [][4]u8 = &.{},
+    /// Colors of the other layers (see Layer); null until the layer is colored on its own.
+    cartoon_color: ?[][4]u8 = null,
+    surface_color: ?[][4]u8 = null,
+    label_color: ?[][4]u8 = null,
     atom_repr: []Repr = &.{},
     atom_label: []Label = &.{},
     /// Glow strength 0..255 (`glow` command): a soft halo in the post pass.
@@ -188,6 +210,45 @@ pub const Structure = struct {
         self.selected = try std.DynamicBitSetUnmanaged.initEmpty(a, n);
         self.frames = try a.alloc([]f32, frame_count);
         for (self.frames) |*f| f.* = try a.alloc(f32, 3 * n);
+    }
+
+    /// The colors drawn for `layer` (the atom colors while the layer follows them).
+    pub fn layerColors(self: *const Structure, layer: Layer) [][4]u8 {
+        return switch (layer) {
+            .atom => self.atom_color,
+            .cartoon => self.cartoon_color orelse self.atom_color,
+            .surface => self.surface_color orelse self.atom_color,
+            .labels => self.label_color orelse self.atom_color,
+        };
+    }
+
+    /// The layer's own array (null while it follows the atom colors).
+    pub fn layerOwn(self: *const Structure, layer: Layer) ?[][4]u8 {
+        return switch (layer) {
+            .atom => self.atom_color,
+            .cartoon => self.cartoon_color,
+            .surface => self.surface_color,
+            .labels => self.label_color,
+        };
+    }
+
+    /// Give `layer` its own colors: a copy of the atom colors (labels: all automatic), so a
+    /// later write to part of it leaves the rest as it was drawn. Returns the array.
+    pub fn ensureLayer(self: *Structure, layer: Layer) ![][4]u8 {
+        if (self.layerOwn(layer)) |own| return own;
+        const own = try self.allocator().alloc([4]u8, self.atomCount());
+        if (layer == .labels) {
+            @memset(own, .{ 0, 0, 0, label_auto_alpha });
+        } else {
+            @memcpy(own, self.atom_color);
+        }
+        switch (layer) {
+            .atom => unreachable,
+            .cartoon => self.cartoon_color = own,
+            .surface => self.surface_color = own,
+            .labels => self.label_color = own,
+        }
+        return own;
     }
 
     pub fn selectedCount(self: *const Structure) usize {

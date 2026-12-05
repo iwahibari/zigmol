@@ -15,7 +15,7 @@
 | `select` | `select [add|subtract|clear] [spec]` | Replace, extend, reduce or clear the selection shared by the 3D view, the sequence panel and `sel` | ○ |
 | `show` | `show [spec] [sticks|spheres|ballstick|lines|cartoon|surface]` | Show atoms in a representation | ○ |
 | `hide` | `hide [spec] [repr]` | Hide a representation (all representations when none is given) | ○ |
-| `color` | `color [spec] <color|scheme>` | Color atoms with a single color or a scheme | ○ |
+| `color` | `color [spec] <color|scheme|auto> [atom|cartoon|surface|labels]` | Color atoms with a single color or a scheme, for every representation or one of them | ○ |
 | `glow` | `glow [spec] [<0-100>|off]` | Make atoms glow with a soft halo (figures: highlight a ligand or a site); `glow off` clears it | ○ |
 | `transparency` | `transparency [spec] <percent>` | Make the molecular surface of atoms see-through (0 = opaque, 100 = invisible); colors keep it | ○ |
 | `renumber` | `renumber <spec> <+n|-n|start N>` | Shift the residue numbers of the chains touched by spec (+n / -n), or start them at N | ○ |
@@ -142,14 +142,15 @@ hide /B spheres
 
 ### color
 
-`color [spec] <color|scheme>`
+`color [spec] <color|scheme|auto> [atom|cartoon|surface|labels]`
 
-Color atoms with a single color or a scheme
+Color atoms with a single color or a scheme, for every representation or one of them
 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
 | `spec`（省略可） | spec | target (selection or everything when omitted) |
-| `color` | color_or_scheme: `bychain` / `byelement` / `byhetero` / `bfactor` / `rainbow` / `hydrophobic` / `electrostatic` / `plddt` | color name, #rrggbb, or a scheme |
+| `color` | color_or_scheme: `bychain` / `byelement` / `byhetero` / `bfactor` / `rainbow` / `hydrophobic` / `electrostatic` / `plddt` | color name, #rrggbb, a scheme, or `auto` (a layer follows the atom colors again; labels: text color from the background) |
+| `layer`（省略可） | choice: `atom` / `cartoon` / `surface` / `labels` | which representation's colors: atom (spheres, sticks, ball & stick, lines), cartoon, surface or labels. Omitted: atom, cartoon and surface (labels keep theirs) |
 
 例:
 
@@ -158,6 +159,8 @@ color /A red
 color sel #ffaa00
 color bychain
 color ligand :< 5 byhetero
+color protein lightgray cartoon
+color sel white labels
 ```
 
 ### glow

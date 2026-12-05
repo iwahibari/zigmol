@@ -65,6 +65,13 @@ pub const Model = struct {
     surf_vb: c.WGPUBuffer = null,
     surf_ib: c.WGPUBuffer = null,
     bind_group: c.WGPUBindGroup = null,
+    /// Colors of the cartoon / surface meshes when they differ from the atom colors (a layer of
+    /// Structure colored on its own): bind groups like `bind_group` with that buffer at binding 1.
+    /// Null: the meshes read `colors`.
+    cartoon_colors: c.WGPUBuffer = null,
+    cartoon_bind_group: c.WGPUBindGroup = null,
+    surf_colors: c.WGPUBuffer = null,
+    surf_bind_group: c.WGPUBindGroup = null,
     /// Selected atoms that have no atom geometry are drawn as lines (same pipeline, a bind
     /// group whose line list is the selection's bonds); rebuilt whenever the selection changes.
     sel_line_atoms: c.WGPUBuffer = null,
@@ -86,11 +93,12 @@ pub const Model = struct {
     key: usize = 0,
 
     pub fn release(m: *Model) void {
-        inline for (.{ "positions", "colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms", "sel_line_atoms", "glow", "info", "mesh_vb", "mesh_ib" }) |f| {
+        inline for (.{ "positions", "colors", "cartoon_colors", "surf_colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms", "sel_line_atoms", "glow", "info", "mesh_vb", "mesh_ib" }) |f| {
             if (@field(m, f) != null) c.wgpuBufferRelease(@field(m, f));
         }
-        if (m.bind_group != null) c.wgpuBindGroupRelease(m.bind_group);
-        if (m.sel_bind_group != null) c.wgpuBindGroupRelease(m.sel_bind_group);
+        inline for (.{ "bind_group", "cartoon_bind_group", "surf_bind_group", "sel_bind_group" }) |f| {
+            if (@field(m, f) != null) c.wgpuBindGroupRelease(@field(m, f));
+        }
         const keep_vb = m.surf_vb;
         const keep_ib = m.surf_ib;
         const keep_n = m.surf_index_count;
@@ -385,19 +393,54 @@ pub const MolRenderer = struct {
         m.bond_count = @intCast(bond_atoms.items.len / 2);
         m.line_count = @intCast(line_atoms.items.len / 2);
 
+        m.bind_group = try self.modelBindGroup(m, m.colors, m.line_atoms, "model");
+        try self.setLayerColors(m, .cartoon, s.cartoon_color);
+        try self.setLayerColors(m, .surface, s.surface_color);
+        try self.updateSelectionLines(index, s);
+        try self.updateGlow(index, s.atom_glow);
+    }
+
+    /// A bind group over the model's buffers with `colors` at binding 1 and `lines` at 5.
+    fn modelBindGroup(self: *MolRenderer, m: *const Model, colors: c.WGPUBuffer, lines: c.WGPUBuffer, label: [:0]const u8) !c.WGPUBindGroup {
         const entries = [bind_count]c.WGPUBindGroupEntry{
             .{ .binding = 0, .buffer = m.positions, .offset = 0, .size = c.wgpuBufferGetSize(m.positions) },
-            .{ .binding = 1, .buffer = m.colors, .offset = 0, .size = c.wgpuBufferGetSize(m.colors) },
+            .{ .binding = 1, .buffer = colors, .offset = 0, .size = c.wgpuBufferGetSize(colors) },
             .{ .binding = 2, .buffer = m.radii, .offset = 0, .size = c.wgpuBufferGetSize(m.radii) },
             .{ .binding = 3, .buffer = m.sphere_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.sphere_atoms) },
             .{ .binding = 4, .buffer = m.bond_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.bond_atoms) },
-            .{ .binding = 5, .buffer = m.line_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.line_atoms) },
+            .{ .binding = 5, .buffer = lines, .offset = 0, .size = c.wgpuBufferGetSize(lines) },
             .{ .binding = 6, .buffer = m.info, .offset = 0, .size = 16 },
             .{ .binding = 7, .buffer = m.glow, .offset = 0, .size = c.wgpuBufferGetSize(m.glow) },
         };
-        m.bind_group = c.wgpuDeviceCreateBindGroup(self.gpu.device, &.{ .label = gpu_mod.str("model"), .layout = self.model_layout, .entryCount = bind_count, .entries = &entries }) orelse return error.Layout;
-        try self.updateSelectionLines(index, s);
-        try self.updateGlow(index, s.atom_glow);
+        return c.wgpuDeviceCreateBindGroup(self.gpu.device, &.{ .label = gpu_mod.str(label), .layout = self.model_layout, .entryCount = bind_count, .entries = &entries }) orelse return error.Layout;
+    }
+
+    const MeshLayer = enum { cartoon, surface };
+
+    /// Give the cartoon or surface mesh its own colors (null: back to the atom colors).
+    fn setLayerColors(self: *MolRenderer, m: *Model, layer: MeshLayer, colors: ?[]const [4]u8) !void {
+        const buf = switch (layer) {
+            .cartoon => &m.cartoon_colors,
+            .surface => &m.surf_colors,
+        };
+        const group = switch (layer) {
+            .cartoon => &m.cartoon_bind_group,
+            .surface => &m.surf_bind_group,
+        };
+        const cols = colors orelse {
+            if (buf.* != null) c.wgpuBufferRelease(buf.*);
+            if (group.* != null) c.wgpuBindGroupRelease(group.*);
+            buf.* = null;
+            group.* = null;
+            return;
+        };
+        if (cols.len != m.atom_count or m.bind_group == null) return;
+        if (buf.* != null and group.* != null) {
+            c.wgpuQueueWriteBuffer(self.gpu.queue, buf.*, 0, cols.ptr, cols.len * 4);
+            return;
+        }
+        buf.* = try self.makeStorage(if (layer == .cartoon) "cartoon colors" else "surface colors", std.mem.sliceAsBytes(cols));
+        group.* = try self.modelBindGroup(m, buf.*, m.line_atoms, if (layer == .cartoon) "model cartoon" else "model surface");
     }
 
     fn anyCartoon(s: *const Structure) bool {
@@ -472,17 +515,7 @@ pub const MolRenderer = struct {
         m.sel_line_count = @intCast(list.items.len / 2);
         if (m.sel_line_count == 0) return;
         m.sel_line_atoms = try self.makeStorage("sel_line_atoms", std.mem.sliceAsBytes(list.items));
-        const entries = [bind_count]c.WGPUBindGroupEntry{
-            .{ .binding = 0, .buffer = m.positions, .offset = 0, .size = c.wgpuBufferGetSize(m.positions) },
-            .{ .binding = 1, .buffer = m.colors, .offset = 0, .size = c.wgpuBufferGetSize(m.colors) },
-            .{ .binding = 2, .buffer = m.radii, .offset = 0, .size = c.wgpuBufferGetSize(m.radii) },
-            .{ .binding = 3, .buffer = m.sphere_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.sphere_atoms) },
-            .{ .binding = 4, .buffer = m.bond_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.bond_atoms) },
-            .{ .binding = 5, .buffer = m.sel_line_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.sel_line_atoms) },
-            .{ .binding = 6, .buffer = m.info, .offset = 0, .size = 16 },
-            .{ .binding = 7, .buffer = m.glow, .offset = 0, .size = c.wgpuBufferGetSize(m.glow) },
-        };
-        m.sel_bind_group = c.wgpuDeviceCreateBindGroup(self.gpu.device, &.{ .label = gpu_mod.str("model selection"), .layout = self.model_layout, .entryCount = bind_count, .entries = &entries }) orelse return error.Layout;
+        m.sel_bind_group = try self.modelBindGroup(m, m.colors, m.sel_line_atoms, "model selection");
     }
 
     /// Replace the surface mesh of model `index` (empty = none). Same vertex layout as the cartoon.
@@ -505,14 +538,17 @@ pub const MolRenderer = struct {
         return index < self.models.items.len and self.models.items[index].surf_index_count > 0;
     }
 
-    /// Re-upload only the colors (selection highlight, color commands).
-    pub fn updateColors(self: *MolRenderer, index: usize, colors: []const [4]u8) void {
+    /// Re-upload only the colors (selection highlight, color commands): the atom colors, and
+    /// the cartoon / surface layers when they have their own (null: the meshes use the atom colors).
+    pub fn updateColors(self: *MolRenderer, index: usize, colors: []const [4]u8, cartoon_colors: ?[]const [4]u8, surface_colors: ?[]const [4]u8) void {
         if (index >= self.models.items.len) return;
         const m = &self.models.items[index];
         if (m.colors == null or colors.len != m.atom_count) return;
         c.wgpuQueueWriteBuffer(self.gpu.queue, m.colors, 0, colors.ptr, colors.len * 4);
+        self.setLayerColors(m, .cartoon, cartoon_colors) catch {};
+        self.setLayerColors(m, .surface, surface_colors) catch {};
         m.surf_alpha = false;
-        for (colors) |col| if (col[3] < 255) {
+        for (surface_colors orelse colors) |col| if (col[3] < 255) {
             m.surf_alpha = true;
             break;
         };
@@ -555,7 +591,7 @@ pub const MolRenderer = struct {
         c.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.uniform_group, 0, null);
         for (self.models.items) |*m| {
             if (!m.surf_alpha or m.surf_index_count == 0 or m.bind_group == null) continue;
-            c.wgpuRenderPassEncoderSetBindGroup(pass, 1, m.bind_group, 0, null);
+            c.wgpuRenderPassEncoderSetBindGroup(pass, 1, if (m.surf_bind_group != null) m.surf_bind_group else m.bind_group, 0, null);
             c.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, m.surf_vb, 0, c.wgpuBufferGetSize(m.surf_vb));
             c.wgpuRenderPassEncoderSetIndexBuffer(pass, m.surf_ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(m.surf_ib));
             c.wgpuRenderPassEncoderSetPipeline(pass, self.alpha_mesh_back);
@@ -624,12 +660,15 @@ pub const MolRenderer = struct {
                 c.wgpuRenderPassEncoderSetBindGroup(pass, 1, m.bind_group, 0, null);
             }
             if (m.mesh_index_count > 0) {
+                // the meshes read their own color layer when the structure has one
+                if (m.cartoon_bind_group != null) c.wgpuRenderPassEncoderSetBindGroup(pass, 1, m.cartoon_bind_group, 0, null);
                 c.wgpuRenderPassEncoderSetPipeline(pass, pipe_mesh);
                 c.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, m.mesh_vb, 0, c.wgpuBufferGetSize(m.mesh_vb));
                 c.wgpuRenderPassEncoderSetIndexBuffer(pass, m.mesh_ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(m.mesh_ib));
                 c.wgpuRenderPassEncoderDrawIndexed(pass, m.mesh_index_count, 1, 0, 0, 0);
             }
             if (m.surf_index_count > 0 and !(m.surf_alpha and (mode != .pick or self.pick_through_alpha))) {
+                c.wgpuRenderPassEncoderSetBindGroup(pass, 1, if (m.surf_bind_group != null) m.surf_bind_group else m.bind_group, 0, null);
                 c.wgpuRenderPassEncoderSetPipeline(pass, pipe_mesh);
                 c.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, m.surf_vb, 0, c.wgpuBufferGetSize(m.surf_vb));
                 c.wgpuRenderPassEncoderSetIndexBuffer(pass, m.surf_ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(m.surf_ib));

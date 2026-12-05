@@ -117,6 +117,11 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   経由で同期的に切り替わる（`tab new; open 4hhb` が新しいタブで開く）。File > Open in new tab は現在のタブが空でなければ新しいタブに開き、scene.addModel は 2 つ目以降のモデルでも fitCamera する（camera.scene_radius が全モデルを覆わないと near / far 面で切れる。裏読みの追加は app.collectLoads が engine.beginCameraChange / endCameraChange で `run` と同じ遷移にする）。起動引数のファイルは複数可（Options.more_files、同じタブに順に開く）。File > Open in this tab（file_dialog.into_new_tab = false）とタブの右クリックメニュー（layout.drawTabMenu: open file in this tab… / rename… / reload。`tab rename [n] <name>` は Session.title、`reload` は commands.cmdReload が session.capture → restoreSession で全ファイルを読み直し、原子数が同じならスタイル・選択・カメラ・計測を戻す。確認は --ui tab-menu / tab-rename）は今のタブに足す（file_dialog.confirm は `tab new` と `open` を別々に run する。1 行にまとめると
   単独文でなくなり同期読み込みになって進捗バーが出ない）。
   確認: --ui tabs（2 タブで起動）、ヘッドレスは CI の tabs.log を参照。
+- 色は原子ごとに表現別の層を持つ（structure.Layer: atom / cartoon / surface / labels）。atom_color が基本で、cartoon_color /
+  surface_color / label_color は `color … cartoon` などで初めて確保される（null = 原子の色に従う。labels は alpha 0 = 背景に応じた
+  自動色）。`color [spec] <色|配色|auto> [層]`（commands.colorLayer、EditKind cartoon_colors / surface_colors / label_colors。層省略時は
+  atom と独自の色を持つ層）。描画は scene.displayColors(layer) → renderer.updateColors(atom, cartoon, surface)（cartoon_bind_group /
+  surf_bind_group は binding 1 だけ違う）、ラベルは頂点の color（0 = uniform の自動色）。セッションは cartoon_colors … を省略可で持つ。
 - 3D ビューのホバーはピック（renderer.pick、ポインタが動いたときだけ）で残基・原子名をツールチップに出す。
   リボン表示（cartoon のみ）の原子をクリックすると残基全体を選択する（app.cartoonOnly）。選択色は scene.accent /
   theme.selection（ビビッドな緑）。効果（AO・輪郭・深度キュー）は既定でオフで、セッション限定（`set`）。setting.json には

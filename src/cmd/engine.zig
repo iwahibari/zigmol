@@ -84,6 +84,11 @@ pub const Args = struct {
 
 pub const EditKind = enum {
     colors,
+    /// The cartoon / surface / label color layers (structure.Layer); the array exists
+    /// before the edit begins (Structure.ensureLayer), so the snapshot covers it.
+    cartoon_colors,
+    surface_colors,
+    label_colors,
     repr,
     labels,
     coords,
@@ -94,7 +99,7 @@ pub const EditKind = enum {
 
     fn elemSize(k: EditKind) usize {
         return switch (k) {
-            .colors => 4,
+            .colors, .cartoon_colors, .surface_colors, .label_colors => 4,
             .repr => 1,
             .labels => 1,
             .glow => 1,
@@ -1128,6 +1133,9 @@ pub const Engine = struct {
         const m = self.scene.models.items[model];
         return switch (kind) {
             .colors => std.mem.sliceAsBytes(m.atom_color),
+            .cartoon_colors => layerBytes(m.cartoon_color),
+            .surface_colors => layerBytes(m.surface_color),
+            .label_colors => layerBytes(m.label_color),
             .repr => std.mem.sliceAsBytes(m.atom_repr),
             .labels => std.mem.sliceAsBytes(m.atom_label),
             .glow => m.atom_glow,
@@ -1136,15 +1144,22 @@ pub const Engine = struct {
         };
     }
 
+    fn layerBytes(layer: ?[][4]u8) []u8 {
+        const S = struct {
+            var empty: [0]u8 = .{};
+        };
+        return if (layer) |l| std.mem.sliceAsBytes(l) else &S.empty;
+    }
+
     pub fn markDirtyPublic(self: *Engine, kind: EditKind) void {
         self.markDirty(kind);
     }
 
     fn markDirty(self: *Engine, kind: EditKind) void {
         switch (kind) {
-            .colors, .glow => self.scene.dirty.colors = true,
+            .colors, .cartoon_colors, .surface_colors, .glow => self.scene.dirty.colors = true,
             .repr => self.scene.dirty.geometry = true,
-            .labels => {
+            .labels, .label_colors => {
                 self.scene.dirty.labels = true;
                 self.needs_redraw = true;
             },
@@ -1738,6 +1753,59 @@ test "select, color, undo and redo" {
     try std.testing.expectEqual(@as(usize, 0), s.selectedCount());
     o = env.run("undo");
     try std.testing.expect(!o.ok); // nothing left
+}
+
+test "color layers: cartoon, surface and labels keep their own colors" {
+    const gpa = std.testing.allocator;
+    var env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    const s = env.scene.models.items[0];
+    try std.testing.expect(s.cartoon_color == null);
+    const base = s.atom_color[0];
+
+    // a layer colored on its own gets its array; the atom colors stay
+    var o = env.run("color red cartoon");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual([4]u8{ 255, 0, 0, 255 }, s.cartoon_color.?[0]);
+    try std.testing.expectEqual(base, s.atom_color[0]);
+    try std.testing.expectEqual([4]u8{ 255, 0, 0, 255 }, s.layerColors(.cartoon)[0]);
+    try std.testing.expectEqual(base, s.layerColors(.surface)[0]);
+
+    // undo restores the previous (copied) colors
+    o = env.run("undo");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(base, s.cartoon_color.?[0]);
+    _ = env.run("redo");
+    try std.testing.expectEqual([4]u8{ 255, 0, 0, 255 }, s.cartoon_color.?[0]);
+
+    // without a layer: atom colors and the layers that exist, not the labels
+    o = env.run("color :1 blue");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual([4]u8{ 0, 0, 255, 255 }, s.atom_color[0]);
+    try std.testing.expectEqual([4]u8{ 0, 0, 255, 255 }, s.cartoon_color.?[0]);
+    try std.testing.expect(s.label_color == null);
+
+    // labels: automatic until colored, `auto` goes back
+    o = env.run("color :1 white labels");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual([4]u8{ 255, 255, 255, 255 }, s.label_color.?[0]);
+    try std.testing.expectEqual(@as(u8, structure.label_auto_alpha), s.label_color.?[s.atomCount() - 1][3]);
+    try std.testing.expect(env.scene.dirty.labels);
+    o = env.run("color :1 auto labels");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(@as(u8, structure.label_auto_alpha), s.label_color.?[0][3]);
+    // `auto` on a mesh layer follows the atom colors again
+    o = env.run("color :1 auto cartoon");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(s.atom_color[0], s.cartoon_color.?[0]);
+    try std.testing.expect(!env.run("color red auto").ok);
+    try std.testing.expect(!env.run("color red stick").ok);
+
+    // transparency reaches every drawn layer
+    o = env.run("transparency :1 50");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(s.atom_color[0][3], s.cartoon_color.?[0][3]);
+    try std.testing.expect(s.atom_color[0][3] < 255);
 }
 
 test "errors carry position and suggestions" {

@@ -19,17 +19,24 @@ struct VIn {
     @location(0) anchor: vec3<f32>,   // world position of the atom
     @location(1) offset: vec2<f32>,   // pixel offset of this corner from the anchor (y up)
     @location(2) uv: vec2<f32>,
+    @location(3) color: u32,          // 0xAABBGGRR text color; 0 = the uniform (automatic) color
 };
 
 struct VOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) color: vec3<f32>,
 };
 
 @vertex
 fn vs_label(in: VIn) -> VOut {
     var o: VOut;
     o.uv = in.uv;
+    if (in.color == 0u) {
+        o.color = u.color.rgb;
+    } else {
+        o.color = vec3<f32>(f32(in.color & 0xffu), f32((in.color >> 8u) & 0xffu), f32((in.color >> 16u) & 0xffu)) / 255.0;
+    }
     let ndc = in.offset * 2.0 * u.viewport.zw;
     if (u.params.z > 0.5) {
         o.pos = vec4<f32>(in.anchor.x + ndc.x, in.anchor.y + ndc.y, 0.0, 1.0);
@@ -87,6 +94,6 @@ fn fs_label(in: VOut) -> @location(0) vec4<f32> {
     let halo = spread * u.halo.a;
     let alpha = max(glyph_g, halo);
     if (alpha < 0.01) { discard; }
-    let col = mix(srgb_to_linear(u.halo.rgb), srgb_to_linear(u.color.rgb), glyph_g / max(alpha, 1e-3));
+    let col = mix(srgb_to_linear(u.halo.rgb), srgb_to_linear(in.color), glyph_g / max(alpha, 1e-3));
     return vec4<f32>(col, alpha);
 }

@@ -137,6 +137,10 @@ Small molecule: `open pubchem:aspirin` (3-D SDF from PubChem) then `show ballsti
 - Start with `get_scene`; after a change, `capture_view` at 400×300 to check, `render_to_file`
   only when it looks right.
 - Prefer `preset 1-4` and one or two `color` / `show` commands over many small steps.
+- `color` takes a representation last: `color protein lightgray cartoon` colors only the
+  cartoon, `color ligand byelement atom` only spheres / sticks / lines, `color sel white labels`
+  the label text (`auto` makes a layer follow the atom colors again). Without one, atom,
+  cartoon and surface change together.
 - Keep the `camera …` line from `get_view` in your notes so a figure can be regenerated.
 - A command that fails returns a suggestion ("did you mean …"); fix and retry.
 - Everything an agent runs is in the log and undoable in one step per turn (`undo`).

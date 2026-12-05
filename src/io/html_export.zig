@@ -23,6 +23,8 @@ const marker = "__ZIGMOL_JSON__";
 ///   spheres 20 B: center f32×3, radius f32, color u8×4
 ///   sticks  32 B: a f32×3, b f32×3, color_a u8×4, color_b u8×4
 ///   lines   16 B/vertex (GL_LINES): pos f32×3, color u8×4
+const ExportLabel = struct { pos: [3]f32, text: []const u8, color: ?[4]u8 = null };
+
 pub const Stats = struct { spheres: usize = 0, sticks: usize = 0, line_verts: usize = 0, mesh_verts: usize = 0, mesh_tris: usize = 0, labels: usize = 0 };
 
 const Buffers = struct {
@@ -31,7 +33,7 @@ const Buffers = struct {
     spheres: std.ArrayList(u8) = .empty,
     sticks: std.ArrayList(u8) = .empty,
     lines: std.ArrayList(u8) = .empty,
-    labels: std.ArrayList(overlay.Text) = .empty,
+    labels: std.ArrayList(ExportLabel) = .empty,
     stats: Stats = .{},
     vertex_count: u32 = 0,
 
@@ -86,7 +88,7 @@ pub fn write(arena: std.mem.Allocator, w: *std.Io.Writer, scene: *const Scene) !
 
     for (scene.models.items, 0..) |s, mi| {
         // colors as drawn: selected atoms tinted by the accent
-        const colors = try scene.displayColors(arena, mi);
+        const colors = try scene.displayColors(arena, mi, .atom);
         const geo = try geometry.build(arena, s, style);
         for (geo.sphere_atoms.items) |i| {
             try Buffers.appendVec(&b.spheres, arena, s.atomPos(i));
@@ -133,7 +135,7 @@ pub fn write(arena: std.mem.Allocator, w: *std.Io.Writer, scene: *const Scene) !
         }
         if (any_cartoon) {
             var mesh = try cartoon.build(arena, s, cartoon.Options.fromView(scene.view, s.residues.len));
-            try appendMesh(&b, arena, colors, &mesh);
+            try appendMesh(&b, arena, try scene.displayColors(arena, mi, .cartoon), &mesh);
         }
         if (surface_count > 0) {
             const pos = try arena.alloc([3]f32, surface_count);
@@ -147,14 +149,16 @@ pub fn write(arena: std.mem.Allocator, w: *std.Io.Writer, scene: *const Scene) !
                 j += 1;
             };
             var mesh = try surface.build(arena, .{ .pos = pos, .radius = radius, .atom = atoms }, surface.Params.forAtomCount(surface_count));
-            try appendMesh(&b, arena, colors, &mesh);
+            try appendMesh(&b, arena, try scene.displayColors(arena, mi, .surface), &mesh);
         }
         // atom / residue labels
         var tb: [48]u8 = undefined;
         for (s.atom_label, 0..) |lab, i| {
             if (lab == .none) continue;
             const text = labels.Labels.labelText(&tb, s, i, lab);
-            try b.labels.append(arena, .{ .pos = s.atomPos(i), .text = try arena.dupe(u8, text) });
+            // an explicit label color (alpha set) travels with the label; automatic ones follow the background
+            const lc: ?[4]u8 = if (s.label_color) |lcs| (if (lcs[i][3] != structure.label_auto_alpha) lcs[i] else null) else null;
+            try b.labels.append(arena, .{ .pos = s.atomPos(i), .text = try arena.dupe(u8, text), .color = lc });
         }
     }
     // overlays: measurement dashes (+ value texts) and chain-break dashes
@@ -187,7 +191,9 @@ pub fn write(arena: std.mem.Allocator, w: *std.Io.Writer, scene: *const Scene) !
     for (b.labels.items) |t| {
         if (!first) try w.writeAll(",");
         first = false;
-        try w.print("{{\"p\":[{d},{d},{d}],\"t\":", .{ t.pos[0], t.pos[1], t.pos[2] });
+        try w.print("{{\"p\":[{d},{d},{d}],", .{ t.pos[0], t.pos[1], t.pos[2] });
+        if (t.color) |col| try w.print("\"k\":\"#{x:0>2}{x:0>2}{x:0>2}\",", .{ col[0], col[1], col[2] });
+        try w.writeAll("\"t\":");
         try writeJsonString(w, t.text);
         try w.writeAll("}");
     }

@@ -234,6 +234,7 @@ function drawLabels(view, proj) {
     if (c[2] / c[3] > 1 || c[2] / c[3] < -1) continue;
     ctx2d.textAlign = L.c ? 'center' : 'left';
     if (!L.c) { x += 6 * dpr; y -= 6 * dpr; }
+    ctx2d.fillStyle = L.k || (lightBg ? '#1a1d22' : '#ececec');
     ctx2d.strokeText(L.t, x, y); ctx2d.fillText(L.t, x, y);
   }
 }

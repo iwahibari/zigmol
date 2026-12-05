@@ -197,7 +197,7 @@ terminalタブはOS既定のシェルを読み込んだ端末とする。zigmol�
 | `open` / `close` | `open 1abc` 、 `open ./model.cif` | ファイルまたはPDB ID（RCSBから取得）を開く・閉じる |
 | `select` | `select /A:10-50` 、 `select add ligand` 、 `select clear` | 選択の置換・追加・解除 |
 | `show` / `hide` | `show ligand sticks` 、 `hide solvent` | 表示形式（cartoon / sticks / spheres / ballstick / lines / surface）の表示切替 |
-| `color` | `color /A red` 、 `color sel #ffaa00` 、 `color bychain` 、 `color bfactor` | 単色または配色スキーム（bychain / byhetero / bfactor / hydrophobic / electrostatic / rainbow） |
+| `color` | `color /A red` 、 `color sel #ffaa00` 、 `color bychain` 、 `color bfactor` 、 `color protein gray cartoon` | 単色または配色スキーム（bychain / byhetero / bfactor / hydrophobic / electrostatic / rainbow）。末尾に `atom` / `cartoon` / `surface` / `labels` を付けるとその表現の色だけを変える（原子は表現ごとに色を持つ。省略時は atom と、独自の色を持つ cartoon / surface。`auto` でその層を原子の色に戻す。labels は指定するまで背景に応じた自動色） |
 | `label` | `label sel residues` 、 `label off` | 残基・原子ラベル |
 | `renumber` | `renumber /A +10` 、 `renumber /B start 1` | 鎖単位で残基番号をずらす・起点を指定する（undo 可） |
 | `view` / `turn` / `zoom` / `move` / `camera` | `view ligand` 、 `turn y 90` 、 `move x 5` 、 `camera path turn y 180 zoom 1.4 over 4` | カメラ操作。窓では現在の構図からなめらかに遷移する。`camera path` は回転・ズーム・移動・view を組み合わせた時間付きの区間を積み、`movie … path` で録画、`camera path play` で再生 |

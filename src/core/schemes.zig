@@ -114,52 +114,58 @@ pub fn legendColor(scheme: Scheme, t: f32) ?[3]u8 {
     };
 }
 
-/// Apply `scheme` to the atoms set in `mask` (null = all atoms). Gradient schemes return what a
-/// legend should show.
+/// Apply `scheme` to the atom colors of the atoms set in `mask` (null = all atoms). Gradient
+/// schemes return what a legend should show.
 pub fn apply(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged, scheme: Scheme) ?LegendInfo {
+    return applyTo(s, s.atom_color, mask, scheme);
+}
+
+/// `apply` into one color layer's array (`colors` has one entry per atom; the alpha of each
+/// entry is kept).
+pub fn applyTo(s: *Structure, colors: [][4]u8, mask: ?*const std.DynamicBitSetUnmanaged, scheme: Scheme) ?LegendInfo {
     switch (scheme) {
-        .bychain => forEach(s, mask, struct {
-            fn f(st: *Structure, i: usize) [3]u8 {
+        .bychain => forEach(s, colors, mask, struct {
+            fn f(st: *Structure, _: [][4]u8, i: usize) [3]u8 {
                 return chainColor(st.residueOfAtom(i).chain);
             }
         }.f),
-        .byelement => forEach(s, mask, struct {
-            fn f(st: *Structure, i: usize) [3]u8 {
+        .byelement => forEach(s, colors, mask, struct {
+            fn f(st: *Structure, _: [][4]u8, i: usize) [3]u8 {
                 return elements.info(st.atom_element[i]).color;
             }
         }.f),
-        .byhetero => forEach(s, mask, struct {
-            fn f(st: *Structure, i: usize) [3]u8 {
+        .byhetero => forEach(s, colors, mask, struct {
+            fn f(st: *Structure, cols: [][4]u8, i: usize) [3]u8 {
                 const z = st.atom_element[i];
-                if (z == 6) return .{ st.atom_color[i][0], st.atom_color[i][1], st.atom_color[i][2] };
+                if (z == 6) return .{ cols[i][0], cols[i][1], cols[i][2] };
                 return elements.info(z).color;
             }
         }.f),
         .bfactor => {
             if (isAlphaFoldModel(s)) {
-                applyPlddt(s, mask);
+                applyPlddt(s, colors, mask);
                 return .{ .scheme = .plddt, .lo = 0, .hi = 100 };
             }
-            const range = applyBfactor(s, mask);
+            const range = applyBfactor(s, colors, mask);
             return .{ .scheme = .bfactor, .lo = range[0], .hi = range[1] };
         },
         .plddt => {
-            applyPlddt(s, mask);
+            applyPlddt(s, colors, mask);
             return .{ .scheme = .plddt, .lo = 0, .hi = 100 };
         },
         .rainbow => {
-            applyRainbow(s, mask);
+            applyRainbow(s, colors, mask);
             return .{ .scheme = .rainbow, .lo = 0, .hi = 1 };
         },
-        .hydrophobic => forEach(s, mask, struct {
-            fn f(st: *Structure, i: usize) [3]u8 {
+        .hydrophobic => forEach(s, colors, mask, struct {
+            fn f(st: *Structure, _: [][4]u8, i: usize) [3]u8 {
                 const kd = kyteDoolittle(st.residueOfAtom(i).compId()) orelse return .{ 0xc0, 0xc0, 0xc0 };
                 // -4.5 (hydrophilic) → blue, 0 → white, +4.5 → orange
                 return ramp3(hydrophobic_ramp[0], hydrophobic_ramp[1], hydrophobic_ramp[2], (kd + 4.5) / 9.0);
             }
         }.f),
-        .electrostatic => forEach(s, mask, struct {
-            fn f(st: *Structure, i: usize) [3]u8 {
+        .electrostatic => forEach(s, colors, mask, struct {
+            fn f(st: *Structure, _: [][4]u8, i: usize) [3]u8 {
                 const q = residueCharge(st.residueOfAtom(i).compId());
                 return ramp3(electrostatic_ramp[0], electrostatic_ramp[1], electrostatic_ramp[2], (q + 1) / 2);
             }
@@ -172,27 +178,32 @@ pub fn apply(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged, scheme: Sc
     };
 }
 
-/// Set a single color on the masked atoms.
+/// Set a single color on the masked atoms of the atom colors.
 pub fn fill(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged, rgb: [3]u8) void {
+    fillTo(s.atom_color, mask, rgb);
+}
+
+/// `fill` into one color layer's array (alpha kept).
+pub fn fillTo(colors: [][4]u8, mask: ?*const std.DynamicBitSetUnmanaged, rgb: [3]u8) void {
     if (mask) |m| {
         var it = m.iterator(.{});
-        while (it.next()) |i| s.atom_color[i] = .{ rgb[0], rgb[1], rgb[2], s.atom_color[i][3] };
+        while (it.next()) |i| colors[i] = .{ rgb[0], rgb[1], rgb[2], colors[i][3] };
     } else {
-        for (s.atom_color) |*c| c.* = .{ rgb[0], rgb[1], rgb[2], c[3] };
+        for (colors) |*c| c.* = .{ rgb[0], rgb[1], rgb[2], c[3] };
     }
 }
 
-fn forEach(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged, comptime f: fn (*Structure, usize) [3]u8) void {
+fn forEach(s: *Structure, colors: [][4]u8, mask: ?*const std.DynamicBitSetUnmanaged, comptime f: fn (*Structure, [][4]u8, usize) [3]u8) void {
     if (mask) |m| {
         var it = m.iterator(.{});
         while (it.next()) |i| {
-            const c = f(s, i);
-            s.atom_color[i] = .{ c[0], c[1], c[2], s.atom_color[i][3] };
+            const c = f(s, colors, i);
+            colors[i] = .{ c[0], c[1], c[2], colors[i][3] };
         }
     } else {
         for (0..s.atomCount()) |i| {
-            const c = f(s, i);
-            s.atom_color[i] = .{ c[0], c[1], c[2], s.atom_color[i][3] };
+            const c = f(s, colors, i);
+            colors[i] = .{ c[0], c[1], c[2], colors[i][3] };
         }
     }
 }
@@ -201,7 +212,7 @@ fn inMask(mask: ?*const std.DynamicBitSetUnmanaged, i: usize) bool {
     return if (mask) |m| m.isSet(i) else true;
 }
 
-fn applyBfactor(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) [2]f32 {
+fn applyBfactor(s: *Structure, colors: [][4]u8, mask: ?*const std.DynamicBitSetUnmanaged) [2]f32 {
     var lo: f32 = std.math.inf(f32);
     var hi: f32 = -std.math.inf(f32);
     for (0..s.atomCount()) |i| {
@@ -217,7 +228,7 @@ fn applyBfactor(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) [2]f32 
         if (!inMask(mask, i)) continue;
         const t = (@as(f32, @floatCast(s.atom_bfactor[i])) - lo) / (hi - lo);
         const c = ramp3(bfactor_ramp[0], bfactor_ramp[1], bfactor_ramp[2], t);
-        s.atom_color[i] = .{ c[0], c[1], c[2], s.atom_color[i][3] };
+        colors[i] = .{ c[0], c[1], c[2], colors[i][3] };
     }
     return .{ lo, hi };
 }
@@ -234,15 +245,15 @@ pub fn plddtColor(v: f32) [3]u8 {
     return plddt_bands[3];
 }
 
-fn applyPlddt(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) void {
+fn applyPlddt(s: *Structure, colors: [][4]u8, mask: ?*const std.DynamicBitSetUnmanaged) void {
     for (0..s.atomCount()) |i| {
         if (!inMask(mask, i)) continue;
         const c = plddtColor(@floatCast(s.atom_bfactor[i]));
-        s.atom_color[i] = .{ c[0], c[1], c[2], s.atom_color[i][3] };
+        colors[i] = .{ c[0], c[1], c[2], colors[i][3] };
     }
 }
 
-fn applyRainbow(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) void {
+fn applyRainbow(s: *Structure, colors: [][4]u8, mask: ?*const std.DynamicBitSetUnmanaged) void {
     for (s.chains) |ch| {
         if (ch.residue_count == 0) continue;
         // count polymer residues in the chain so ligands/waters do not stretch the ramp
@@ -257,7 +268,7 @@ fn applyRainbow(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) void {
             const c = rainbow(t);
             for (r.atom_start..r.atom_start + r.atom_count) |i| {
                 if (!inMask(mask, i)) continue;
-                s.atom_color[i] = .{ c[0], c[1], c[2], s.atom_color[i][3] };
+                colors[i] = .{ c[0], c[1], c[2], colors[i][3] };
             }
         }
     }

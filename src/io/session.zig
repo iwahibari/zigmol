@@ -19,6 +19,11 @@ pub const ModelState = struct {
     colors: []const u8,
     labels: []const u8,
     selected: []const u8,
+    /// Color layers that differ from the atom colors (Structure.cartoon_color …); absent when
+    /// the layer follows the atom colors (labels: automatic).
+    cartoon_colors: ?[]const u8 = null,
+    surface_colors: ?[]const u8 = null,
+    label_colors: ?[]const u8 = null,
     /// Trajectory file attached with `open` ("" = none) and the frame shown.
     trajectory: []const u8 = "",
     frame: u32 = 0,
@@ -107,6 +112,9 @@ pub fn capture(arena: std.mem.Allocator, scene: *const Scene) !Session {
             .colors = try rleAlloc(arena, std.mem.sliceAsBytes(m.atom_color), 4),
             .labels = try rleAlloc(arena, std.mem.sliceAsBytes(m.atom_label), 1),
             .selected = try rleAlloc(arena, sel, 1),
+            .cartoon_colors = if (m.cartoon_color) |cc| try rleAlloc(arena, std.mem.sliceAsBytes(cc), 4) else null,
+            .surface_colors = if (m.surface_color) |sc| try rleAlloc(arena, std.mem.sliceAsBytes(sc), 4) else null,
+            .label_colors = if (m.label_color) |lc| try rleAlloc(arena, std.mem.sliceAsBytes(lc), 4) else null,
             .trajectory = m.trajectory_source,
             .frame = m.current_frame,
         };
@@ -130,7 +138,7 @@ pub fn capture(arena: std.mem.Allocator, scene: *const Scene) !Session {
 }
 
 pub fn write(w: *std.Io.Writer, session: Session) !void {
-    var js: std.json.Stringify = .{ .writer = w, .options = .{ .whitespace = .indent_2 } };
+    var js: std.json.Stringify = .{ .writer = w, .options = .{ .whitespace = .indent_2, .emit_null_optional_fields = false } };
     try js.write(session);
     try w.writeByte('\n');
 }
@@ -148,6 +156,12 @@ pub fn applyModel(st: ModelState, m: *Structure) bool {
     unrle(st.repr, std.mem.sliceAsBytes(m.atom_repr), 1) catch return false;
     unrle(st.colors, std.mem.sliceAsBytes(m.atom_color), 4) catch return false;
     unrle(st.labels, std.mem.sliceAsBytes(m.atom_label), 1) catch return false;
+    inline for (.{ .{ st.cartoon_colors, structure.Layer.cartoon }, .{ st.surface_colors, structure.Layer.surface }, .{ st.label_colors, structure.Layer.labels } }) |pair| {
+        if (pair[0]) |text| {
+            const own = m.ensureLayer(pair[1]) catch return false;
+            unrle(text, std.mem.sliceAsBytes(own), 4) catch return false;
+        }
+    }
     // an edited file must not smuggle values outside the enums
     for (std.mem.sliceAsBytes(m.atom_repr)) |*v| v.* &= 0x3f;
     for (std.mem.sliceAsBytes(m.atom_label)) |*v| if (v.* > 2) {
@@ -213,6 +227,8 @@ test "session round trip" {
     s.atom_repr[7] = .{ .spheres = true };
     s.atom_label[9] = .residue;
     s.selected.set(11);
+    (try s.ensureLayer(.cartoon))[5] = .{ 4, 5, 6, 255 };
+    (try s.ensureLayer(.labels))[9] = .{ 7, 8, 9, 255 };
     scene.camera.distance = 42;
     scene.view.bg = .{ 9, 8, 7 };
     try scene.addMeasure(.{ .kind = .distance, .atoms = .{ .{ .model = 0, .atom = 1 }, .{ .model = 0, .atom = 2 }, undefined, undefined }, .n = 2, .value = 1.5 });
@@ -223,6 +239,7 @@ test "session round trip" {
     try write(&aw.writer, session);
     const text = aw.written();
     try std.testing.expect(std.mem.indexOf(u8, text, "\"zigmol_session\": 1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"surface_colors\"") == null); // a layer that follows the atoms is not written
 
     const back = try parse(arena, text);
     try std.testing.expectEqual(@as(usize, 1), back.models.len);
@@ -237,6 +254,11 @@ test "session round trip" {
     }
     try std.testing.expect(applyModel(back.models[0], s2));
     try std.testing.expectEqual([4]u8{ 1, 2, 3, 255 }, s2.atom_color[5]);
+    try std.testing.expectEqual([4]u8{ 4, 5, 6, 255 }, s2.cartoon_color.?[5]);
+    try std.testing.expectEqual(s2.atom_color[6], s2.cartoon_color.?[6]);
+    try std.testing.expectEqual([4]u8{ 7, 8, 9, 255 }, s2.label_color.?[9]);
+    try std.testing.expectEqual(@as(u8, structure.label_auto_alpha), s2.label_color.?[8][3]);
+    try std.testing.expect(s2.surface_color == null);
     try std.testing.expect(s2.atom_repr[7].spheres);
     try std.testing.expectEqual(structure.Label.residue, s2.atom_label[9]);
     try std.testing.expect(s2.selected.isSet(11) and !s2.selected.isSet(10));

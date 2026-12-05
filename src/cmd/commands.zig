@@ -77,13 +77,14 @@ pub const all = [_]Command{
     },
     .{
         .name = "color",
-        .summary = "Color atoms with a single color or a scheme",
-        .usage = "color [spec] <color|scheme>",
+        .summary = "Color atoms with a single color or a scheme, for every representation or one of them",
+        .usage = "color [spec] <color|scheme|auto> [atom|cartoon|surface|labels]",
         .args = &.{
             .{ .name = "spec", .kind = .spec, .optional = true, .desc = "target (selection or everything when omitted)" },
-            .{ .name = "color", .kind = .color_or_scheme, .choices = &schemes.scheme_names, .desc = "color name, #rrggbb, or a scheme" },
+            .{ .name = "color", .kind = .color_or_scheme, .choices = &schemes.scheme_names, .desc = "color name, #rrggbb, a scheme, or `auto` (a layer follows the atom colors again; labels: text color from the background)" },
+            .{ .name = "layer", .kind = .choice, .optional = true, .choices = &structure.layer_names, .desc = "which representation's colors: atom (spheres, sticks, ball & stick, lines), cartoon, surface or labels. Omitted: atom, cartoon and surface (labels keep theirs)" },
         },
-        .examples = &.{ "color /A red", "color sel #ffaa00", "color bychain", "color ligand :< 5 byhetero" },
+        .examples = &.{ "color /A red", "color sel #ffaa00", "color bychain", "color ligand :< 5 byhetero", "color protein lightgray cartoon", "color sel white labels" },
         .run = cmdColor,
     },
     .{
@@ -997,44 +998,105 @@ fn cmdTransparency(ctx: *Context, args: *Args) RunError!Result {
     var n: usize = 0;
     for (ctx.models(), 0..) |m, mi| {
         if (set.masks[mi].count() == 0) continue;
+        // the alpha lives in every drawn layer so a surface colored on its own stays see-through
         try ctx.beginEdit(mi, .colors);
+        if (m.cartoon_color != null) try ctx.beginEdit(mi, .cartoon_colors);
+        if (m.surface_color != null) try ctx.beginEdit(mi, .surface_colors);
         var it = set.masks[mi].iterator(.{});
-        while (it.next()) |i| m.atom_color[i][3] = alpha;
+        while (it.next()) |i| {
+            m.atom_color[i][3] = alpha;
+            if (m.cartoon_color) |cc| cc[i][3] = alpha;
+            if (m.surface_color) |sc| sc[i][3] = alpha;
+        }
         n += set.masks[mi].count();
     }
     ctx.scene().dirty.colors = true;
     return ctx.ok(n, "{d} atoms {d:.0}% transparent (surfaces)", .{ n, pct });
 }
 
+fn parseLayer(name: []const u8) ?structure.Layer {
+    for (structure.layer_names, 0..) |n, i| if (std.mem.eql(u8, n, name)) return @enumFromInt(i);
+    return null;
+}
+
+fn editKindOf(layer: structure.Layer) @import("engine.zig").EditKind {
+    return switch (layer) {
+        .atom => .colors,
+        .cartoon => .cartoon_colors,
+        .surface => .surface_colors,
+        .labels => .label_colors,
+    };
+}
+
+const ColorValue = union(enum) { scheme: schemes.Scheme, rgb: [3]u8, auto };
+
+/// Write `value` into one color layer of model `mi` for the masked atoms (undo recorded).
+fn colorLayer(ctx: *Context, m: *structure.Structure, mi: usize, layer: structure.Layer, mask: *const std.DynamicBitSetUnmanaged, value: ColorValue) RunError!void {
+    const colors = m.ensureLayer(layer) catch return error.OutOfMemory;
+    try ctx.beginEdit(mi, editKindOf(layer));
+    switch (value) {
+        .scheme => |sc| if (schemes.applyTo(m, colors, mask, sc)) |info| {
+            ctx.scene().legend = info;
+        },
+        .rgb => |rgb| schemes.fillTo(colors, mask, rgb),
+        .auto => {
+            var it = mask.iterator(.{});
+            while (it.next()) |i| colors[i] = if (layer == .labels) .{ 0, 0, 0, structure.label_auto_alpha } else m.atom_color[i];
+            return;
+        },
+    }
+    if (layer == .labels) {
+        // an explicit label color replaces the automatic one
+        var it = mask.iterator(.{});
+        while (it.next()) |i| colors[i][3] = 255;
+    }
+}
+
 fn cmdColor(ctx: *Context, args: *Args) RunError!Result {
     try ctx.requireModels();
     const set = try ctx.target(args);
     const tok = args.next() orelse return ctx.fail(args.i, "expected a color or scheme", .{});
-    try ctx.rejectExtra(args);
-    var n: usize = 0;
-    if (std.meta.stringToEnum(schemes.Scheme, tok.text)) |scheme| {
-        for (ctx.models(), 0..) |m, mi| {
-            if (set.masks[mi].count() == 0) continue;
-            try ctx.beginEdit(mi, .colors);
-            if (schemes.apply(m, &set.masks[mi], scheme)) |info| ctx.scene().legend = info;
-            n += set.masks[mi].count();
-        }
-        ctx.scene().dirty.colors = true;
-        return ctx.ok(n, "{d} atoms colored {s}", .{ n, tok.text });
+    var layer: ?structure.Layer = null;
+    if (args.next()) |lt| {
+        layer = parseLayer(lt.text) orelse return ctx.failUnknown(lt, "representation", spec.closest(lt.text, &structure.layer_names, 2));
     }
-    const rgb = color.parse(tok.text) orelse {
-        const suggestion = color.suggest(tok.text) orelse spec.closest(tok.text, &schemes.scheme_names, 2);
-        return ctx.failUnknown(tok, "color", suggestion);
-    };
+    try ctx.rejectExtra(args);
+    const value: ColorValue = if (std.meta.stringToEnum(schemes.Scheme, tok.text)) |sc|
+        .{ .scheme = sc }
+    else if (std.mem.eql(u8, tok.text, "auto"))
+        .auto
+    else
+        .{ .rgb = color.parse(tok.text) orelse {
+            const suggestion = color.suggest(tok.text) orelse spec.closest(tok.text, &schemes.scheme_names, 2);
+            return ctx.failUnknown(tok, "color", suggestion);
+        } };
+    if (value == .auto and (layer == null or layer == .atom)) return ctx.fail(tok.pos, "auto applies to one layer: cartoon, surface or labels", .{});
+    var n: usize = 0;
     for (ctx.models(), 0..) |m, mi| {
         if (set.masks[mi].count() == 0) continue;
-        try ctx.beginEdit(mi, .colors);
-        schemes.fill(m, &set.masks[mi], rgb);
-        n += set.masks[mi].count();
+        const mask = &set.masks[mi];
+        if (layer) |l| {
+            try colorLayer(ctx, m, mi, l, mask, value);
+        } else {
+            // every drawn representation: the atom colors, and the layers that have their own
+            try colorLayer(ctx, m, mi, .atom, mask, value);
+            if (m.cartoon_color != null) try colorLayer(ctx, m, mi, .cartoon, mask, value);
+            if (m.surface_color != null) try colorLayer(ctx, m, mi, .surface, mask, value);
+        }
+        n += mask.count();
     }
-    ctx.scene().dirty.colors = true;
+    if (layer == .labels) {
+        ctx.scene().dirty.labels = true;
+        ctx.redraw();
+    } else ctx.scene().dirty.colors = true;
     var hb: [7]u8 = undefined;
-    return ctx.ok(n, "{d} atoms colored {s}", .{ n, color.describe(&hb, rgb) });
+    const what: []const u8 = switch (value) {
+        .scheme => tok.text,
+        .rgb => |rgb| color.describe(&hb, rgb),
+        .auto => "auto",
+    };
+    if (layer) |l| return ctx.ok(n, "{d} atoms colored {s} ({s})", .{ n, what, l.name() });
+    return ctx.ok(n, "{d} atoms colored {s}", .{ n, what });
 }
 
 fn cmdLabel(ctx: *Context, args: *Args) RunError!Result {

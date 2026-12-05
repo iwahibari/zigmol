@@ -37,8 +37,15 @@ const Vertex = extern struct {
     anchor: [3]f32,
     offset: [2]f32,
     uv: [2]f32,
-    _pad: f32 = 0,
+    /// Text color as 0xAABBGGRR (bytes r, g, b, a in memory); 0 = the automatic color
+    /// (uniform, from the background).
+    color: u32 = 0,
 };
+
+/// Pack an explicit label color for the vertex (alpha forced on so it is never 0).
+fn packColor(rgba: [4]u8) u32 {
+    return @bitCast([4]u8{ rgba[0], rgba[1], rgba[2], 255 });
+}
 
 const Uniforms = extern struct {
     view: [16]f32,
@@ -138,6 +145,7 @@ pub const Labels = struct {
             .{ .format = c.WGPUVertexFormat_Float32x3, .offset = 0, .shaderLocation = 0 },
             .{ .format = c.WGPUVertexFormat_Float32x2, .offset = 12, .shaderLocation = 1 },
             .{ .format = c.WGPUVertexFormat_Float32x2, .offset = 20, .shaderLocation = 2 },
+            .{ .format = c.WGPUVertexFormat_Uint32, .offset = 28, .shaderLocation = 3 },
         };
         const vb_layout: c.WGPUVertexBufferLayout = .{ .arrayStride = @sizeOf(Vertex), .stepMode = c.WGPUVertexStepMode_Vertex, .attributeCount = attrs.len, .attributes = &attrs };
         const blend: c.WGPUBlendState = .{
@@ -319,7 +327,7 @@ pub const Labels = struct {
     }
 
     /// Append the quads of one text anchored at `p` (offset in logical px, scaled).
-    fn appendText(self: *Labels, verts: *std.ArrayList(Vertex), idx: *std.ArrayList(u32), p: [3]f32, text: []const u8, scale: f32, centered: bool) !void {
+    fn appendText(self: *Labels, verts: *std.ArrayList(Vertex), idx: *std.ArrayList(u32), p: [3]f32, text: []const u8, scale: f32, centered: bool, color: u32) !void {
         try self.ensureAtlas(atlasSizeFor(self.style.px_height, scale));
         const k: f32 = 1; // the atlas is built at the display size
         const Pen = struct {
@@ -328,6 +336,7 @@ pub const Labels = struct {
             idx: *std.ArrayList(u32),
             p: [3]f32,
             k: f32,
+            color: u32,
             x: f32,
             y: f32,
             width: f32 = 0,
@@ -351,17 +360,17 @@ pub const Labels = struct {
                     const vb = @as(f32, @floatFromInt(g.y1)) / ah;
                     const base: u32 = @intCast(pen.verts.items.len);
                     try pen.verts.appendSlice(self2.gpa, &.{
-                        .{ .anchor = pen.p, .offset = .{ x0, y_top }, .uv = .{ ua, va } },
-                        .{ .anchor = pen.p, .offset = .{ x1, y_top }, .uv = .{ ub, va } },
-                        .{ .anchor = pen.p, .offset = .{ x1, y_bot }, .uv = .{ ub, vb } },
-                        .{ .anchor = pen.p, .offset = .{ x0, y_bot }, .uv = .{ ua, vb } },
+                        .{ .anchor = pen.p, .offset = .{ x0, y_top }, .uv = .{ ua, va }, .color = pen.color },
+                        .{ .anchor = pen.p, .offset = .{ x1, y_top }, .uv = .{ ub, va }, .color = pen.color },
+                        .{ .anchor = pen.p, .offset = .{ x1, y_bot }, .uv = .{ ub, vb }, .color = pen.color },
+                        .{ .anchor = pen.p, .offset = .{ x0, y_bot }, .uv = .{ ua, vb }, .color = pen.color },
                     });
                     try pen.idx.appendSlice(self2.gpa, &.{ base, base + 2, base + 1, base, base + 3, base + 2 });
                 }
                 pen.x = @round(pen.x + g.advance * pen.k); // glyph boxes stay texel-aligned
             }
         };
-        var pen: Pen = .{ .labels = self, .verts = verts, .idx = idx, .p = p, .k = k, .x = @round(self.style.offset[0] * scale), .y = @round(self.style.offset[1] * scale) };
+        var pen: Pen = .{ .labels = self, .verts = verts, .idx = idx, .p = p, .k = k, .color = color, .x = @round(self.style.offset[0] * scale), .y = @round(self.style.offset[1] * scale) };
         if (centered) {
             try self.atlas.eachGlyph(text, &pen, Pen.measure);
             pen.x = @round(-pen.width / 2);
@@ -395,7 +404,9 @@ pub const Labels = struct {
             if (lab == .none) continue;
             m.total += 1;
             if (m.total > self.style.max_labels) continue;
-            try self.appendText(&verts, &idx, s.atomPos(i), labelText(&tb, s, i, lab), scale, false);
+            // the label layer's explicit colors; automatic entries keep the uniform text color
+            const color: u32 = if (s.label_color) |lc| (if (lc[i][3] != structure.label_auto_alpha) packColor(lc[i]) else 0) else 0;
+            try self.appendText(&verts, &idx, s.atomPos(i), labelText(&tb, s, i, lab), scale, false, color);
         }
         try self.uploadQuads(m, verts.items, idx.items);
     }
@@ -409,7 +420,7 @@ pub const Labels = struct {
         defer verts.deinit(self.gpa);
         var idx: std.ArrayList(u32) = .empty;
         defer idx.deinit(self.gpa);
-        for (items) |it| try self.appendText(&verts, &idx, it.pos, it.text, scale, true);
+        for (items) |it| try self.appendText(&verts, &idx, it.pos, it.text, scale, true, 0);
         self.free.total = items.len;
         try self.uploadQuads(&self.free, verts.items, idx.items);
     }
