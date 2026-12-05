@@ -353,6 +353,7 @@ test {
     _ = @import("core/scene.zig");
     _ = @import("render/math.zig");
     _ = @import("render/camera.zig");
+    _ = @import("cmd/camera_path.zig");
     _ = @import("cmd/spec.zig");
     _ = @import("cmd/color.zig");
     _ = @import("core/schemes.zig");

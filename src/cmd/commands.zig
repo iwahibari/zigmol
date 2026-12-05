@@ -19,6 +19,7 @@ const scene_mod = @import("../core/scene.zig");
 const settings_mod = @import("../platform/settings.zig");
 const loader = @import("../io/loader.zig");
 const math = @import("../render/math.zig");
+const camera_path = @import("camera_path.zig");
 const log = @import("../log.zig");
 
 pub const all = [_]Command{
@@ -152,14 +153,25 @@ pub const all = [_]Command{
     },
     .{
         .name = "camera",
-        .summary = "Print or set the camera numerically (target, distance, rotation quaternion, field of view) so a view can be reproduced exactly",
-        .usage = "camera [target X Y Z] [distance D] [rotation X Y Z W] [fov DEG] | camera keyframe add|clear|list",
+        .summary = "Print or set the camera numerically, or build a camera path: timed segments of combined moves (turn, zoom, move, view, numeric camera) for `movie … path` and `camera path play`",
+        .usage = "camera [target X Y Z] [distance D] [rotation X Y Z W] [fov DEG] | camera path <moves…> [over SEC] [linear] | camera path play|list|clear | camera keyframe add|clear|list",
         .args = &.{
-            .{ .name = "key", .kind = .choice, .optional = true, .choices = &.{ "target", "distance", "rotation", "fov", "keyframe" }, .desc = "what to set (repeatable); with no arguments the current values are printed in the same form. keyframe add|clear|list keeps cameras for `movie keyframes`" },
+            .{ .name = "key", .kind = .choice, .optional = true, .choices = &.{ "target", "distance", "rotation", "fov", "path", "keyframe" }, .desc = "what to set (repeatable); with no arguments the current values are printed in the same form. `path` appends one segment: any of turn <x|y|z> DEG, zoom F, move <x|y|z> Å, view [center] [spec], here, target/distance/rotation/fov …, hold, then over SEC (default 2; 0 = jump) and linear (default eased). The moves of one segment happen together, from where the previous segment ended; `play` previews the path in the window, `list` / `clear` manage it. keyframe add = `path here`" },
             .{ .name = "value", .kind = .number, .optional = true, .desc = "numbers for that key: 3 for target (Å), 1 for distance (Å), 4 for rotation (x y z w), 1 for fov (degrees)" },
         },
-        .examples = &.{ "camera", "camera target 10.5 3.2 -4.0 distance 60", "camera rotation 0 0.7071 0 0.7071 fov 30", "camera keyframe add" },
+        .examples = &.{ "camera", "camera target 10.5 3.2 -4.0 distance 60", "camera rotation 0 0.7071 0 0.7071 fov 30", "camera path clear; camera path turn y 360 over 6 linear", "camera path view ligand zoom 1.3 over 3", "camera path turn x 20 move x 5 over 2; camera path hold over 1", "camera path play", "camera keyframe add" },
         .run = cmdCamera,
+    },
+    .{
+        .name = "move",
+        .summary = "Slide the camera along a screen axis by a distance in Å (x right, y up, z toward the viewer); the structure appears to move the other way",
+        .usage = "move <x|y|z> <angstroms>",
+        .args = &.{
+            .{ .name = "axis", .kind = .choice, .choices = &.{ "x", "y", "z" }, .desc = "screen axis" },
+            .{ .name = "distance", .kind = .number, .desc = "Å (negative for the other way)" },
+        },
+        .examples = &.{ "move x 5", "move y -3" },
+        .run = cmdMove,
     },
     .{
         .name = "zoom",
@@ -238,13 +250,13 @@ pub const all = [_]Command{
     },
     .{
         .name = "movie",
-        .summary = "Render an animation: trajectory frames and/or a camera move (turntable, rock, keyframes) to a .gif, .apng (no external tools), .mp4 (needs ffmpeg) or numbered PNGs",
-        .usage = "movie <out.gif|out.apng|out.mp4|dir> [turntable [DEG]] [rock [DEG]] [keyframes] [frames N] [from A] [to B] [step S] [fps F] [width W] [height H]",
+        .summary = "Render an animation: trajectory frames and/or a camera move (turntable, rock, or the camera path built with `camera path …`) to a .gif, .apng (no external tools), .mp4 (needs ffmpeg) or numbered PNGs",
+        .usage = "movie <out.gif|out.apng|out.mp4|dir> [turntable [DEG]] [rock [DEG]] [path] [frames N] [from A] [to B] [step S] [fps F] [width W] [height H]",
         .args = &.{
             .{ .name = "out", .kind = .path, .desc = "output: .gif or .apng (built in), .mp4 (ffmpeg), or a directory for frame_0001.png …" },
-            .{ .name = "options", .kind = .text, .optional = true, .desc = "turntable [degrees, default 360] rotates about the screen's vertical axis; rock [degrees, default 30] swings back and forth; keyframes eases through the cameras stored with `camera keyframe add`; frames N (default 72 / 48 / 60); from / to / step play trajectory frames (1-based); fps (default 30); width / height" },
+            .{ .name = "options", .kind = .text, .optional = true, .desc = "turntable [degrees, default 360] rotates about the screen's vertical axis; rock [degrees, default 30] swings back and forth; path plays the camera path from the current camera (its duration × fps frames; `keyframes` is the same); frames N overrides the count (default 72 / 48); from / to / step play trajectory frames (1-based); fps (default 30); width / height" },
         },
-        .examples = &.{ "movie turn.gif turntable", "movie rock.apng rock 40 frames 60", "movie fly.mp4 keyframes frames 120 fps 30 width 1280", "movie run.mp4 from 1 to 100 step 2", "movie frames/" },
+        .examples = &.{ "movie turn.gif turntable", "movie rock.apng rock 40 frames 60", "camera path view ligand zoom 1.4 over 3; camera path turn y 180 over 4; movie fly.mp4 path fps 30 width 1280", "movie run.mp4 from 1 to 100 step 2", "movie frames/" },
         .undoable = false,
         .run = cmdMovie,
     },
@@ -639,30 +651,10 @@ fn cmdPlay(ctx: *Context, args: *Args) RunError!Result {
     return ctx.ok(0, "stopped at frame {d} / {d}", .{ eng.currentFrame() + 1, n });
 }
 
-/// Camera eased through `keys` at position `u01` in [0, 1] (smoothstep per segment,
-/// slerp for the orientation, geometric interpolation of the distance).
-fn interpCamera(keys: []const Camera, pos: f32) Camera {
-    const segs = keys.len - 1;
-    const u = @min(@max(pos, 0), 1) * @as(f32, @floatFromInt(segs));
-    var k: usize = @intFromFloat(@floor(u));
-    if (k >= segs) k = segs - 1;
-    var t = u - @as(f32, @floatFromInt(k));
-    t = t * t * (3 - 2 * t);
-    const a = keys[k];
-    const b = keys[k + 1];
-    var c = a;
-    c.target = math.lerp3(a.target, b.target, t);
-    c.distance = @exp(std.math.lerp(@log(a.distance), @log(b.distance), t));
-    c.rot = math.Quat.slerp(a.rot, b.rot, t);
-    c.fov_y = std.math.lerp(a.fov_y, b.fov_y, t);
-    c.scene_radius = @max(a.scene_radius, b.scene_radius);
-    return c;
-}
-
 fn cmdMovie(ctx: *Context, args: *Args) RunError!Result {
     const eng = ctx.engine;
     try ctx.requireModels();
-    const usage_text = "usage: movie <out.gif|out.apng|out.mp4|dir> [turntable [DEG]] [rock [DEG]] [keyframes] [frames N] [from A] [to B] [step S] [fps F] [width W] [height H]";
+    const usage_text = "usage: movie <out.gif|out.apng|out.mp4|dir> [turntable [DEG]] [rock [DEG]] [path] [frames N] [from A] [to B] [step S] [fps F] [width W] [height H]";
     const out = args.next() orelse return ctx.fail(null, "{s}", .{usage_text});
     if (out.text.len >= 400) return ctx.fail(out.pos, "path too long", .{});
     const extra = std.mem.trim(u8, args.line[args.i..], " \t");
@@ -674,12 +666,12 @@ fn cmdMovie(ctx: *Context, args: *Args) RunError!Result {
     var width: u32 = 0;
     var height: u32 = 0;
     var frames: usize = 0;
-    const Anim = enum { none, turntable, rock, keyframes };
+    const Anim = enum { none, turntable, rock, path };
     var anim: Anim = .none;
     var degrees: f32 = 360;
     while (args.next()) |tok| {
-        if (std.mem.eql(u8, tok.text, "keyframes")) {
-            anim = .keyframes;
+        if (std.mem.eql(u8, tok.text, "path") or std.mem.eql(u8, tok.text, "keyframes")) {
+            anim = .path;
             continue;
         }
         if (std.mem.eql(u8, tok.text, "turntable") or std.mem.eql(u8, tok.text, "rock")) {
@@ -709,7 +701,7 @@ fn cmdMovie(ctx: *Context, args: *Args) RunError!Result {
         } else if (std.mem.eql(u8, tok.text, "frames")) {
             frames = num;
         } else {
-            return ctx.failUnknown(tok, "movie option", spec.closest(tok.text, &.{ "turntable", "rock", "keyframes", "frames", "from", "to", "step", "fps", "width", "height" }, 2));
+            return ctx.failUnknown(tok, "movie option", spec.closest(tok.text, &.{ "turntable", "rock", "path", "frames", "from", "to", "step", "fps", "width", "height" }, 2));
         }
     }
     const traj = from != 0 or to != 0 or (anim == .none and n > 1);
@@ -719,15 +711,20 @@ fn cmdMovie(ctx: *Context, args: *Args) RunError!Result {
         if (from < 1 or to > n or from > to) return ctx.fail(null, "frames must satisfy 1 <= from <= to <= {d}", .{n});
         if (step < 1) return ctx.fail(null, "step must be at least 1", .{});
     } else if (anim == .none) {
-        return ctx.fail(null, "nothing to animate: the model has one frame; add turntable, rock or keyframes", .{});
+        return ctx.fail(null, "nothing to animate: the model has one frame; add turntable, rock or path", .{});
     }
     if (fps < 1 or fps > 240) return ctx.fail(null, "fps must be between 1 and 240", .{});
-    const keys = eng.s.keyframes.items;
-    if (anim == .keyframes and keys.len < 2) return ctx.fail(null, "movie keyframes needs at least 2 keyframes (camera keyframe add)", .{});
+    const path = eng.s.path.items;
+    const path_secs = camera_path.duration(path);
+    if (anim == .path) {
+        if (path.len == 0) return ctx.fail(null, "the camera path is empty: add segments with `camera path …` (or `camera keyframe add`)", .{});
+        if (!(path_secs > 0)) return ctx.fail(null, "the camera path has no duration (every segment is a jump): give a segment `over <seconds>`", .{});
+    }
     var count: usize = if (traj) (to - from) / step + 1 else if (frames > 0) frames else switch (anim) {
         .turntable => 72,
         .rock => 48,
-        else => 60,
+        .path => @max(2, @as(usize, @intFromFloat(@round(path_secs * @as(f32, @floatFromInt(fps)))))),
+        .none => 60,
     };
     if (traj and frames > 0) count = @min(count, frames);
     if (count < 1 or count > 100_000) return ctx.fail(null, "frames must be between 1 and 100000", .{});
@@ -765,7 +762,7 @@ fn cmdMovie(ctx: *Context, args: *Args) RunError!Result {
                 c.turn(1, std.math.degreesToRadians(degrees / 2 * @sin(2 * std.math.pi * fi / fc)));
                 req.camera = c;
             },
-            .keyframes => req.camera = interpCamera(keys, if (count > 1) fi / (fc - 1) else 0),
+            .path => req.camera = camera_path.sample(path, base, if (count > 1) path_secs * fi / (fc - 1) else path_secs),
         }
         if (!to_encoder) {
             const p = std.fmt.bufPrint(&req.path_buf, "{s}/frame_{d:0>4}.png", .{ dir, i + 1 }) catch return ctx.fail(out.pos, "path too long", .{});
@@ -1099,32 +1096,163 @@ fn cmdTurn(ctx: *Context, args: *Args) RunError!Result {
     if (args.next()) |tok| deg = std.fmt.parseFloat(f32, tok.text) catch return ctx.fail(tok.pos, "expected an angle in degrees, got '{s}'", .{tok.text});
     try ctx.rejectExtra(args);
     ctx.beginCamera();
-    ctx.scene().camera.turn(axis, std.math.degreesToRadians(deg));
+    const rad = std.math.degreesToRadians(deg);
+    ctx.scene().camera.turn(axis, rad);
+    ctx.engine.anim_hint = .{ .turn = .{ .axis = axis, .angle = rad } }; // the window turns the long way too
     ctx.redraw();
     return ctx.ok(0, "turned {s} {d:.0}°", .{ axis_tok.text, deg });
 }
 
+const max_path_segments = 64;
+
+/// `camera path …`: append a segment, or play / list / clear the path. A segment's absolute
+/// part (view, here, target …) is computed from where the path ends so far, so segments chain.
+fn cmdCameraPath(ctx: *Context, args: *Args) RunError!Result {
+    const eng = ctx.engine;
+    const path = &eng.s.path;
+    const cam = ctx.scene().camera;
+    if (args.peek()) |tok| {
+        if (std.mem.eql(u8, tok.text, "clear")) {
+            _ = args.next();
+            try ctx.rejectExtra(args);
+            path.clearRetainingCapacity();
+            return ctx.ok(0, "camera path cleared", .{});
+        }
+        if (std.mem.eql(u8, tok.text, "list")) {
+            _ = args.next();
+            try ctx.rejectExtra(args);
+            var aw: std.Io.Writer.Allocating = .init(ctx.arena);
+            aw.writer.print("camera path: {d} segment(s), {d:.1} s", .{ path.items.len, camera_path.duration(path.items) }) catch return error.OutOfMemory;
+            for (path.items, 0..) |*seg, i| {
+                aw.writer.print("\n{d}:", .{i + 1}) catch return error.OutOfMemory;
+                camera_path.Describe.write(&aw.writer, seg) catch return error.OutOfMemory;
+            }
+            return .{ .message = aw.written() };
+        }
+        if (std.mem.eql(u8, tok.text, "play")) {
+            _ = args.next();
+            try ctx.rejectExtra(args);
+            if (path.items.len == 0) return ctx.fail(tok.pos, "the camera path is empty: add segments with `camera path …`", .{});
+            ctx.beginCamera();
+            ctx.scene().camera = camera_path.endCamera(path.items, cam);
+            eng.anim_hint = .path;
+            ctx.redraw();
+            const secs = camera_path.duration(path.items);
+            if (eng.animate_camera) return ctx.ok(0, "playing the camera path ({d:.1} s)", .{secs});
+            return ctx.ok(0, "camera moved to the end of the path ({d:.1} s; the window plays it when one is open)", .{secs});
+        }
+    }
+    if (path.items.len >= max_path_segments) return ctx.fail(null, "at most {d} path segments", .{max_path_segments});
+    // the segment starts where the path ends (from the current camera)
+    const start = camera_path.endCamera(path.items, cam);
+    var seg: camera_path.Segment = .{};
+    var goal: ?Camera = null;
+    var over: ?f32 = null;
+    var hold = false;
+    const words = &.{ "turn", "zoom", "move", "view", "here", "target", "distance", "rotation", "fov", "hold", "over", "linear", "smooth", "play", "list", "clear" };
+    while (args.next()) |tok| {
+        const t = tok.text;
+        if (std.mem.eql(u8, t, "over")) {
+            const v = args.next() orelse return ctx.fail(args.i, "expected seconds after 'over'", .{});
+            const secs = std.fmt.parseFloat(f32, v.text) catch return ctx.fail(v.pos, "expected seconds, got '{s}'", .{v.text});
+            if (!(secs >= 0 and secs <= 600)) return ctx.fail(v.pos, "over: seconds must be between 0 and 600", .{});
+            over = secs;
+        } else if (std.mem.eql(u8, t, "linear")) {
+            seg.ease = .linear;
+        } else if (std.mem.eql(u8, t, "smooth")) {
+            seg.ease = .smooth;
+        } else if (std.mem.eql(u8, t, "hold")) {
+            hold = true;
+        } else if (std.mem.eql(u8, t, "here")) {
+            goal = cam;
+        } else if (std.mem.eql(u8, t, "turn") or std.mem.eql(u8, t, "move")) {
+            const ax = args.next() orelse return ctx.fail(args.i, "{s}: expected an axis (x, y or z)", .{t});
+            const axis: u2 = if (std.mem.eql(u8, ax.text, "x")) 0 else if (std.mem.eql(u8, ax.text, "y")) 1 else if (std.mem.eql(u8, ax.text, "z")) 2 else return ctx.fail(ax.pos, "{s}: axis must be x, y or z", .{t});
+            const v = args.next() orelse return ctx.fail(args.i, "{s} {s}: expected a number", .{ t, ax.text });
+            const num = std.fmt.parseFloat(f32, v.text) catch return ctx.fail(v.pos, "expected a number, got '{s}'", .{v.text});
+            if (!std.math.isFinite(num)) return ctx.fail(v.pos, "{s}: not a finite number", .{t});
+            const mv: camera_path.Move = if (t[0] == 't') .{ .turn = .{ .axis = axis, .angle = std.math.degreesToRadians(num) } } else .{ .move = .{ .axis = axis, .dist = num } };
+            if (!seg.addMove(mv)) return ctx.fail(tok.pos, "at most {d} moves in one segment", .{camera_path.max_moves});
+        } else if (std.mem.eql(u8, t, "zoom")) {
+            const v = args.next() orelse return ctx.fail(args.i, "zoom: expected a factor", .{});
+            const f = std.fmt.parseFloat(f32, v.text) catch return ctx.fail(v.pos, "expected a zoom factor, got '{s}'", .{v.text});
+            if (!(f > 0 and std.math.isFinite(f))) return ctx.fail(v.pos, "zoom factor must be positive", .{});
+            if (!seg.addMove(.{ .zoom = f })) return ctx.fail(tok.pos, "at most {d} moves in one segment", .{camera_path.max_moves});
+        } else if (std.mem.eql(u8, t, "view")) {
+            try ctx.requireModels();
+            var center_only = false;
+            if (args.peek()) |nt| if (std.mem.eql(u8, nt.text, "center")) {
+                center_only = true;
+                _ = args.next();
+            };
+            const set = (try ctx.parseSpec(args)) orelse try spec.Set.initFull(ctx.arena, ctx.models());
+            const b = setBounds(ctx, set) orelse return ctx.fail(tok.pos, "view: no atoms match", .{});
+            var g = goal orelse start;
+            if (center_only) {
+                g.target = b.center;
+            } else {
+                const whole = ctx.scene().boundingSphere();
+                g.fit(b.center, @max(b.radius, 2.0));
+                g.scene_radius = @max(g.scene_radius, whole.radius + math.length(whole.center - b.center));
+            }
+            goal = g;
+        } else if (std.mem.eql(u8, t, "target") or std.mem.eql(u8, t, "distance") or std.mem.eql(u8, t, "rotation") or std.mem.eql(u8, t, "fov")) {
+            var g = goal orelse start;
+            const n: usize = if (t[0] == 't') 3 else if (t[0] == 'r') 4 else 1;
+            var vals: [4]f32 = undefined;
+            for (vals[0..n]) |*v| {
+                const nt = args.next() orelse return ctx.fail(args.i, "{s}: expected {d} number(s)", .{ t, n });
+                v.* = std.fmt.parseFloat(f32, nt.text) catch return ctx.fail(nt.pos, "expected a number, got '{s}'", .{nt.text});
+                if (!std.math.isFinite(v.*)) return ctx.fail(nt.pos, "{s}: not a finite number", .{t});
+            }
+            if (t[0] == 't') {
+                g.target = .{ vals[0], vals[1], vals[2] };
+            } else if (t[0] == 'd') {
+                if (!(vals[0] > 0)) return ctx.fail(tok.pos, "distance must be positive", .{});
+                g.distance = vals[0];
+            } else if (t[0] == 'r') {
+                const len = @sqrt(vals[0] * vals[0] + vals[1] * vals[1] + vals[2] * vals[2] + vals[3] * vals[3]);
+                if (!(len > 1e-6)) return ctx.fail(tok.pos, "rotation: the quaternion must not be zero", .{});
+                g.rot = (math.Quat{ .x = vals[0], .y = vals[1], .z = vals[2], .w = vals[3] }).normalized();
+            } else {
+                if (!(vals[0] > 0 and vals[0] < 179)) return ctx.fail(tok.pos, "fov must be between 0 and 179 degrees", .{});
+                g.fov_y = std.math.degreesToRadians(vals[0]);
+            }
+            goal = g;
+        } else {
+            return ctx.failUnknown(tok, "camera path word", spec.closest(t, words, 2));
+        }
+    }
+    seg.goal = goal;
+    if (seg.isHold() and !hold and over == null) return ctx.fail(null, "camera path: nothing to do — add turn / zoom / move / view / here / target …, or `hold over <seconds>`", .{});
+    // a lone absolute camera at the start of the path is where the movie begins: a jump
+    const first_key = path.items.len == 0 and goal != null and seg.n_moves == 0;
+    seg.duration = over orelse (if (first_key) 0 else 2);
+    path.append(eng.gpa, seg) catch return error.OutOfMemory;
+    var aw: std.Io.Writer.Allocating = .init(ctx.arena);
+    aw.writer.print("camera path segment {d}:", .{path.items.len}) catch return error.OutOfMemory;
+    camera_path.Describe.write(&aw.writer, &seg) catch return error.OutOfMemory;
+    aw.writer.print(" (path {d:.1} s)", .{camera_path.duration(path.items)}) catch return error.OutOfMemory;
+    return .{ .message = aw.written() };
+}
+
 fn cmdCamera(ctx: *Context, args: *Args) RunError!Result {
     const cam = &ctx.scene().camera;
+    if (args.peek()) |tok| if (std.mem.eql(u8, tok.text, "path")) {
+        _ = args.next();
+        return cmdCameraPath(ctx, args);
+    };
     if (args.peek()) |tok| if (std.mem.eql(u8, tok.text, "keyframe")) {
         _ = args.next();
         const sub = args.next() orelse return ctx.fail(args.i, "usage: camera keyframe add|clear|list", .{});
         try ctx.rejectExtra(args);
-        const keys = &ctx.engine.s.keyframes;
         if (std.mem.eql(u8, sub.text, "add")) {
-            if (keys.items.len >= 64) return ctx.fail(sub.pos, "at most 64 keyframes", .{});
-            keys.append(ctx.engine.gpa, cam.*) catch return error.OutOfMemory;
-            return ctx.ok(0, "keyframe {d} added ({d} total)", .{ keys.items.len, keys.items.len });
+            var sub_args: Args = .{ .line = "here", .i = 0 };
+            return cmdCameraPath(ctx, &sub_args);
         }
-        if (std.mem.eql(u8, sub.text, "clear")) {
-            keys.clearRetainingCapacity();
-            return ctx.ok(0, "keyframes cleared", .{});
-        }
-        if (std.mem.eql(u8, sub.text, "list")) {
-            var aw: std.Io.Writer.Allocating = .init(ctx.arena);
-            aw.writer.print("{d} keyframe(s)", .{keys.items.len}) catch return error.OutOfMemory;
-            for (keys.items, 0..) |k, i| aw.writer.print("\n{d}: camera target {d:.3} {d:.3} {d:.3} distance {d:.3} rotation {d:.5} {d:.5} {d:.5} {d:.5} fov {d:.2}", .{ i + 1, k.target[0], k.target[1], k.target[2], k.distance, k.rot.x, k.rot.y, k.rot.z, k.rot.w, std.math.radiansToDegrees(k.fov_y) }) catch return error.OutOfMemory;
-            return .{ .message = aw.written() };
+        if (std.mem.eql(u8, sub.text, "clear") or std.mem.eql(u8, sub.text, "list")) {
+            var sub_args: Args = .{ .line = sub.text, .i = 0 };
+            return cmdCameraPath(ctx, &sub_args);
         }
         return ctx.failUnknown(sub, "camera keyframe subcommand", spec.closest(sub.text, &.{ "add", "clear", "list" }, 2));
     };
@@ -1135,7 +1263,7 @@ fn cmdCamera(ctx: *Context, args: *Args) RunError!Result {
     }
     ctx.beginCamera();
     while (args.next()) |key| {
-        const n: usize = if (std.mem.eql(u8, key.text, "target")) 3 else if (std.mem.eql(u8, key.text, "distance")) 1 else if (std.mem.eql(u8, key.text, "rotation")) 4 else if (std.mem.eql(u8, key.text, "fov")) 1 else return ctx.failUnknown(key, "camera key", spec.closest(key.text, &.{ "target", "distance", "rotation", "fov" }, 2));
+        const n: usize = if (std.mem.eql(u8, key.text, "target")) 3 else if (std.mem.eql(u8, key.text, "distance")) 1 else if (std.mem.eql(u8, key.text, "rotation")) 4 else if (std.mem.eql(u8, key.text, "fov")) 1 else return ctx.failUnknown(key, "camera key", spec.closest(key.text, &.{ "target", "distance", "rotation", "fov", "path", "keyframe" }, 2));
         var vals: [4]f32 = undefined;
         for (vals[0..n]) |*v| {
             const t = args.next() orelse return ctx.fail(args.i, "camera {s}: expected {d} number(s)", .{ key.text, n });
@@ -1169,6 +1297,21 @@ fn cmdZoom(ctx: *Context, args: *Args) RunError!Result {
     ctx.scene().camera.zoom(1.0 / f);
     ctx.redraw();
     return ctx.ok(0, "zoom ×{d}", .{f});
+}
+
+fn cmdMove(ctx: *Context, args: *Args) RunError!Result {
+    const axis_tok = args.next() orelse return ctx.fail(null, "usage: move <x|y|z> <angstroms>", .{});
+    const axis: u2 = if (std.mem.eql(u8, axis_tok.text, "x")) 0 else if (std.mem.eql(u8, axis_tok.text, "y")) 1 else if (std.mem.eql(u8, axis_tok.text, "z")) 2 else return ctx.fail(axis_tok.pos, "axis must be x, y or z", .{});
+    const tok = args.next() orelse return ctx.fail(args.i, "move {s}: expected a distance in Å", .{axis_tok.text});
+    const dist = std.fmt.parseFloat(f32, tok.text) catch return ctx.fail(tok.pos, "expected a distance, got '{s}'", .{tok.text});
+    if (!std.math.isFinite(dist)) return ctx.fail(tok.pos, "move: not a finite number", .{});
+    try ctx.rejectExtra(args);
+    ctx.beginCamera();
+    var seg: camera_path.Segment = .{};
+    _ = seg.addMove(.{ .move = .{ .axis = axis, .dist = dist } });
+    ctx.scene().camera = seg.end(ctx.scene().camera);
+    ctx.redraw();
+    return ctx.ok(0, "moved {s} {d:.1} Å", .{ axis_tok.text, dist });
 }
 
 fn cmdSet(ctx: *Context, args: *Args) RunError!Result {
@@ -1396,7 +1539,7 @@ pub fn writeScript(ctx: *Context, w: *std.Io.Writer) !usize {
     try w.writeAll("# zigmol script (replay: zigmol --headless --script this_file, or `open this_file`)\n");
     const n = try eng.writeScript(w);
     if (eng.scene.models.items.len > 0) {
-        const cam = eng.scene.camera;
+        const cam = eng.logicalCamera();
         try w.print("camera target {d:.3} {d:.3} {d:.3} distance {d:.3} rotation {d:.5} {d:.5} {d:.5} {d:.5} fov {d:.2}\n", .{ cam.target[0], cam.target[1], cam.target[2], cam.distance, cam.rot.x, cam.rot.y, cam.rot.z, cam.rot.w, std.math.radiansToDegrees(cam.fov_y) });
         if (cam.ortho) try w.writeAll("set projection orthographic\n");
     }

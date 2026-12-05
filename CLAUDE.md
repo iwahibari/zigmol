@@ -35,11 +35,14 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   `movie` は undo 対象外。再生は engine.tickPlayback（app.frame が毎フレーム呼ぶ）、補間は app.lerp_buf（確保は 1 回）、
   座標が変わると renderer.updateCoords（位置と cartoon メッシュ）。surface は再生中は作り直さない。movie は SaveRequest.frame
   付きの連番 PNG、.mp4 なら ffmpeg を起動（engine.pending_movies → app.encodeMovie）。UI は layout.drawTransport（情報行の右）。
-  カメラの動画（`movie out.gif turntable [deg] | rock [deg] | keyframes [frames N]`）は SaveRequest.camera に 1 フレームずつ
+  カメラの動画（`movie out.gif turntable [deg] | rock [deg] | path [frames N]`）は SaveRequest.camera に 1 フレームずつ
   カメラを積み、app.flushSaves が描画後に元のカメラへ戻す。`save` / `movie` を積んだ文の直後に engine.flush_hook（app.flushSaves）が
   呼ばれるので、1 行の後の文は前の出力に混ざらない（`movie a.gif turntable; color red; movie b.gif rock` で別の絵になる。
-  テストはフックを付けず pending_saves を見る）。keyframes は `camera keyframe add|clear|list`（engine.s.keyframes）を
-  区間ごとに smoothstep＋slerp（math.Quat.slerp、commands.interpCamera）で補間。.gif / .apng は外部ツールなしで
+  テストはフックを付けず pending_saves を見る）。カメラパス（src/cmd/camera_path.zig、engine.s.path）は `camera path <moves…>
+  [over 秒] [linear]` で 1 区間ずつ積む: 区間は前の区間の終わりから始まり、絶対的な目標（view / here / target …）へ
+  lerp・対数 lerp・slerp で寄せた上に相対移動（turn / zoom / move）を進捗に比例して重ねる（turn y 360 が一周になる）。
+  `movie … path` は duration × fps 枚（frames N で上書き）、`camera path play` は窓で再生、`camera keyframe add` は
+  `camera path here` の別名（最初は over 0 のジャンプ）。.gif / .apng は外部ツールなしで
   src/io/gif.zig（フレームごとの median cut 256 色＋LZW）/ src/io/apng.zig（IDAT＋fdAT）が組み立てる（SaveRequest.movie が
   pending_movies の添字。1 行に最大 8 本）。トラジェクトリの from/to と組み合わせると再生しながらカメラが動く。
   フィクスチャは tests/fixtures/ala2.*（mdtraj の 22 原子 × 501 フレーム）。ベンチは `--bench --bench-frames 100`。
@@ -276,6 +279,12 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   モデルの surface（Model.surf_alpha、updateColors で判定）は G バッファに描かず、合成後のオーバーレイパスで
   mol_renderer.drawTransparent が背面（cull front）→前面（cull back）の順に fs_mesh_alpha でブレンドする（深度書き込みなし、
   AO・輪郭・影は掛からない）。球・棒は不透明のまま。
+- カメラの遷移: コマンドは常に論理カメラ（scene.camera）を書く。窓があるとき（engine.animate_camera、--frames / --ask / --bench では
+  off）engine.run が文ごとに settleCamera を呼び、カメラが変わっていれば表示中のカメラから新しいカメラへの 1 区間
+  （camera_path.transitionDuration、`turn` は anim_hint で角度どおり、`camera path play` はパス全体）を engine.s.anim に置き、
+  scene.camera を表示中の値に戻す。app.frame の engine.tickCamera が毎フレーム補間値を書き、終わると論理カメラに戻る。
+  文の実行中・save / movie の描画中・ツール（get_view / render_to_file / capture_view / check_framing、engine.logicalCamera）は
+  論理カメラを見る。マウス操作は cancelCameraAnim で遷移を止める（表示中のカメラが論理カメラになる）。
 - terminal タブのシェルに入力できるのはユーザーのキー入力だけ（LLM・プラグイン・コマンドからは書き込まない）。
 - 依存ライブラリを追加する前に必ず確認を取る。
 

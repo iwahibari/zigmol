@@ -422,6 +422,8 @@ pub const App = struct {
             self.state.right_open = true;
             self.chat.send(q, aw.written()) catch |e| log.err("chat: {s}", .{@errorName(e)});
         }
+        // camera commands ease the view in interactive runs (not in screenshot / transcript tests)
+        self.engine.animate_camera = !opts.headless and opts.frames == 0 and opts.ask == null and !opts.bench;
         if (!opts.headless and Window.isWayland()) {
             const ok = self.window.imeInit(opts.debug_window);
             log.info("ime: wayland text-input v3 {s}", .{if (ok) "connected" else "not offered by the compositor (Japanese input needs --platform x11)"});
@@ -497,6 +499,9 @@ pub const App = struct {
     /// check_framing: the id buffer of the view as drawn now, with the matrices that placed it.
     fn framingForTools(ctx: ?*anyopaque, gpa: std.mem.Allocator) anyerror!tools.PickFrame {
         const self: *App = @ptrCast(@alignCast(ctx));
+        const cam_shown = self.scene.camera;
+        defer self.scene.camera = cam_shown;
+        self.scene.camera = self.engine.logicalCamera();
         try self.syncRenderer();
         self.waitSurfaces();
         self.waitCartoons();
@@ -524,6 +529,9 @@ pub const App = struct {
         if (path.len > req.path_buf.len) return error.NameTooLong;
         @memcpy(req.path_buf[0..path.len], path);
         req.path_len = path.len;
+        const cam_shown = self.scene.camera;
+        defer self.scene.camera = cam_shown;
+        self.scene.camera = self.engine.logicalCamera();
         try self.saveImage(req);
     }
 
@@ -565,6 +573,9 @@ pub const App = struct {
 
     fn captureForTools(ctx: ?*anyopaque, gpa: std.mem.Allocator, w: u32, h: u32) anyerror!png.Image {
         const self: *App = @ptrCast(@alignCast(ctx));
+        const cam_shown = self.scene.camera;
+        defer self.scene.camera = cam_shown;
+        self.scene.camera = self.engine.logicalCamera();
         const img = try self.renderImage(w, h, false, 1);
         _ = gpa;
         return .{ .width = img.width, .height = img.height, .rgba = img.rgba };
@@ -887,6 +898,10 @@ pub const App = struct {
     fn flushSaves(self: *App) void {
         if (self.engine.pending_saves.items.len == 0 and self.engine.pending_movies.items.len == 0) return;
         const restore = self.engine.currentFrame();
+        // files show where the camera is going, not the frame of a transition in flight
+        const cam_shown = self.scene.camera;
+        defer self.scene.camera = cam_shown;
+        self.scene.camera = self.engine.logicalCamera();
         const cam_restore = self.scene.camera;
         var switched = false;
         var cam_switched = false;
@@ -1678,7 +1693,10 @@ pub const App = struct {
             }
             changed = true;
         }
-        if (changed) self.pending_frames = @max(self.pending_frames, 2);
+        if (changed) {
+            self.engine.cancelCameraAnim(); // the mouse took over: the view stays where it is
+            self.pending_frames = @max(self.pending_frames, 2);
+        }
     }
 
     /// Hover in the 3D view: pick what is under the pointer (once per pointer move) and describe it.
@@ -1767,6 +1785,7 @@ pub const App = struct {
         self.last_frame_time = now;
         if (dt > 0 and dt < 1) self.fps = self.fps * 0.9 + @as(f32, @floatCast(1.0 / dt)) * 0.1;
         if (self.engine.tickPlayback(if (dt > 0 and dt < 1) dt else 1.0 / 60.0)) self.pending_frames = @max(self.pending_frames, 2);
+        if (self.engine.tickCamera(if (dt > 0 and dt < 1) dt else 1.0 / 60.0)) self.pending_frames = @max(self.pending_frames, 2);
         self.startLoads();
         self.collectLoads();
         if (now - self.rss_checked_at > 1.0) {

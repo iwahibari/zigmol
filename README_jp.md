@@ -19,6 +19,7 @@ English: [README.md](README.md)
 - 選択中心の操作: `select` してから `color` / `show` / `label`
 - 解析: 距離・角度、水素結合、接触、重ね合わせ、SASA
 - トラジェクトリ（DCD・XTC・NetCDF）の再生
+- カメラパス: 回転・ズーム・移動・view を組み合わせた時間付きの区間を積んで動画にする・窓で再生する。カメラ操作はいつも今の構図からなめらかに動く
 - 書き出し: 画像、GIF / APNG / MP4 の動画、対話的な HTML、セッション、コマンドスクリプト
 - チャット（Claude、OpenAI 互換、GitHub Copilot、Claude Code）とエージェント向け MCP サーバー
 - WASM プラグイン

@@ -199,7 +199,7 @@ terminalタブはOS既定のシェルを読み込んだ端末とする。zigmol�
 | `color` | `color /A red` 、 `color sel #ffaa00` 、 `color bychain` 、 `color bfactor` | 単色または配色スキーム（bychain / byhetero / bfactor / hydrophobic / electrostatic / rainbow） |
 | `label` | `label sel residues` 、 `label off` | 残基・原子ラベル |
 | `renumber` | `renumber /A +10` 、 `renumber /B start 1` | 鎖単位で残基番号をずらす・起点を指定する（undo 可） |
-| `view` / `turn` / `zoom` | `view ligand` 、 `turn y 90` | カメラ操作 |
+| `view` / `turn` / `zoom` / `move` / `camera` | `view ligand` 、 `turn y 90` 、 `move x 5` 、 `camera path turn y 180 zoom 1.4 over 4` | カメラ操作。窓では現在の構図からなめらかに遷移する。`camera path` は回転・ズーム・移動・view を組み合わせた時間付きの区間を積み、`movie … path` で録画、`camera path play` で再生 |
 | `preset` | `preset 2` 、 `preset save 5` | 表示プリセットの適用・保存 |
 | `set` | `set bg white` 、 `set outline on` | 背景や描画設定 |
 | `measure` | `measure distance @CA@CB` 、 `measure sasa ligand` | 距離・角度、SASA（zsasa ライブラリ: ProtOr 半径の Shrake–Rupley、探針 1.4 Å）（M6） |

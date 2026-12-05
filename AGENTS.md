@@ -24,7 +24,7 @@ figure look: white background, outline, ambient occlusion, shadows, quality high
 | `describe_model` | Sequence and secondary structure per chain, ligands, numbering, B-factor range. |
 | `query` | Residues matched by a specifier (check a selection before acting on it). |
 | `get_measurements` | Distances / angles / hydrogen bonds drawn in the view and the analysis tables as rows. |
-| `get_view` / `set_view` | Camera as numbers (target, distance, rotation, fov). `get_view.command` is a `camera …` line that reproduces the view exactly. |
+| `get_view` / `set_view` | Camera as numbers (target, distance, rotation, fov). `get_view.command` is a `camera …` line that reproduces the view exactly. In the window every camera change (`view`, `turn`, `zoom`, `move`, `camera`, set_view) eases from the current view; files and get_view always see the destination. |
 | `render_to_file` | The figure itself: PNG at any size, transparent background, supersampling. Refuses to overwrite unless `overwrite: true`; `thumbnail: true` returns a small preview inline. |
 
 Where files go: when zigmol has a window, `save x.png`, `movie x.gif` and `render_to_file` with a
@@ -41,7 +41,7 @@ given. Headless runs write at once.
 | `get_command_help` | Exact syntax of any command (the registry is the source of truth). |
 
 MCP clients also get **prompts** (`binding_site_figure`, `confidence_figure`, `superposition`,
-`turntable_movie`, `explain_structure`: Claude Code lists them as slash commands) and **resources**
+`turntable_movie`, `flythrough_movie`, `explain_structure`: Claude Code lists them as slash commands) and **resources**
 (`zigmol://scene`, `zigmol://log`, `zigmol://script`, `zigmol://view`, `zigmol://guide`). A
 `run_commands` call that renders a movie reports its frames as `notifications/progress` when the
 request carries `_meta.progressToken`.
@@ -95,15 +95,35 @@ view ligand
 
 Nucleic acids: `open 1bna` draws base slabs automatically; `color bychain` separates the strands.
 
-Trajectory movie or a camera animation:
+Trajectory movie or a simple camera animation:
 
 ```
 open tests/fixtures/ala2.pdb; open tests/fixtures/ala2.xtc    # topology, then its trajectory
 movie run.gif from 1 to 300 step 3 fps 30 width 320          # .mp4 needs ffmpeg; GIF / APNG need no tool
 movie turn.gif turntable frames 72
-camera keyframe add; view :1; camera keyframe add
-movie fly.apng keyframes frames 30
 ```
+
+Camera moves: `turn y 90` (screen axis), `zoom 1.5`, `move x 5` (slide the camera, Å, screen axes),
+`view ligand`, `camera …` (numbers). A complex move or a flythrough is a **camera path**: timed
+segments, each starting where the previous one ended; the moves of one segment happen together,
+relative moves (turn / zoom / move) keep their direction and size (so `turn y 360` is a full turn),
+absolute ones (view / here / target …) are eased toward. `movie … path` renders it from the current
+camera (duration × fps frames), `camera path play` previews it in the window:
+
+```
+open tests/fixtures/1crn.pdb; preset 1
+camera path view over 0                          # start framed on everything (over 0 = a jump)
+camera path turn y 180 zoom 1.4 over 4 linear    # half a turn while zooming in, at constant speed
+camera path view :1-10 move x 3 over 2           # ease onto residues 1-10 while sliding right
+camera path hold over 1
+camera path list                                 # the segments and the total time
+movie fly.gif path fps 30 width 640              # 7 s × 30 fps = 210 frames; `frames N` overrides
+camera path play
+camera path clear
+```
+
+`camera keyframe add` is the shorthand `camera path here` (the first one starts the path, later
+ones take 2 s each).
 
 Several shots in one line are fine: `save` and `movie` render at their place in the line, so
 `movie a.gif turntable; color /A red; movie b.gif rock` gives two different shots. Captions and

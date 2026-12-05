@@ -789,7 +789,7 @@ fn numberOf(v: std.json.Value) ?f64 {
 
 fn writeView(js: *std.json.Stringify, host: Host) !void {
     const scene = host.scene;
-    const cam = scene.camera;
+    const cam = host.engine.logicalCamera(); // the end of a running transition, not the frame in flight
     try js.beginObject();
     try js.objectField("target");
     try js.write([3]f32{ cam.target[0], cam.target[1], cam.target[2] });

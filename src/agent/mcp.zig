@@ -46,6 +46,12 @@ pub const prompts = [_]Prompt{
         .template = "Open {structure} in zigmol, style it (`preset 2; hide solvent`, chains by `color bychain`), then `movie {output} turntable frames 90 width 960`. Tell me where the file is and how long it took.",
     },
     .{
+        .name = "flythrough_movie",
+        .description = "A flythrough movie: a camera path that starts on the whole structure, turns and zooms onto a target, lingers, and pulls back",
+        .args = &.{ .{ .name = "structure", .description = "PDB id, af:ACC or a file path" }, .{ .name = "target", .description = "specifier to fly to (default: ligand)", .required = false }, .{ .name = "output", .description = "movie path (.gif, .apng or .mp4; default: fly.mp4)", .required = false } },
+        .template = "Open {structure} in zigmol, style it (`preset 2; hide solvent; color protein lightgray; color {target} byelement; glow {target}`), then build a camera path: `camera path clear; camera path view over 0; camera path turn y 180 view {target} zoom 1.3 over 4; camera path hold over 1; camera path turn y 60 view over 3`. Check it with `camera path list`, preview with `camera path play` if a window is open, render `movie {output} path fps 30 width 960` and tell me where the file is.",
+    },
+    .{
         .name = "explain_structure",
         .description = "A short explanation of a structure with figures: overview, chains, ligands and a binding site",
         .args = &.{.{ .name = "structure", .description = "PDB id or file path" }},

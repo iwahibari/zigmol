@@ -11,6 +11,7 @@ const Scene = scene_mod.Scene;
 const structure = @import("../core/structure.zig");
 const Structure = structure.Structure;
 const Camera = @import("../render/camera.zig").Camera;
+pub const camera_path = @import("camera_path.zig");
 const settings_mod = @import("../platform/settings.zig");
 const Settings = settings_mod.Settings;
 const loader = @import("../io/loader.zig");
@@ -492,8 +493,11 @@ pub const SessionState = struct {
     /// Current undo group for commands issued by an LLM turn (0 = none); see beginTurn/endTurn.
     turn_group: u32 = 0,
     next_group: u32 = 1,
-    /// Camera keyframes for `movie keyframes` (`camera keyframe add|clear|list`).
-    keyframes: std.ArrayList(Camera) = .empty,
+    /// Camera path for `movie path` and `camera path play` (`camera path …`, `camera keyframe add`).
+    path: std.ArrayList(camera_path.Segment) = .empty,
+    /// Transition the window is playing: the shown camera moves from `start` along `segs`
+    /// while `scene.camera` already holds the end state (see Engine.run).
+    anim: ?LiveAnim = null,
 
     /// Open a new page of `kind` (another tab, even when one of that kind exists).
     pub fn openPage(self: *SessionState, gpa: std.mem.Allocator, kind: AnalysisKind) !usize {
@@ -588,9 +592,32 @@ pub const SessionState = struct {
         self.pending.deinit(gpa);
         self.clearResults(gpa);
         self.pages.deinit(gpa);
-        self.keyframes.deinit(gpa);
+        self.path.deinit(gpa);
+        if (self.anim) |*a| a.segs.deinit(gpa);
         self.* = undefined;
     }
+};
+
+/// A camera move the window is playing (per session). `scene.camera` holds the logical (end)
+/// camera the whole time; `tickCamera` writes the eased camera over it for display.
+pub const LiveAnim = struct {
+    segs: std.ArrayList(camera_path.Segment) = .empty,
+    start: Camera,
+    time: f32 = 0,
+    /// Logical camera: where the path ends.
+    end: Camera,
+
+    pub fn total(a: *const LiveAnim) f32 {
+        return camera_path.duration(a.segs.items);
+    }
+};
+
+/// What a camera command asks the transition to do (set through ctx.engine.anim_hint).
+pub const AnimHint = union(enum) {
+    /// `turn`: rotate by this angle about the screen axis rather than along the shortest arc.
+    turn: struct { axis: u2, angle: f32 },
+    /// `camera path play`: play the whole stored path.
+    path,
 };
 
 pub const Engine = struct {
@@ -615,6 +642,11 @@ pub const Engine = struct {
     quit_requested: bool = false,
     /// Set by commands that change the picture without touching scene.dirty (camera, labels, bg).
     needs_redraw: bool = false,
+    /// Set by the app while a window is open (and not in test runs): a camera command from the
+    /// GUI, the command field or an agent eases the shown camera to its result (see `run`).
+    animate_camera: bool = false,
+    /// A camera command's hint for the transition it wants (cleared after every statement).
+    anim_hint: ?AnimHint = null,
     /// Set by `open`/`close` so the app can refresh model-dependent UI.
     models_changed: bool = false,
     /// Set by `setting` so the app re-applies persistent settings.
@@ -856,7 +888,17 @@ pub const Engine = struct {
                 continue;
             }
             const undo_before = self.s.redo_stack.items.len;
+            // commands see and change the logical camera; the shown one is put back after
+            const shown: ?Camera = if (self.s.anim) |a| blk: {
+                const sh = self.scene.camera;
+                self.scene.camera = a.end;
+                break :blk sh;
+            } else null;
+            const cam_before = self.scene.camera;
+            self.anim_hint = null;
+            defer self.anim_hint = null;
             const res = self.execute(source, text) catch |e| {
+                self.settleCamera(source, shown, cam_before);
                 const msg = switch (e) {
                     error.CommandFailed => self.err_text,
                     error.OutOfMemory => "out of memory",
@@ -870,12 +912,84 @@ pub const Engine = struct {
             self.addJournal(source, text, true, res.count);
             self.journalUndo(text, undo_before);
             if (self.flush_hook) |h| if (self.pending_saves.items.len > 0 or self.pending_movies.items.len > 0) h.run(h.ctx);
+            self.settleCamera(source, shown, cam_before);
             outcome.count = res.count;
             outcome.message = res.message;
             if (res.message.len > 0 and source == .cmd) self.addTranscript(.output, res.message);
             if (res.message.len > 0 and self.echo_results) log.info("{s}", .{res.message});
         }
         return outcome;
+    }
+
+    /// After a statement ran (and its saves were rendered with the logical camera): when the
+    /// camera changed and the window animates, start or retarget the transition from the camera
+    /// that is on screen; otherwise put the shown camera back so a running transition continues.
+    fn settleCamera(self: *Engine, source: log.Source, shown: ?Camera, before: Camera) void {
+        const after = self.scene.camera;
+        const play_path = if (self.anim_hint) |h| h == .path else false;
+        const changed = !std.meta.eql(after, before) or play_path;
+        if (!changed) {
+            if (shown) |sh| self.scene.camera = sh;
+            return;
+        }
+        const animate = self.animate_camera and (source == .gui or source == .cmd or source == .chat);
+        if (!animate) {
+            self.cancelCameraAnim();
+            return;
+        }
+        const from = shown orelse before;
+        var segs: std.ArrayList(camera_path.Segment) = .empty;
+        if (self.anim_hint) |hint| switch (hint) {
+            .path => segs.appendSlice(self.gpa, self.s.path.items) catch {},
+            // a relative turn keeps its direction and angle, but only from a resting camera
+            .turn => |t| if (shown == null) {
+                var seg: camera_path.Segment = .{ .duration = camera_path.turnDuration(t.angle) };
+                _ = seg.addMove(.{ .turn = .{ .axis = t.axis, .angle = t.angle } });
+                segs.append(self.gpa, seg) catch {};
+            },
+        };
+        if (segs.items.len == 0) {
+            segs.append(self.gpa, .{ .duration = camera_path.transitionDuration(from, after), .goal = after }) catch {
+                self.cancelCameraAnim();
+                return;
+            };
+        }
+        if (self.s.anim) |*a| a.segs.deinit(self.gpa);
+        self.s.anim = .{ .segs = segs, .start = from, .end = after };
+        self.scene.camera = from;
+        self.needs_redraw = true;
+    }
+
+    /// Advance the camera transition by `dt` seconds (the app calls this every frame); true
+    /// while one is playing. The shown camera is written over `scene.camera`; the last tick
+    /// leaves the logical camera there.
+    pub fn tickCamera(self: *Engine, dt: f64) bool {
+        const a = &(self.s.anim orelse return false);
+        a.time += @floatCast(dt);
+        if (a.time >= a.total()) {
+            self.scene.camera = a.end;
+            a.segs.deinit(self.gpa);
+            self.s.anim = null;
+            return true;
+        }
+        self.scene.camera = camera_path.sample(a.segs.items, a.start, a.time);
+        return true;
+    }
+
+    /// The camera commands, saves and tools work with: the end of a running transition, else
+    /// the one on screen.
+    pub fn logicalCamera(self: *const Engine) Camera {
+        return if (self.s.anim) |a| a.end else self.scene.camera;
+    }
+
+    pub fn cameraAnimating(self: *const Engine) bool {
+        return self.s.anim != null;
+    }
+
+    /// Stop a transition where it is (the mouse took over): the shown camera becomes the logical one.
+    pub fn cancelCameraAnim(self: *Engine) void {
+        if (self.s.anim) |*a| a.segs.deinit(self.gpa);
+        self.s.anim = null;
     }
 
     /// `run <file>`: execute a script line by line (comments start with #).
@@ -1374,6 +1488,130 @@ test "trajectory: open, frame, play, movie" {
     try std.testing.expectEqual(@as(?u32, 1), env.engine.pending_saves.items[6].movie);
     env.engine.pending_saves.clearRetainingCapacity();
     env.engine.pending_movies.clearRetainingCapacity();
+}
+
+test "camera path: segments chain, movie path sizes itself, keyframe is a shorthand" {
+    const gpa = std.testing.allocator;
+    const env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    const eng = &env.engine;
+    try std.testing.expect(!env.run("movie zig-out/p.gif path").ok); // empty path
+    try std.testing.expect(!env.run("camera path").ok); // nothing to do
+    try std.testing.expect(env.run("camera path hold over 1").ok);
+    try std.testing.expect(env.run("camera path turn y 360 zoom 2 over 4 linear").ok);
+    try std.testing.expect(env.run("camera path view :1-5 move x 3 over 2").ok);
+    try std.testing.expect(env.run("camera path target 1 2 3 distance 40 fov 25").ok); // default 2 s
+    try std.testing.expectEqual(@as(usize, 4), eng.s.path.items.len);
+    try std.testing.expectApproxEqAbs(@as(f32, 9), camera_path.duration(eng.s.path.items), 1e-5);
+    try std.testing.expect(eng.s.path.items[1].ease == .linear);
+    try std.testing.expectEqual(@as(u8, 2), eng.s.path.items[1].n_moves);
+    const list = env.run("camera path list");
+    try std.testing.expect(list.ok);
+    try std.testing.expect(std.mem.indexOf(u8, list.message, "4 segment(s), 9.0 s") != null);
+    try std.testing.expect(std.mem.indexOf(u8, list.message, "turn y 360.0") != null);
+    // the path ends where its last absolute segment says, zoomed as asked
+    const end = camera_path.endCamera(eng.s.path.items, env.scene.camera);
+    try std.testing.expectApproxEqAbs(@as(f32, 40), end.distance, 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 2), end.target[1], 1e-4);
+    // movie path: duration × fps frames, each with its own camera; frames N overrides
+    try std.testing.expect(env.run("movie zig-out/p.gif path fps 10").ok);
+    try std.testing.expectEqual(@as(usize, 90), eng.pending_saves.items.len);
+    try std.testing.expect(eng.pending_saves.items[0].camera != null);
+    try std.testing.expectApproxEqAbs(end.distance, eng.pending_saves.items[89].camera.?.distance, 1e-4);
+    eng.pending_saves.clearRetainingCapacity();
+    eng.pending_movies.clearRetainingCapacity();
+    try std.testing.expect(env.run("movie zig-out/p.gif path frames 5").ok);
+    try std.testing.expectEqual(@as(usize, 5), eng.pending_saves.items.len);
+    eng.pending_saves.clearRetainingCapacity();
+    eng.pending_movies.clearRetainingCapacity();
+    // play without a window: the camera jumps to the end (undoable)
+    const before = env.scene.camera;
+    try std.testing.expect(env.run("camera path play").ok);
+    try std.testing.expectApproxEqAbs(@as(f32, 40), env.scene.camera.distance, 1e-4);
+    try std.testing.expect(env.run("undo").ok);
+    try std.testing.expect(std.meta.eql(before, env.scene.camera));
+    try std.testing.expect(env.run("camera path clear").ok);
+    try std.testing.expectEqual(@as(usize, 0), eng.s.path.items.len);
+    // keyframe add: the first one is a jump (the movie starts there), later ones take 2 s
+    try std.testing.expect(env.run("camera keyframe add; turn y 90; camera keyframe add").ok);
+    try std.testing.expectEqual(@as(usize, 2), eng.s.path.items.len);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), eng.s.path.items[0].duration, 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f32, 2), eng.s.path.items[1].duration, 1e-6);
+    try std.testing.expect(!env.run("camera path turn q 10").ok);
+    try std.testing.expect(!env.run("camera path twist y 10").ok);
+    try std.testing.expect(env.run("camera keyframe clear").ok);
+    // move slides the camera along the screen axes (world x when unrotated)
+    try std.testing.expect(env.run("camera rotation 0 0 0 1").ok);
+    const t0 = env.scene.camera.target;
+    try std.testing.expect(env.run("move x 5; move y -2").ok);
+    try std.testing.expectApproxEqAbs(t0[0] + 5, env.scene.camera.target[0], 1e-4);
+    try std.testing.expectApproxEqAbs(t0[1] - 2, env.scene.camera.target[1], 1e-4);
+    try std.testing.expect(env.run("undo").ok);
+    try std.testing.expectApproxEqAbs(t0[0] + 5, env.scene.camera.target[0], 1e-4); // one statement undone
+    try std.testing.expect(!env.run("move w 5").ok);
+}
+
+test "camera commands animate the shown camera when the window asks for it" {
+    const gpa = std.testing.allocator;
+    const env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    const eng = &env.engine;
+    eng.animate_camera = true;
+    const rest = env.scene.camera;
+    try std.testing.expect(eng.run(.gui, "zoom 2").ok);
+    // the view has not moved yet; the logical camera has
+    try std.testing.expect(std.meta.eql(rest, env.scene.camera));
+    try std.testing.expectApproxEqAbs(rest.distance / 2, eng.logicalCamera().distance, 1e-4);
+    try std.testing.expect(eng.cameraAnimating());
+    // `camera` prints the logical camera and leaves the transition running
+    const printed = eng.run(.gui, "camera");
+    try std.testing.expect(printed.ok and eng.cameraAnimating());
+    try std.testing.expect(std.meta.eql(rest, env.scene.camera));
+    try std.testing.expect(eng.tickCamera(0.1));
+    const mid = env.scene.camera.distance;
+    try std.testing.expect(mid < rest.distance and mid > rest.distance / 2);
+    // a second command retargets from the camera on screen; the end is the new logical camera
+    try std.testing.expect(eng.run(.chat, "turn y 90").ok);
+    try std.testing.expectApproxEqAbs(mid, env.scene.camera.distance, 1e-5);
+    const end = eng.logicalCamera();
+    try std.testing.expectApproxEqAbs(@as(f32, std.math.pi / 2.0), camera_path.rotationAngle(rest.rot, end.rot), 1e-4);
+    try std.testing.expectApproxEqAbs(rest.distance / 2, end.distance, 1e-4);
+    try std.testing.expect(eng.tickCamera(10));
+    try std.testing.expect(!eng.cameraAnimating());
+    try std.testing.expect(std.meta.eql(end, env.scene.camera));
+    try std.testing.expect(!eng.tickCamera(0.1));
+    // a turn from rest goes the long way round: at half time it is 180° out, not back home
+    try std.testing.expect(eng.run(.cmd, "turn y 360").ok);
+    const total = eng.s.anim.?.total();
+    _ = eng.tickCamera(total / 2);
+    try std.testing.expectApproxEqAbs(@as(f32, std.math.pi), camera_path.rotationAngle(end.rot, env.scene.camera.rot), 1e-2);
+    // the mouse cancels: the shown camera becomes the camera
+    const shown = env.scene.camera;
+    eng.cancelCameraAnim();
+    try std.testing.expect(!eng.cameraAnimating());
+    try std.testing.expect(std.meta.eql(shown, eng.logicalCamera()));
+    // scripts and plugins do not animate
+    try std.testing.expect(eng.run(.plugin, "zoom 2").ok);
+    try std.testing.expect(!eng.cameraAnimating());
+    // undo eases back too
+    try std.testing.expect(eng.run(.gui, "undo").ok);
+    try std.testing.expect(eng.cameraAnimating());
+    try std.testing.expectApproxEqAbs(shown.distance, eng.logicalCamera().distance, 1e-4);
+    // `camera path play` plays the whole path from the shown camera
+    eng.cancelCameraAnim();
+    try std.testing.expect(eng.run(.gui, "camera path clear; camera path turn y 360 over 2 linear").ok);
+    try std.testing.expect(!eng.cameraAnimating()); // building the path moves nothing
+    try std.testing.expect(eng.run(.gui, "camera path play").ok);
+    try std.testing.expect(eng.cameraAnimating());
+    try std.testing.expectApproxEqAbs(@as(f32, 2), eng.s.anim.?.total(), 1e-6);
+    _ = eng.tickCamera(0.5);
+    try std.testing.expectApproxEqAbs(@as(f32, std.math.pi / 2.0), camera_path.rotationAngle(shown.rot, env.scene.camera.rot), 1e-3);
+    _ = eng.tickCamera(5);
+    try std.testing.expect(!eng.cameraAnimating());
+    // a save in the same line renders the destination: the queue holds the logical camera's frame
+    try std.testing.expect(eng.run(.gui, "zoom 2; save zig-out/anim.png").ok);
+    try std.testing.expect(eng.cameraAnimating());
+    eng.pending_saves.clearRetainingCapacity();
 }
 
 test "transparency sets the alpha channel, color keeps it, undo restores it" {

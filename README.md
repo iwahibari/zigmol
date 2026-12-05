@@ -23,6 +23,7 @@ A light, fast molecular structure viewer written in Zig.
 - Selection-centred editing: `select`, then `color` / `show` / `label` act on it
 - Analysis: distances, angles, hydrogen bonds, contacts, superposition, SASA
 - Trajectories (DCD, XTC, NetCDF) with playback
+- Camera paths: timed segments of combined turn / zoom / move / view, rendered to movies or played in the window; every camera command eases from the current view
 - Export: images, GIF / APNG / MP4 movies, interactive HTML, sessions, command scripts
 - Chat with Claude, OpenAI-compatible endpoints, GitHub Copilot or Claude Code; MCP server for agents
 - WASM plugins
