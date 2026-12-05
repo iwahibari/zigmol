@@ -20,6 +20,7 @@ const settings_mod = @import("../platform/settings.zig");
 const loader = @import("../io/loader.zig");
 const math = @import("../render/math.zig");
 const camera_path = @import("camera_path.zig");
+const theme_file = @import("../ui/theme_file.zig");
 const log = @import("../log.zig");
 
 pub const all = [_]Command{
@@ -191,6 +192,18 @@ pub const all = [_]Command{
         },
         .examples = &.{ "set bg white", "set projection orthographic", "set outline on", "set cartoon xsection barbell", "set cartoon width 1.3", "set cartoon trace off" },
         .run = cmdSet,
+    },
+    .{
+        .name = "theme",
+        .summary = "Themes: every UI color, the structure palettes and the fonts as a JSON file; show the current one, list them, save the current theme as a file to edit, or reload it",
+        .usage = "theme [list | save [name] | reload]",
+        .args = &.{
+            .{ .name = "action", .kind = .choice, .optional = true, .choices = &.{ "list", "save", "reload" }, .desc = "list the built-in and custom themes; save writes <config dir>/themes/<name>.json from the current theme and switches to it (the window follows edits to the file); reload re-reads the current file" },
+            .{ .name = "name", .kind = .text, .optional = true, .desc = "file name for save (letters, digits, - and _; default: the current custom theme, else `custom`)" },
+        },
+        .examples = &.{ "theme", "theme list", "theme save my-theme", "theme reload" },
+        .undoable = false,
+        .run = cmdTheme,
     },
     .{
         .name = "setting",
@@ -1400,6 +1413,74 @@ fn cmdSet(ctx: *Context, args: *Args) RunError!Result {
     }
     var kb: [16][]const u8 = undefined;
     return ctx.failUnknown(key, "set key", spec.closest(k, registry.setKeyList(&kb), 2));
+}
+
+fn cmdTheme(ctx: *Context, args: *Args) RunError!Result {
+    const eng = ctx.engine;
+    var db: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = theme_file.themesDir(&db, eng.settings.path);
+    const sub = args.next() orelse {
+        var aw: std.Io.Writer.Allocating = .init(ctx.arena);
+        const path = theme_file.currentPath();
+        aw.writer.print("theme: {s} ({s})", .{ theme_file.currentName(), if (path.len > 0) path else "built-in" }) catch return error.OutOfMemory;
+        aw.writer.print("\nthemes: dark light", .{}) catch return error.OutOfMemory;
+        for (theme_file.customNames()) |n| aw.writer.print(" {s}", .{n}) catch return error.OutOfMemory;
+        aw.writer.print("\nfolder: {s}", .{dir orelse "(no config directory)"}) catch return error.OutOfMemory;
+        return .{ .message = aw.written() };
+    };
+    if (std.mem.eql(u8, sub.text, "list")) {
+        try ctx.rejectExtra(args);
+        var aw: std.Io.Writer.Allocating = .init(ctx.arena);
+        aw.writer.print("dark light", .{}) catch return error.OutOfMemory;
+        for (theme_file.customNames()) |n| aw.writer.print(" {s}", .{n}) catch return error.OutOfMemory;
+        return .{ .message = aw.written() };
+    }
+    if (std.mem.eql(u8, sub.text, "reload")) {
+        try ctx.rejectExtra(args);
+        if (theme_file.currentPath().len == 0) return ctx.ok(0, "theme {s} is built in (nothing to reload)", .{theme_file.currentName()});
+        if (!theme_file.reload(eng.gpa, eng.io)) return ctx.fail(sub.pos, "theme {s} could not be reloaded (see the log)", .{theme_file.currentPath()});
+        eng.theme_changed = true;
+        return ctx.ok(0, "theme reloaded from {s}", .{theme_file.currentPath()});
+    }
+    if (std.mem.eql(u8, sub.text, "save")) {
+        const d = dir orelse return ctx.fail(sub.pos, "no config directory: themes cannot be saved", .{});
+        var nb: [theme_file.max_name]u8 = undefined;
+        var name: []const u8 = undefined;
+        if (args.next()) |tok| {
+            try ctx.rejectExtra(args);
+            if (!theme_file.validName(tok.text)) return ctx.fail(tok.pos, "theme name: letters, digits, - and _ only (at most {d} characters)", .{theme_file.max_name - 1});
+            name = tok.text;
+        } else {
+            // the current custom theme, else `custom`, `custom-2`, … whichever is free
+            const cur = theme_file.currentName();
+            if (!theme_file.isBuiltin(cur)) {
+                name = cur;
+            } else {
+                name = "custom";
+                var k: usize = 2;
+                var pb: [std.fs.max_path_bytes]u8 = undefined;
+                while (k < 100) : (k += 1) {
+                    const probe = std.fmt.bufPrint(&pb, "{s}{c}{s}.json", .{ d, std.fs.path.sep, name }) catch break;
+                    std.Io.Dir.cwd().access(eng.io, probe, .{}) catch break; // free
+                    name = std.fmt.bufPrint(&nb, "custom-{d}", .{k}) catch break;
+                }
+            }
+        }
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        const path = theme_file.save(eng.gpa, eng.io, d, name, &pb) catch |e| return ctx.fail(sub.pos, "cannot write the theme to {s}: {s}", .{ d, @errorName(e) });
+        // switch to the file so edits to it show up live
+        const index = settings_mod.indexOf("appearance.theme").?;
+        var err_buf: [256]u8 = @splat(0);
+        eng.settings.setFromText(index, name, &err_buf) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.InvalidValue => return ctx.fail(sub.pos, "{s}", .{std.mem.sliceTo(&err_buf, 0)}),
+        };
+        // apply it now (headless runs do not poll settings) and let the window restyle itself
+        theme_file.select(eng.gpa, eng.io, name, d, &err_buf) catch return ctx.fail(sub.pos, "{s}", .{std.mem.sliceTo(&err_buf, 0)});
+        eng.theme_changed = true;
+        return ctx.ok(0, "theme saved to {s} and selected; edit the file and the window follows", .{path});
+    }
+    return ctx.failUnknown(sub, "theme action", spec.closest(sub.text, &.{ "list", "save", "reload" }, 2));
 }
 
 fn cmdSetting(ctx: *Context, args: *Args) RunError!Result {

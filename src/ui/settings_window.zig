@@ -81,7 +81,9 @@ pub const SettingsWindow = struct {
                 .boolean => 90 * s,
                 .choice => |ch| blk: {
                     var total: f32 = 0;
+                    var xb: [32][]const u8 = undefined;
                     for (ch.options) |o| total += w.buttonWidth(o, .{}, s) + 2 * s;
+                    for (settings_mod.extraChoicesFor(e.key, &xb)) |o| total += w.buttonWidth(o, .{}, s) + 2 * s;
                     break :blk total;
                 },
                 .integer => |spec| blk: {
@@ -126,14 +128,26 @@ pub const SettingsWindow = struct {
                     }
                 },
                 .choice => |ch| {
+                    // the schema's options, then the runtime ones (custom theme files), right to left
+                    var all: [48][]const u8 = undefined;
+                    var n: usize = 0;
+                    for (ch.options) |o| {
+                        all[n] = o;
+                        n += 1;
+                    }
+                    var xb: [32][]const u8 = undefined;
+                    for (settings_mod.extraChoicesFor(e.key, &xb)) |o| if (n < all.len) {
+                        all[n] = o;
+                        n += 1;
+                    };
                     var x = x1;
-                    var k: usize = ch.options.len;
+                    var k: usize = n;
                     while (k > 0) {
                         k -= 1;
-                        x -= w.textSize(ch.options[k]).x + 18 * s + 2 * s;
+                        x -= w.textSize(all[k]).x + 18 * s + 2 * s;
                         c.igSetCursorScreenPos(w.v2(x, y + (row_h - theme.chip_h * s) / 2));
-                        if (w.chip(w.fmtZ(&id_buf, "##s{d}-{d}", .{ i, k }), ch.options[k], std.mem.eql(u8, val.choice, ch.options[k]), s)) {
-                            _ = engine.run(.gui, w.fmtZ(&cmd_buf, "setting {s} {s}", .{ e.key, ch.options[k] }));
+                        if (w.chip(w.fmtZ(&id_buf, "##s{d}-{d}", .{ i, k }), all[k], std.mem.eql(u8, val.choice, all[k]), s)) {
+                            _ = engine.run(.gui, w.fmtZ(&cmd_buf, "setting {s} {s}", .{ e.key, all[k] }));
                         }
                     }
                 },

@@ -45,8 +45,9 @@ pub fn luminance(rgb: Rgb) f32 {
     return (0.2126 * @as(f32, @floatFromInt(rgb.r)) + 0.7152 * @as(f32, @floatFromInt(rgb.g)) + 0.0722 * @as(f32, @floatFromInt(rgb.b))) / 255.0;
 }
 
-// --- palette: dark follows the mock's CSS; light is the same structure on a light ground.
-// The colors are runtime variables so the theme can switch (`setting appearance.theme`).
+// --- palette: the dark set below is the compile-time default (assets/themes/dark.json holds the
+// same values; a test keeps them equal). Every color is a runtime variable: theme_file.apply
+// writes a theme (built-in or a JSON file in the themes folder) over them.
 
 pub const Palette = struct {
     app_bg: Rgb,
@@ -73,6 +74,7 @@ pub const Palette = struct {
     tab_on_bg: Rgb,
     swatch_border: Rgb,
     scrollbar: Rgb,
+    accent: Rgb,
     accent_text: Rgb,
     ok_green: Rgb,
     err_red: Rgb,
@@ -82,6 +84,14 @@ pub const Palette = struct {
     link_blue: Rgb,
     logo_gray: Rgb,
     logo_ink: Rgb,
+    selection: Rgb,
+    selection_text: Rgb,
+    helix: Rgb,
+    strand: Rgb,
+    axis_x: Rgb,
+    axis_y: Rgb,
+    axis_z: Rgb,
+    view_text_on_light: Rgb,
 };
 
 pub const dark: Palette = .{
@@ -109,6 +119,7 @@ pub const dark: Palette = .{
     .tab_on_bg = hex("#000000"),
     .swatch_border = hex("#bdbdbd"),
     .scrollbar = hex("#6a6a6a"),
+    .accent = hex("#e5c07b"),
     .accent_text = hex("#1e1e1e"),
     .ok_green = hex("#9fd89f"),
     .err_red = hex("#ff9a92"),
@@ -118,42 +129,14 @@ pub const dark: Palette = .{
     .link_blue = hex("#9cc4ff"),
     .logo_gray = hex("#a0a0a0"),
     .logo_ink = hex("#ffffff"),
-};
-
-pub const light: Palette = .{
-    .app_bg = hex("#f4f4f4"),
-    .panel_bg = hex("#e9e9e9"),
-    .field_bg = hex("#ffffff"),
-    .border = hex("#cfcfcf"),
-    .border_active = hex("#8a8a8a"),
-    .border_soft = hex("#dcdcdc"),
-    .border_mid = hex("#bdbdbd"),
-    .text = hex("#1f1f1f"),
-    .text_strong = hex("#000000"),
-    .text_soft = hex("#3a3a3a"),
-    .text_muted = hex("#6b6b6b"),
-    .text_dim = hex("#8c8c8c"),
-    .hover_bg = hex("#dedede"),
-    .row_hover_bg = hex("#e4e4e4"),
-    .chip_on_bg = hex("#d6d6d6"),
-    .chip_on_border = hex("#5a5a5a"),
-    .field_border = hex("#9a9a9a"),
-    .btn_hover_bg = hex("#dedede"),
-    .btn_hover_border = hex("#000000"),
-    .icon_hover_bg = hex("#d8d8d8"),
-    .icon_on_bg = hex("#cfcfcf"),
-    .tab_on_bg = hex("#ffffff"),
-    .swatch_border = hex("#7a7a7a"),
-    .scrollbar = hex("#b5b5b5"),
-    .accent_text = hex("#1e1e1e"),
-    .ok_green = hex("#2e8b2e"),
-    .err_red = hex("#c43b2f"),
-    .warn_yellow = hex("#9a6b00"),
-    .cmd_green = hex("#2e8b2e"),
-    .pre_text = hex("#2a2a2a"),
-    .link_blue = hex("#1f5fbf"),
-    .logo_gray = hex("#777777"),
-    .logo_ink = hex("#1f1f1f"),
+    .selection = hex("#39ff14"),
+    .selection_text = hex("#102000"),
+    .helix = hex("#0b7a7a"),
+    .strand = hex("#a3229a"),
+    .axis_x = hex("#e5484d"),
+    .axis_y = hex("#46a758"),
+    .axis_z = hex("#5b8def"),
+    .view_text_on_light = hex("#1a1d22"),
 };
 
 /// Dock / window background.
@@ -189,6 +172,8 @@ pub var icon_on_bg: Rgb = dark.icon_on_bg;
 pub var tab_on_bg: Rgb = dark.tab_on_bg;
 pub var swatch_border: Rgb = dark.swatch_border;
 pub var scrollbar: Rgb = dark.scrollbar;
+/// Accent: primary buttons, folder names, the search highlight.
+pub var accent: Rgb = dark.accent;
 /// Text on the accent / primary button fill.
 pub var accent_text: Rgb = dark.accent_text;
 pub var ok_green: Rgb = dark.ok_green;
@@ -200,29 +185,41 @@ pub var link_blue: Rgb = dark.link_blue;
 pub var logo_gray: Rgb = dark.logo_gray;
 /// The logo mark.
 pub var logo_ink: Rgb = dark.logo_ink;
+/// Selection color in the UI (sequence cells, the status-bar square); the 3D tint is the
+/// theme's structure.selection (scene.accent).
+pub var selection: Rgb = dark.selection;
+pub var selection_text: Rgb = dark.selection_text;
+/// Sequence panel: secondary structure cell backgrounds.
+pub var helix: Rgb = dark.helix;
+pub var strand: Rgb = dark.strand;
+pub var axis_x: Rgb = dark.axis_x;
+pub var axis_y: Rgb = dark.axis_y;
+pub var axis_z: Rgb = dark.axis_z;
+/// Text drawn over the 3D view (scale bar, loading bar) when the view background is light.
+pub var view_text_on_light: Rgb = dark.view_text_on_light;
 
-/// True while the light palette is active.
+/// True while the palette is light (the app background's luminance is above 0.5).
 pub var is_light: bool = false;
 
-/// Switch every palette variable to the dark or light set (ImGui's own style is re-applied by the caller).
-pub fn setTheme(light_on: bool) void {
-    const p = if (light_on) light else dark;
+/// Font files named by the theme (fonts.ui / fonts.mono), read at startup by theme_file.apply;
+/// null = the bundled fonts. Read by Ui.init and the 3D label atlas (sdf_font).
+pub var font_ui_data: ?[]const u8 = null;
+pub var font_mono_data: ?[]const u8 = null;
+
+/// Write a palette over every color variable (ImGui's own style is re-applied by the caller).
+pub fn setPalette(p: Palette) void {
     inline for (@typeInfo(Palette).@"struct".field_names) |name| @field(@This(), name) = @field(p, name);
-    is_light = light_on;
+    is_light = luminance(p.app_bg) > 0.5;
 }
 
-// --- fixed colors (the same in both themes)
-pub const accent = hex("#e5c07b");
-/// Selection color (same as scene.accent): sequence cells, the status-bar square.
-pub const selection = hex("#39ff14");
-pub const selection_text = hex("#102000");
-pub const helix = hex("#0b7a7a");
-pub const strand = hex("#a3229a");
-pub const chain_a = hex("#f08a7e");
-pub const chain_b = hex("#7b74f0");
-pub const axis_x = hex("#e5484d");
-pub const axis_y = hex("#46a758");
-pub const axis_z = hex("#5b8def");
+/// The palette as the variables hold it now.
+pub fn currentPalette() Palette {
+    var p: Palette = undefined;
+    inline for (@typeInfo(Palette).@"struct".field_names) |name| @field(p, name) = @field(@This(), name);
+    return p;
+}
+
+// --- fixed colors (the same in every theme)
 pub const white = hex("#ffffff");
 pub const black = hex("#000000");
 
@@ -259,16 +256,17 @@ pub const dock_pad: f32 = 10;
 pub const radius: f32 = 2;
 /// Windows gets a larger base: next to Yu Gothic UI / Segoe UI at their usual sizes, the UI font at
 /// 13.5 px reads small (x-height), and Windows apps run at 9 pt = 12 px plus the text scale.
-pub const font_ui: f32 = if (@import("builtin").os.tag == .windows) 17 else 15.5;
-pub const font_mono: f32 = 14;
+/// Font sizes are theme values (fonts.size_* in the theme file); these are the defaults.
+pub var font_ui: f32 = if (@import("builtin").os.tag == .windows) 17 else 15.5;
+pub var font_mono: f32 = 14;
 /// Reading text: the terminal, the command log, the command input, command cards in chat.
-pub const font_code: f32 = 16;
+pub var font_code: f32 = 16;
 /// Chat messages and the chat composer.
-pub const font_chat: f32 = 16;
-pub const font_small: f32 = 13;
-pub const font_tooltip: f32 = 14;
+pub var font_chat: f32 = 16;
+pub var font_small: f32 = 13;
+pub var font_tooltip: f32 = 14;
 pub const tooltip_rounding: f32 = 6;
-pub const font_tiny: f32 = 11;
+pub var font_tiny: f32 = 11;
 
 /// Apply global ImGui style values. Colors for custom widgets are pushed per widget.
 pub fn apply(style: *c.ImGuiStyle) void {

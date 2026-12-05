@@ -22,6 +22,8 @@ const Ui = @import("ui/imgui.zig").Ui;
 const layout = @import("ui/layout.zig");
 const io_shim = @import("ui/io_shim.zig");
 const theme = @import("ui/theme.zig");
+const theme_file = @import("ui/theme_file.zig");
+const sdf_font = @import("render/sdf_font.zig");
 const scene_mod = @import("core/scene.zig");
 const Scene = scene_mod.Scene;
 const structure = @import("core/structure.zig");
@@ -309,7 +311,13 @@ pub const App = struct {
         log.global = &self.log;
         log.info("zigmol {s} started", .{build_options.version});
 
-        if (opts.config_dir) |dir| self.settings.attach(dir) catch |e| log.err("settings: {s}", .{@errorName(e)});
+        // custom theme files are valid values of appearance.theme: list them before the settings load
+        settings_mod.extra_choices = theme_file.extraChoices;
+        if (opts.config_dir) |dir| {
+            var tb: [std.fs.max_path_bytes]u8 = undefined;
+            theme_file.scan(io, std.fmt.bufPrint(&tb, "{s}{c}themes", .{ dir, std.fs.path.sep }) catch null);
+            self.settings.attach(dir) catch |e| log.err("settings: {s}", .{@errorName(e)});
+        }
         const first = try self.createSession();
         try self.sessions.append(gpa, first);
         self.scene = &first.scene;
@@ -331,6 +339,7 @@ pub const App = struct {
         self.plugins = PluginManager.init(gpa, io, &self.bridge, &self.engine, &self.settings, opts.plugin_log);
         self.engine.plugin_hook = .{ .ctx = &self.plugins, .run = PluginManager.hookRun };
         self.applySettings(true);
+        sdf_font.font_data = theme.font_ui_data orelse sdf_font.font_data; // the 3D label atlas uses the theme's UI font too
 
         self.headless = opts.headless;
         if (opts.headless) {
@@ -476,6 +485,7 @@ pub const App = struct {
         self.renderer.deinit();
         self.engine.deinit();
         self.settings.deinit();
+        theme_file.deinit(self.gpa);
         self.gpu.deinit();
         if (!self.headless) self.window.deinit();
         log.global = null;
@@ -581,14 +591,28 @@ pub const App = struct {
         return .{ .width = img.width, .height = img.height, .rgba = img.rgba };
     }
 
+    /// After the theme (or its file) changed: ImGui's style, and the selection tint of every tab.
+    fn themeChanged(self: *App, startup: bool) void {
+        // at startup the ImGui context does not exist yet; Ui.init applies the palette itself
+        if (!self.headless and !startup) self.ui.applyTheme();
+        for (self.sessions.items) |s| s.scene.dirty.colors = true;
+        self.pending_frames = @max(self.pending_frames, 2);
+    }
+
     fn applySettings(self: *App, startup: bool) void {
         const st = &self.settings;
         if (startup or st.generation != self.settings_generation) {
-            const light = std.mem.eql(u8, st.getKey("appearance.theme").?.choice, "light");
-            if (light != theme.is_light) {
-                theme.setTheme(light);
-                // at startup the ImGui context does not exist yet; Ui.init applies the palette itself
-                if (!self.headless and !startup) self.ui.applyTheme();
+            const theme_name = st.getKey("appearance.theme").?.choice;
+            if (startup or !std.mem.eql(u8, theme_name, theme_file.currentName())) {
+                var db: [std.fs.max_path_bytes]u8 = undefined;
+                var err_buf: [512]u8 = @splat(0);
+                const had_fonts = theme_file.current.fonts.uiPath().len > 0 or theme_file.current.fonts.monoPath().len > 0;
+                theme_file.select(self.gpa, self.io, theme_name, theme_file.themesDir(&db, st.path), &err_buf) catch {
+                    log.err("{s}", .{std.mem.sliceTo(&err_buf, 0)});
+                };
+                const has_fonts = theme_file.current.fonts.uiPath().len > 0 or theme_file.current.fonts.monoPath().len > 0;
+                if (!startup and (had_fonts or has_fonts)) log.info("theme: font files take effect at the next start", .{});
+                self.themeChanged(startup);
             }
             // render.background seeds the session background; `set bg` can still override it
             for (self.sessions.items) |s| self.applyViewSettings(&s.scene, startup);
@@ -1225,6 +1249,10 @@ pub const App = struct {
                 last_heartbeat = now;
                 self.pending_frames = @max(self.pending_frames, 1);
                 if (self.settings.poll()) self.applySettings(false);
+                // a custom theme file edited on disk shows up as it is saved; new files join the list
+                if (theme_file.poll(self.gpa, self.io)) self.themeChanged(false);
+                var tb: [std.fs.max_path_bytes]u8 = undefined;
+                theme_file.scan(self.io, theme_file.themesDir(&tb, self.settings.path));
             }
             self.chat.poll();
             if (self.terminal) |t| if (t.poll() catch false) {
@@ -1628,6 +1656,10 @@ pub const App = struct {
         if (e.settings_changed) {
             e.settings_changed = false;
             self.applySettings(false);
+        }
+        if (e.theme_changed) {
+            e.theme_changed = false;
+            self.themeChanged(false);
         }
         if (e.pending_saves.items.len > 0 or e.pending_movies.items.len > 0) {
             self.flushSaves();

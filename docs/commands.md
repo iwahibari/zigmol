@@ -26,6 +26,7 @@
 | `move` | `move <x|y|z> <angstroms>` | Slide the camera along a screen axis by a distance in Å (x right, y up, z toward the viewer); the structure appears to move the other way | ○ |
 | `zoom` | `zoom <factor>` | Zoom by a factor (> 1 zooms in) | ○ |
 | `set` | `set <key> <value>` | Change a view setting for this session (not saved; use `setting` to persist) | ○ |
+| `theme` | `theme [list | save [name] | reload]` | Themes: every UI color, the structure palettes and the fonts as a JSON file; show the current one, list them, save the current theme as a file to edit, or reload it | — |
 | `setting` | `setting [key [value]]` | Show or change persistent settings (setting.json); the setting screen issues this command | ○ |
 | `preset` | `preset <1-4>` | Apply a display preset: 1 cartoon + chain colors, 2 ligand site, 3 surface + electrostatic, 4 publication figure | ○ |
 | `save` | `save <file.png|.html|.zms|.zmc> [width W] [height H] [transparent] [supersample N]` | Save the 3D view as an image (.png or .ppm) at any size, as an interactive web page (.html), the session (.zms), or the commands that built the scene as a script (.zmc) | — |
@@ -350,6 +351,26 @@ set outline on
 set cartoon xsection barbell
 set cartoon width 1.3
 set cartoon trace off
+```
+
+### theme
+
+`theme [list | save [name] | reload]`
+
+Themes: every UI color, the structure palettes and the fonts as a JSON file; show the current one, list them, save the current theme as a file to edit, or reload it
+
+| 引数 | 種類 | 説明 |
+| --- | --- | --- |
+| `action`（省略可） | choice: `list` / `save` / `reload` | list the built-in and custom themes; save writes <config dir>/themes/<name>.json from the current theme and switches to it (the window follows edits to the file); reload re-reads the current file |
+| `name`（省略可） | text | file name for save (letters, digits, - and _; default: the current custom theme, else `custom`) |
+
+例:
+
+```
+theme
+theme list
+theme save my-theme
+theme reload
 ```
 
 ### setting
@@ -704,7 +725,7 @@ Exit zigmol
 
 | キー | 型 | 既定値 | 説明 |
 | --- | --- | --- | --- |
-| `appearance.theme` | `dark` / `light` | `dark` | UI color theme（M3 で有効） |
+| `appearance.theme` | `dark` / `light` | `dark` | Theme: dark, light, or a custom file <config dir>/themes/<name>.json (colors, structure palettes, fonts; `theme save <name>` writes one to edit)（M3 で有効） |
 | `appearance.ui_scale` | float 0.8..1.5 | `1` | UI scale multiplier (on top of the monitor's scale) |
 | `render.background` | color | `#000000` | Background color of the 3D view |
 | `render.quality` | `low` / `medium` / `high` | `high` | Rendering quality preset |

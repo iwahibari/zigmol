@@ -28,8 +28,8 @@ extern fn ImGui_ImplWGPU_RenderDrawData(draw_data: [*c]c.ImDrawData, pass: c.WGP
 extern fn ImGui_ImplWGPU_Shutdown() void;
 
 const assets = @import("assets");
-const ui_ttf = assets.font_noto_jp;
-const mono_ttf = assets.font_jetbrains_mono;
+const bundled_ui_ttf = assets.font_noto_jp;
+const bundled_mono_ttf = assets.font_jetbrains_mono;
 const icon_otf = assets.font_material_icons;
 
 pub const Error = error{ ImGuiContext, GlfwBackend, WgpuBackend };
@@ -115,6 +115,9 @@ pub const Ui = struct {
         const cfg = c.ImFontConfig_ImFontConfig();
         cfg.*.FontDataOwnedByAtlas = false;
         const fonts = io_shim.zm_io_fonts();
+        // the theme may name font files (fonts.ui / fonts.mono); they are read before this point
+        const ui_ttf = theme.font_ui_data orelse bundled_ui_ttf;
+        const mono_ttf = theme.font_mono_data orelse bundled_mono_ttf;
         // a system CJK font, when there is one, follows for the characters outside the subset
         const font_ui = c.ImFontAtlas_AddFontFromMemoryTTF(fonts, @ptrCast(@constCast(ui_ttf.ptr)), @intCast(ui_ttf.len), 0, cfg, null);
         if (font_ui == null) return error.ImGuiContext;

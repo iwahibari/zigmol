@@ -7,6 +7,9 @@ pub const font_noto_jp = @embedFile("fonts/NotoSansJP-Regular-jis.ttf");
 /// The UI icons: Material Icons Two Tone cut to the icons zigmol uses, one glyph per tone
 /// (tools/subset_icon_font.py; the table is src/ui/icon_font.zig).
 pub const font_material_icons = @embedFile("fonts/MaterialIconsTwoTone-zigmol.otf");
+/// The built-in themes (src/ui/theme_file.zig parses them; dark.json equals theme.zig's defaults).
+pub const theme_dark = @embedFile("themes/dark.json");
+pub const theme_light = @embedFile("themes/light.json");
 /// App icons rendered from assets/logo/zigmol-symbol-black-bg.svg (desktop entry, window icon).
 pub const icon_16 = @embedFile("icons/zigmol-16.png");
 pub const icon_24 = @embedFile("icons/zigmol-24.png");

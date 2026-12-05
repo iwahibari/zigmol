@@ -156,10 +156,18 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   カメラの target での値（app.hudFor）。ヘッドレスは 1 タイル（4096 px 以下）のときだけ描く。
   鎖パレットは `setting render.palette`（schemes.palette: default / okabe_ito / tol）。
 - アイコンのツールチップは w.itemTooltip（0.5 s の遅延、style.HoverDelayNormal）。遅延中は ctx.keep_awake で描画を続ける。
-- Setting メニューはドロップダウン（ライトテーマのトグル、setting.json のパスをコピー、Open settings）。設定画面は
-  中央のタブ（layout.State.settings_tab / settings_active、SettingsWindow.drawInline）。配色は src/ui/theme.zig の
-  実行時変数（Palette dark / light、theme.setTheme）で、`setting appearance.theme` が app.applySettings で切り替える。
-  構造体のデフォルト値に theme の色は書けない（ButtonStyle / IconStyle は null = テーマ既定）。
+- Setting メニューはドロップダウン（テーマの一覧と選択、save theme as a file…、themes フォルダと setting.json のパスを
+  コピー、Open settings）。設定画面は中央のタブ（layout.State.settings_tab / settings_active、SettingsWindow.drawInline）。
+- テーマ（docs/themes.md）: 配色・構造の色分け・フォントは JSON ファイル。組み込みの dark / light は assets/themes/*.json
+  （埋め込み。dark.json は theme.zig のコンパイル時既定値と同じで、テストが一致を確認する）、カスタムは
+  `<設定ディレクトリ>/themes/<名前>.json`。src/ui/theme_file.zig が読み（`base` で欠けたキーを補う、不正な値は警告して
+  読み飛ばす）、apply が src/ui/theme.zig の実行時変数（Palette: すべての色、font_* のサイズ、font_*_data）、
+  schemes の chain_palette / 勾配 / plddt_bands、scene.accent に書く。`setting appearance.theme` は choice で、
+  themes フォルダのファイル名は settings_mod.extra_choices（app が theme_file.extraChoices を登録、設定の読み込み前に
+  scan）で受け付ける。app.applySettings が名前の変化で theme_file.select、heartbeat で theme_file.poll（ファイルの mtime
+  変化で再読み込み）と scan、変化後は app.themeChanged（ui.applyTheme と全タブの dirty.colors）。`theme [list|save|reload]`
+  コマンド（engine.theme_changed）。フォントファイルは起動時だけ（Ui.init と sdf_font.font_data）。構造体のデフォルト値に
+  theme の色は書けない（ButtonStyle / IconStyle は null = テーマ既定）。
 - 画面構成（docs/mock、Zed 風。寸法はモックより大きく、Chrome 程度: ヘッダー theme.menubar_h 36 px、タブとドックのヘッダー tab_h / dock_bar_h 34 px、UI フォント theme.font_ui 15.5 px、ターミナル・コマンドログ・コマンド入力・チャットのコマンドカードは font_code 16 px、チャットの本文と入力欄は font_chat 16 px）: ヘッダー / 左ドック（アイコンバーで view・sequence・command・terminal・
   analysis・plugin を切替、layout.State.panel。既定幅 300 / 右 340。閉じたドックは幅 0 で何も描かず、開閉ボタンだけが
   中央のタブ列の端に出る）/ 中央（モデルのタブ、3D ビュー、その下端にモデル情報の行 layout.drawModelInfo：名前・

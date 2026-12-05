@@ -21,10 +21,10 @@ pub const Dirty = struct {
     labels: bool = false,
 };
 
-pub const chain_palette = schemes.chain_palette;
-
 /// Selection highlight in the 3D view (vivid green; the UI uses the same color, theme.selection).
-pub const accent = [3]u8{ 0x39, 0xff, 0x14 };
+/// The theme's structure.selection replaces it (ui/theme_file.zig).
+pub const default_accent = [3]u8{ 0x39, 0xff, 0x14 };
+pub var accent: [3]u8 = default_accent;
 
 pub const Quality = enum { low, medium, high };
 pub const Lighting = enum { full, soft, flat };
@@ -338,7 +338,7 @@ test "default style colors carbons by chain" {
     try b.addAtom(.{ .name = "N", .element = 7, .serial = 2, .chain = "A", .res_name = "ALA", .res_seq = 1, .ins_code = 0, .x = 1, .y = 0, .z = 0, .occupancy = 1, .bfactor = 0, .hetero = false });
     try b.finish();
     applyDefaultStyle(&s, null);
-    try std.testing.expectEqual(chain_palette[0][0], s.atom_color[0][0]);
+    try std.testing.expectEqual(schemes.chain_palette[0][0], s.atom_color[0][0]);
     try std.testing.expectEqual(@as(u8, 0x30), s.atom_color[1][0]);
     try std.testing.expect(s.atom_repr[0].cartoon);
     applyDefaultStyle(&s, .{ .sticks = true });

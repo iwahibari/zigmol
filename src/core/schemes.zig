@@ -35,11 +35,31 @@ pub const scheme_names: [std.meta.fieldNames(Scheme).len][]const u8 = blk: {
     break :blk out;
 };
 
-/// Chain palette (first two are the mock's chain A/B colors).
-pub const chain_palette = [_][3]u8{
+/// Chain palette (first two are the mock's chain A/B colors). The theme (ui/theme_file.zig,
+/// structure.chains) replaces it at startup; `chain_palette` / `chain_count` hold the live set.
+pub const default_chain_palette = [_][3]u8{
     .{ 0xf0, 0x8a, 0x7e }, .{ 0x7b, 0x74, 0xf0 }, .{ 0x5f, 0xc8, 0x8f }, .{ 0xf0, 0xc0, 0x5a }, .{ 0x66, 0xc2, 0xe8 },
     .{ 0xe0, 0x87, 0xd6 }, .{ 0xb8, 0xd4, 0x5a }, .{ 0xf0, 0xa0, 0x66 }, .{ 0x8c, 0xa0, 0xf0 }, .{ 0x5a, 0xd4, 0xc0 },
 };
+pub const max_chain_colors = 16;
+pub var chain_palette: [max_chain_colors][3]u8 = padPalette(&default_chain_palette);
+
+/// A palette padded to the maximum length (unused slots are black).
+pub fn padPalette(src: []const [3]u8) [max_chain_colors][3]u8 {
+    var out: [max_chain_colors][3]u8 = @splat(.{ 0, 0, 0 });
+    for (src, 0..) |c, i| out[i] = c;
+    return out;
+}
+pub var chain_count: u8 = default_chain_palette.len;
+/// Gradient schemes (low, middle, high) and the pLDDT bands (> 90, > 70, > 50, rest); theme values too.
+pub const default_bfactor_ramp = [3][3]u8{ .{ 0x1e, 0x4f, 0xd8 }, .{ 0xff, 0xff, 0xff }, .{ 0xe5, 0x2b, 0x2b } };
+pub const default_hydrophobic_ramp = [3][3]u8{ .{ 0x1e, 0x90, 0xff }, .{ 0xff, 0xff, 0xff }, .{ 0xff, 0x8c, 0x00 } };
+pub const default_electrostatic_ramp = [3][3]u8{ .{ 0xe5, 0x48, 0x4d }, .{ 0xff, 0xff, 0xff }, .{ 0x3b, 0x6f, 0xe0 } };
+pub const default_plddt_bands = [4][3]u8{ .{ 0x00, 0x53, 0xd6 }, .{ 0x65, 0xcb, 0xf3 }, .{ 0xff, 0xdb, 0x13 }, .{ 0xff, 0x7d, 0x45 } };
+pub var bfactor_ramp = default_bfactor_ramp;
+pub var hydrophobic_ramp = default_hydrophobic_ramp;
+pub var electrostatic_ramp = default_electrostatic_ramp;
+pub var plddt_bands = default_plddt_bands;
 /// Okabe & Ito (2008): distinguishable under the common color vision deficiencies.
 pub const okabe_ito_palette = [_][3]u8{
     .{ 0xe6, 0x9f, 0x00 }, .{ 0x56, 0xb4, 0xe9 }, .{ 0x00, 0x9e, 0x73 }, .{ 0xf0, 0xe4, 0x42 },
@@ -58,7 +78,7 @@ pub var palette: Palette = .default;
 
 pub fn chainColor(chain_index: usize) [3]u8 {
     return switch (palette) {
-        .default => chain_palette[chain_index % chain_palette.len],
+        .default => chain_palette[chain_index % @max(@as(usize, chain_count), 1)],
         .okabe_ito => okabe_ito_palette[chain_index % okabe_ito_palette.len],
         .tol => tol_palette[chain_index % tol_palette.len],
     };
@@ -85,11 +105,11 @@ pub const LegendInfo = struct {
 /// Color of a gradient scheme at `t` in [0, 1] (low → high), null for discrete schemes.
 pub fn legendColor(scheme: Scheme, t: f32) ?[3]u8 {
     return switch (scheme) {
-        .bfactor => ramp3(.{ 0x1e, 0x4f, 0xd8 }, .{ 0xff, 0xff, 0xff }, .{ 0xe5, 0x2b, 0x2b }, t),
+        .bfactor => ramp3(bfactor_ramp[0], bfactor_ramp[1], bfactor_ramp[2], t),
         .plddt => plddtColor(t * 100),
         .rainbow => rainbow(t),
-        .hydrophobic => ramp3(.{ 0x1e, 0x90, 0xff }, .{ 0xff, 0xff, 0xff }, .{ 0xff, 0x8c, 0x00 }, t),
-        .electrostatic => ramp3(.{ 0xe5, 0x48, 0x4d }, .{ 0xff, 0xff, 0xff }, .{ 0x3b, 0x6f, 0xe0 }, t),
+        .hydrophobic => ramp3(hydrophobic_ramp[0], hydrophobic_ramp[1], hydrophobic_ramp[2], t),
+        .electrostatic => ramp3(electrostatic_ramp[0], electrostatic_ramp[1], electrostatic_ramp[2], t),
         else => null,
     };
 }
@@ -135,13 +155,13 @@ pub fn apply(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged, scheme: Sc
             fn f(st: *Structure, i: usize) [3]u8 {
                 const kd = kyteDoolittle(st.residueOfAtom(i).compId()) orelse return .{ 0xc0, 0xc0, 0xc0 };
                 // -4.5 (hydrophilic) → blue, 0 → white, +4.5 → orange
-                return ramp3(.{ 0x1e, 0x90, 0xff }, .{ 0xff, 0xff, 0xff }, .{ 0xff, 0x8c, 0x00 }, (kd + 4.5) / 9.0);
+                return ramp3(hydrophobic_ramp[0], hydrophobic_ramp[1], hydrophobic_ramp[2], (kd + 4.5) / 9.0);
             }
         }.f),
         .electrostatic => forEach(s, mask, struct {
             fn f(st: *Structure, i: usize) [3]u8 {
                 const q = residueCharge(st.residueOfAtom(i).compId());
-                return ramp3(.{ 0xe5, 0x48, 0x4d }, .{ 0xff, 0xff, 0xff }, .{ 0x3b, 0x6f, 0xe0 }, (q + 1) / 2);
+                return ramp3(electrostatic_ramp[0], electrostatic_ramp[1], electrostatic_ramp[2], (q + 1) / 2);
             }
         }.f),
     }
@@ -196,7 +216,7 @@ fn applyBfactor(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) [2]f32 
     for (0..s.atomCount()) |i| {
         if (!inMask(mask, i)) continue;
         const t = (@as(f32, @floatCast(s.atom_bfactor[i])) - lo) / (hi - lo);
-        const c = ramp3(.{ 0x1e, 0x4f, 0xd8 }, .{ 0xff, 0xff, 0xff }, .{ 0xe5, 0x2b, 0x2b }, t);
+        const c = ramp3(bfactor_ramp[0], bfactor_ramp[1], bfactor_ramp[2], t);
         s.atom_color[i] = .{ c[0], c[1], c[2], s.atom_color[i][3] };
     }
     return .{ lo, hi };
@@ -208,10 +228,10 @@ pub fn isAlphaFoldModel(s: *const Structure) bool {
 }
 
 pub fn plddtColor(v: f32) [3]u8 {
-    if (v > 90) return .{ 0x00, 0x53, 0xd6 };
-    if (v > 70) return .{ 0x65, 0xcb, 0xf3 };
-    if (v > 50) return .{ 0xff, 0xdb, 0x13 };
-    return .{ 0xff, 0x7d, 0x45 };
+    if (v > 90) return plddt_bands[0];
+    if (v > 70) return plddt_bands[1];
+    if (v > 50) return plddt_bands[2];
+    return plddt_bands[3];
 }
 
 fn applyPlddt(s: *Structure, mask: ?*const std.DynamicBitSetUnmanaged) void {

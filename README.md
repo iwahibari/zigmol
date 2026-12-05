@@ -26,6 +26,7 @@ A light, fast molecular structure viewer written in Zig.
 - Camera paths: timed segments of combined turn / zoom / move / view, rendered to movies or played in the window; every camera command eases from the current view
 - Export: images, GIF / APNG / MP4 movies, interactive HTML, sessions, command scripts
 - Chat with Claude, OpenAI-compatible endpoints, GitHub Copilot or Claude Code; MCP server for agents
+- Themes as JSON files (every UI color, chain and gradient palettes, fonts): dark, light, or your own in the config folder ([docs/themes.md](docs/themes.md))
 - WASM plugins
 
 ## Install
@@ -72,7 +73,7 @@ The agent guide is [AGENTS.md](AGENTS.md).
 ## Documentation
 
 [docs/commands.md](docs/commands.md) (commands) · [AGENTS.md](AGENTS.md) (agents) ·
-[docs/plugins.md](docs/plugins.md) (plugins) · [docs/SPEC.md](docs/SPEC.md) (specification, Japanese) ·
+[docs/plugins.md](docs/plugins.md) (plugins) · [docs/themes.md](docs/themes.md) (themes, Japanese) · [docs/SPEC.md](docs/SPEC.md) (specification, Japanese) ·
 [docs/bench.md](docs/bench.md) (benchmarks)
 
 ## License

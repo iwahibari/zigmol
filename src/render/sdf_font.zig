@@ -78,8 +78,12 @@ const atlas_sizes = [_]u32{ 256, 512, 1024 };
 
 /// Build from the embedded UI font (Noto Sans JP) at `px_height` (the size labels are shown at) with `default_padding`,
 /// trying atlas sizes 256, 512, 1024 until the C builder succeeds.
+/// The font the atlas is built from: the bundled UI font unless the theme names another
+/// (the app sets this from theme.font_ui_data before the first atlas is built).
+pub var font_data: []const u8 = assets.font_noto_jp;
+
 pub fn build(gpa: std.mem.Allocator, px_height: f32) !Atlas {
-    const ttf = assets.font_noto_jp;
+    const ttf = font_data;
     for (atlas_sizes) |size| {
         const pixels = try gpa.alloc(u8, @as(usize, size) * size);
         errdefer gpa.free(pixels);

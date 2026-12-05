@@ -34,7 +34,7 @@ pub const Entry = struct {
 };
 
 pub const schema = [_]Entry{
-    .{ .key = "appearance.theme", .kind = .{ .choice = .{ .default = "dark", .options = &.{ "dark", "light" } } }, .desc = "UI color theme", .since = "M3" },
+    .{ .key = "appearance.theme", .kind = .{ .choice = .{ .default = "dark", .options = &.{ "dark", "light" } } }, .desc = "Theme: dark, light, or a custom file <config dir>/themes/<name>.json (colors, structure palettes, fonts; `theme save <name>` writes one to edit)", .since = "M3" },
     .{ .key = "appearance.ui_scale", .kind = .{ .float = .{ .default = 1.0, .min = 0.8, .max = 1.5, .step = 0.1 } }, .desc = "UI scale multiplier (on top of the monitor's scale)" },
     .{ .key = "render.background", .kind = .{ .color = .{ 0, 0, 0 } }, .desc = "Background color of the 3D view" },
     .{ .key = "render.quality", .kind = .{ .choice = .{ .default = "high", .options = &.{ "low", "medium", "high" } } }, .desc = "Rendering quality preset" },
@@ -112,6 +112,15 @@ pub fn keyList(buf: [][]const u8) []const []const u8 {
 
 pub const ParseValueError = error{ InvalidValue, OutOfMemory };
 
+/// Extra values a choice setting accepts at runtime (custom theme names for appearance.theme);
+/// set by the app. The returned slices must stay valid for the session (the value points into them).
+pub var extra_choices: ?*const fn (key: []const u8, buf: [][]const u8) []const []const u8 = null;
+
+pub fn extraChoicesFor(key: []const u8, buf: [][]const u8) []const []const u8 {
+    const f = extra_choices orelse return buf[0..0];
+    return f(key, buf);
+}
+
 /// Parse user text for entry `e` (as typed in `setting <key> <value>`). Error text goes to `err_buf`.
 pub fn parseValue(gpa: std.mem.Allocator, e: Entry, text: []const u8, err_buf: []u8) ParseValueError!Value {
     const t = std.mem.trim(u8, text, " \t\"");
@@ -146,9 +155,13 @@ pub fn parseValue(gpa: std.mem.Allocator, e: Entry, text: []const u8, err_buf: [
         },
         .choice => |spec| {
             for (spec.options) |o| if (std.ascii.eqlIgnoreCase(o, t)) return .{ .choice = o };
+            var xb: [32][]const u8 = undefined;
+            const extra = extraChoicesFor(e.key, &xb);
+            for (extra) |o| if (std.mem.eql(u8, o, t)) return .{ .choice = o };
             var w: std.Io.Writer = .fixed(err_buf);
             w.print("{s}: expected one of", .{e.key}) catch {};
             for (spec.options) |o| w.print(" {s}", .{o}) catch {};
+            for (extra) |o| w.print(" {s}", .{o}) catch {};
             w.print(", got '{s}'", .{t}) catch {};
             if (w.end < err_buf.len) err_buf[w.end] = 0;
             return error.InvalidValue;

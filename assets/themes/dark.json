@@ -1,0 +1,95 @@
+{
+  "name": "dark",
+  "ui": {
+    "app_bg": "#333333",
+    "panel_bg": "#2b2b2b",
+    "field_bg": "#1e1e1e",
+    "border": "#474747",
+    "border_active": "#8a8a8a",
+    "border_soft": "#555555",
+    "border_mid": "#777777",
+    "text": "#ececec",
+    "text_strong": "#ffffff",
+    "text_soft": "#c4c4c4",
+    "text_muted": "#b0b0b0",
+    "text_dim": "#8f8f8f",
+    "hover_bg": "#444444",
+    "row_hover_bg": "#3d3d3d",
+    "chip_on_bg": "#4a4a4a",
+    "chip_on_border": "#bdbdbd",
+    "field_border": "#8a8a8a",
+    "btn_hover_bg": "#4a4a4a",
+    "btn_hover_border": "#ffffff",
+    "icon_hover_bg": "#555555",
+    "icon_on_bg": "#5e5e5e",
+    "tab_on_bg": "#000000",
+    "swatch_border": "#bdbdbd",
+    "scrollbar": "#6a6a6a",
+    "accent": "#e5c07b",
+    "accent_text": "#1e1e1e",
+    "ok_green": "#9fd89f",
+    "err_red": "#ff9a92",
+    "warn_yellow": "#e5c07b",
+    "cmd_green": "#9fd89f",
+    "pre_text": "#d8d8d8",
+    "link_blue": "#9cc4ff",
+    "logo_gray": "#a0a0a0",
+    "logo_ink": "#ffffff",
+    "selection": "#39ff14",
+    "selection_text": "#102000",
+    "helix": "#0b7a7a",
+    "strand": "#a3229a",
+    "axis_x": "#e5484d",
+    "axis_y": "#46a758",
+    "axis_z": "#5b8def",
+    "view_text_on_light": "#1a1d22"
+  },
+  "structure": {
+    "selection": "#39ff14",
+    "chains": [
+      "#f08a7e",
+      "#7b74f0",
+      "#5fc88f",
+      "#f0c05a",
+      "#66c2e8",
+      "#e087d6",
+      "#b8d45a",
+      "#f0a066",
+      "#8ca0f0",
+      "#5ad4c0"
+    ],
+    "bfactor": [
+      "#1e4fd8",
+      "#ffffff",
+      "#e52b2b"
+    ],
+    "hydrophobic": [
+      "#1e90ff",
+      "#ffffff",
+      "#ff8c00"
+    ],
+    "electrostatic": [
+      "#e5484d",
+      "#ffffff",
+      "#3b6fe0"
+    ],
+    "plddt": [
+      "#0053d6",
+      "#65cbf3",
+      "#ffdb13",
+      "#ff7d45"
+    ]
+  },
+  "fonts": {
+    "ui": "",
+    "mono": "",
+    "size_ui": 15.5,
+    "size_ui_windows": 17,
+    "size_mono": 14,
+    "size_code": 16,
+    "size_chat": 16,
+    "size_small": 13,
+    "size_tooltip": 14,
+    "size_tiny": 11
+  }
+}

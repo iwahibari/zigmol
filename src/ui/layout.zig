@@ -8,6 +8,7 @@
 const std = @import("std");
 const c = @import("c");
 const theme = @import("theme.zig");
+const theme_file = @import("theme_file.zig");
 const w = @import("widgets.zig");
 const log = @import("../log.zig");
 const build_options = @import("build_options");
@@ -415,15 +416,45 @@ fn drawSettingMenu(ctx: *Context, popup_id: [:0]const u8, x: f32, h: f32) void {
     if (!c.igBeginPopup(popup_id.ptr, c.ImGuiWindowFlags_NoMove)) return;
     defer c.igEndPopup();
     const item: w.ButtonStyle = .{ .pad_x = 10, .min_width = 200, .height = theme.bar_h, .rounding = 0, .align_x = 0, .bg_hover = theme.btn_hover_bg };
-    // theme row: label + switch (the whole row toggles)
-    const row_y = c.igGetCursorScreenPos().y;
-    const row_x = c.igGetCursorScreenPos().x;
-    const light = std.mem.eql(u8, ctx.settings.getKey("appearance.theme").?.choice, "light");
-    var flip = w.button("##sm-theme", "light theme", .{ .pad_x = 10, .min_width = 200, .height = theme.bar_h, .rounding = 0, .align_x = 0, .bg_hover = theme.btn_hover_bg }, s);
-    c.igSetCursorScreenPos(w.v2(row_x + 200 * s - 10 * s - 32 * s, row_y + (theme.bar_h * s - 18 * s) / 2));
-    flip = w.toggle("##sm-theme-switch", light, s) or flip;
-    if (flip) _ = ctx.engine.run(.gui, if (light) "setting appearance.theme dark" else "setting appearance.theme light");
-    c.igSetCursorScreenPos(w.v2(row_x, row_y + theme.bar_h * s));
+    // themes: the built-in two, then the files in the themes folder (check mark on the current one)
+    const current = ctx.settings.getKey("appearance.theme").?.choice;
+    const dl = c.igGetWindowDrawList();
+    var ib: [32]u8 = undefined;
+    var cb: [160]u8 = undefined;
+    const menu_w = 200 * s;
+    const builtin_names = [_][]const u8{ "dark", "light" };
+    var all: [theme_file.max_themes + 2][]const u8 = undefined;
+    var n: usize = 0;
+    for (builtin_names) |name| {
+        all[n] = name;
+        n += 1;
+    }
+    for (theme_file.customNames()) |name| if (n < all.len) {
+        all[n] = name;
+        n += 1;
+    };
+    for (all[0..n], 0..) |name, i| {
+        const row = c.igGetCursorScreenPos();
+        var style = item;
+        style.verbatim = i >= builtin_names.len;
+        if (w.button(w.fmtZ(&ib, "##sm-theme-{d}", .{i}), name, style, s)) {
+            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "setting appearance.theme {s}", .{name}));
+            c.igCloseCurrentPopup();
+        }
+        if (std.mem.eql(u8, name, current)) w.icon(dl, .check, w.v2(row.x + menu_w - 10 * s - 12 * s, row.y + (theme.bar_h * s - 12 * s) / 2), 12 * s, theme.col32(theme.accent, 255), s);
+    }
+    w.hline(c.igGetCursorScreenPos().x, c.igGetCursorScreenPos().x + menu_w, c.igGetCursorScreenPos().y, theme.border);
+    c.igSetCursorScreenPos(w.v2(c.igGetCursorScreenPos().x, c.igGetCursorScreenPos().y + 1));
+    if (w.button("##sm-save-theme", "save theme as a file…", item, s)) {
+        _ = ctx.engine.run(.gui, "theme save");
+        c.igCloseCurrentPopup();
+    }
+    if (w.button("##sm-copy-themes", "copy themes folder path", item, s)) {
+        var pb: [std.fs.max_path_bytes]u8 = undefined;
+        var db: [std.fs.max_path_bytes]u8 = undefined;
+        c.igSetClipboardText(w.fmtZ(&pb, "{s}", .{theme_file.themesDir(&db, ctx.settings.path) orelse "(no config directory)"}));
+        c.igCloseCurrentPopup();
+    }
     if (w.button("##sm-copy", "copy setting.json path", item, s)) {
         var pb: [std.fs.max_path_bytes]u8 = undefined;
         c.igSetClipboardText(w.fmtZ(&pb, "{s}", .{if (ctx.settings.path.len > 0) ctx.settings.path else "(no config directory)"}));
@@ -1916,7 +1947,7 @@ fn drawLoading(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const scene = ctx.scene;
     const bg: theme.Rgb = .{ .r = scene.view.bg[0], .g = scene.view.bg[1], .b = scene.view.bg[2] };
     const light = theme.luminance(bg) > 0.5;
-    const fg = if (light) theme.hex("#1a1d22") else theme.text_soft;
+    const fg = if (light) theme.view_text_on_light else theme.text_soft;
     const empty = scene.models.items.len == 0;
     const bar_w = @as(f32, if (empty) 240 else 140) * s;
     const bar_h = 4 * s;
@@ -2055,7 +2086,7 @@ fn drawView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const scene = ctx.scene;
     const bg: theme.Rgb = .{ .r = scene.view.bg[0], .g = scene.view.bg[1], .b = scene.view.bg[2] };
     const light = theme.luminance(bg) > 0.5;
-    const hud_fg = if (light) theme.hex("#1a1d22") else theme.text_soft;
+    const hud_fg = if (light) theme.view_text_on_light else theme.text_soft;
     const dl = c.igGetWindowDrawList();
 
     // The 3D scene is rendered underneath by the GPU layer (clear color = view.bg);

@@ -22,6 +22,7 @@ English: [README.md](README.md)
 - カメラパス: 回転・ズーム・移動・view を組み合わせた時間付きの区間を積んで動画にする・窓で再生する。カメラ操作はいつも今の構図からなめらかに動く
 - 書き出し: 画像、GIF / APNG / MP4 の動画、対話的な HTML、セッション、コマンドスクリプト
 - チャット（Claude、OpenAI 互換、GitHub Copilot、Claude Code）とエージェント向け MCP サーバー
+- テーマは JSON ファイル（画面の全色・鎖と勾配のパレット・フォント）: dark / light のほか、設定フォルダに置いた自作のもの（[docs/themes.md](docs/themes.md)）
 - WASM プラグイン
 
 ## インストール
@@ -68,7 +69,7 @@ claude mcp add zigmol -- zigmol mcp --headless         # Claude Code に登録
 ## ドキュメント
 
 [docs/commands.md](docs/commands.md)（コマンド一覧）· [AGENTS.md](AGENTS.md)（エージェント）·
-[docs/plugins.md](docs/plugins.md)（プラグイン）· [docs/SPEC.md](docs/SPEC.md)（仕様）·
+[docs/plugins.md](docs/plugins.md)（プラグイン）· [docs/themes.md](docs/themes.md)（テーマ）· [docs/SPEC.md](docs/SPEC.md)（仕様）·
 [docs/bench.md](docs/bench.md)（ベンチマーク）
 
 ## ライセンス

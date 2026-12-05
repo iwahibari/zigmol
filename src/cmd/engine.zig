@@ -651,6 +651,8 @@ pub const Engine = struct {
     models_changed: bool = false,
     /// Set by `setting` so the app re-applies persistent settings.
     settings_changed: bool = false,
+    /// Set by `theme reload` so the app re-applies the palette to ImGui.
+    theme_changed: bool = false,
     /// Nesting depth of `run` scripts.
     script_depth: u8 = 0,
     /// Commands added by plugins (names and descriptions are owned by the registrant).
