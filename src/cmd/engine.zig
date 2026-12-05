@@ -1666,6 +1666,28 @@ test "renumber shifts a chain and undoes" {
     try std.testing.expect(!env.run("renumber /A zzz").ok);
 }
 
+test "reload re-reads every source and keeps the style, selection and camera" {
+    const gpa = std.testing.allocator;
+    var env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    env.scene.models.items[0].source = "tests/fixtures/1crn.pdb";
+    try std.testing.expect(env.run("select :1-10").ok);
+    try std.testing.expect(env.run("color sel red").ok);
+    try std.testing.expect(env.run("turn y 90").ok);
+    const n_sel = env.scene.models.items[0].selectedCount();
+    const cam = env.scene.camera;
+    const old_ptr = env.scene.models.items[0];
+    const o = env.run("reload");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(@as(usize, 1), env.scene.models.items.len);
+    const s = env.scene.models.items[0];
+    try std.testing.expect(s != old_ptr); // a fresh structure
+    try std.testing.expectEqual([4]u8{ 255, 0, 0, 255 }, s.atom_color[0]);
+    try std.testing.expectEqual(n_sel, s.selectedCount());
+    try std.testing.expectApproxEqAbs(cam.rot.y, env.scene.camera.rot.y, 1e-6);
+    try std.testing.expect(!env.run("reload extra").ok);
+}
+
 test "select, color, undo and redo" {
     const gpa = std.testing.allocator;
     var env = try TestEnv.init(gpa);

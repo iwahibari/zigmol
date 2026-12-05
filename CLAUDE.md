@@ -12,7 +12,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - 画面確認: zigmol <file> --frames 10 --screenshot out.ppm（GPU 読み戻し）。ピッキング確認: --pick x,y、ID バッファのダンプは環境変数 ZIGMOL_DEBUG_PICK=out.pgm。
   ドラッグ確認: --drag x0,y0,x1,y1（論理 px、フレーム 3〜23 で左ドラッグを合成し、終了後にドック幅をログに出す）
 - コマンド確認: zigmol <file> --cmd "select :1-10; color sel red" --frames 6 --ui command --screenshot out.ppm
-  （--ui は view|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|tabs|settings|theme|picker|open|open-native）。
+  （--ui は view|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|tabs|tab-menu|tab-rename|settings|theme|picker|open|open-native）。
   テスト中は ZIGMOL_NO_SETTINGS=1 か XDG_CONFIG_HOME を一時ディレクトリにして、実際の setting.json を汚さない。
 - docs/commands.md の再生成: zig build docs（レジストリ src/cmd/commands.zig から生成。手で編集しない）
 - ゴールデン画像テスト: zig build golden（tests/golden/cases.txt をヘッドレスで描画し参照 PNG と比較。描画結果は zig-out/golden/）。
@@ -114,7 +114,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   コマンドも GUI も chat も「今のタブ」に対して効く。Engine は共有で、engine.attach(scene, &state) でタブを切り替える
   （セッション固有の状態は engine.s: *SessionState）。GPU バッファ（renderer.models / labels.models）はタブごとに
   Session に退避・復帰するので切り替えで再アップロードしない。`tab new | tab <n> | tab close [n]` は engine.tab_hook
-  経由で同期的に切り替わる（`tab new; open 4hhb` が新しいタブで開く）。File > Open は現在のタブが空でなければ新しいタブに開く（file_dialog.confirm は `tab new` と `open` を別々に run する。1 行にまとめると
+  経由で同期的に切り替わる（`tab new; open 4hhb` が新しいタブで開く）。File > Open in new tab は現在のタブが空でなければ新しいタブに開き、File > Open in this tab（file_dialog.into_new_tab = false）とタブの右クリックメニュー（layout.drawTabMenu: open file in this tab… / rename… / reload。`tab rename [n] <name>` は Session.title、`reload` は commands.cmdReload が session.capture → restoreSession で全ファイルを読み直し、原子数が同じならスタイル・選択・カメラ・計測を戻す。確認は --ui tab-menu / tab-rename）は今のタブに足す（file_dialog.confirm は `tab new` と `open` を別々に run する。1 行にまとめると
   単独文でなくなり同期読み込みになって進捗バーが出ない）。
   確認: --ui tabs（2 タブで起動）、ヘッドレスは CI の tabs.log を参照。
 - 3D ビューのホバーはピック（renderer.pick、ポインタが動いたときだけ）で残基・原子名をツールチップに出す。
@@ -172,7 +172,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   変化で再読み込み）と scan、変化後は app.themeChanged（ui.applyTheme と全タブの dirty.colors）。`theme [list|save|reload]`
   コマンド（engine.theme_changed）。フォントファイルは起動時だけ（Ui.init と sdf_font.font_data）。構造体のデフォルト値に
   theme の色は書けない（ButtonStyle / IconStyle は null = テーマ既定）。
-- 画面構成（docs/mock、Zed 風。寸法はモックより大きく、Chrome 程度: ヘッダー theme.menubar_h 36 px、タブとドックのヘッダー tab_h / dock_bar_h 34 px、UI フォント theme.font_ui 15.5 px、ターミナル・コマンドログ・コマンド入力・チャットのコマンドカードは font_code 16 px、チャットの本文と入力欄は font_chat 16 px）: ヘッダー / 左ドック（アイコンバーで view・sequence・command・terminal・
+- 画面構成（docs/mock、Zed 風。寸法はモックより大きく、Chrome 程度: ヘッダー theme.menubar_h 36 px、タブとドックのヘッダー tab_h / dock_bar_h 34 px、UI フォント theme.font_ui 15.5 px、ターミナル・コマンドログ・コマンド入力・チャットのコマンドカードは font_code 16 px、チャットの本文と入力欄は font_chat 16 px。チャットの入力欄は折り返す複数行（zm_input_text_multiline ＋ WordWrap、Enter で送信・Ctrl+Enter で改行）で、composer の高さは layout.composerHeight が文の折り返し行数から出す（最大 6 行、それ以上はスクロール））: ヘッダー / 左ドック（アイコンバーで view・sequence・command・terminal・
   analysis・plugin を切替、layout.State.panel。既定幅 300 / 右 340。閉じたドックは幅 0 で何も描かず、開閉ボタンだけが
   中央のタブ列の端に出る）/ 中央（モデルのタブ、3D ビュー、その下端にモデル情報の行 layout.drawModelInfo：名前・
   鎖数・残基数・原子数）/ 右ドック（chat）/ ステータスバー（左にコマンド入力行

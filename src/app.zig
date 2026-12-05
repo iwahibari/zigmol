@@ -174,6 +174,8 @@ pub const Session = struct {
     label_models: std.ArrayList(labels_mod.ModelLabels) = .empty,
     free_labels: labels_mod.ModelLabels = .{},
     labels_scale: f32 = 0,
+    /// Title set with `tab rename` (owned); null = the first model's name.
+    title: ?[]u8 = null,
 
     fn releaseGpu(s: *Session, gpa: std.mem.Allocator) void {
         for (s.render_models.items) |*m| {
@@ -186,14 +188,15 @@ pub const Session = struct {
         s.free_labels.release();
     }
 
-    /// Tab title: the first model's name (plus a count), or "untitled".
+    /// Tab title: the renamed title, else the first model's name (plus a count), or "untitled".
     pub fn info(s: *const Session) layout.TabInfo {
         const n = s.scene.models.items.len;
+        const name = s.title orelse if (n > 0) s.scene.models.items[0].name else "untitled";
         if (s.loads.items.len > 0) {
             const j = s.loads.items[0];
-            return .{ .name = if (n > 0) s.scene.models.items[0].name else "untitled", .models = n, .loading = std.fs.path.basename(j.path), .progress = j.progress.fraction(), .stage = j.progress.stageName() };
+            return .{ .name = name, .models = n, .loading = std.fs.path.basename(j.path), .progress = j.progress.fraction(), .stage = j.progress.stageName() };
         }
-        return .{ .name = if (n > 0) s.scene.models.items[0].name else "untitled", .models = n };
+        return .{ .name = name, .models = n };
     }
 };
 
@@ -662,6 +665,7 @@ pub const App = struct {
         s.releaseGpu(self.gpa);
         s.state.deinit(self.gpa);
         s.scene.deinit();
+        if (s.title) |t| self.gpa.free(t);
         self.gpa.destroy(s);
     }
 
@@ -737,6 +741,18 @@ pub const App = struct {
             }
             self.pending_frames = @max(self.pending_frames, 2);
             return std.fmt.allocPrint(arena, "tab {d}: closed", .{idx + 1});
+        }
+        if (std.mem.eql(u8, sub, "rename")) { // arg = "<n> <name>", n = 0 for the current tab
+            const sp = std.mem.indexOfScalar(u8, arg, ' ') orelse arg.len;
+            const which = std.fmt.parseInt(usize, arg[0..sp], 10) catch 0;
+            const name = std.mem.trim(u8, arg[@min(sp + 1, arg.len)..], " ");
+            if (which > n) return error.NoSuchTab;
+            const idx = if (which == 0) self.active else which - 1;
+            const s = self.sessions.items[idx];
+            if (s.title) |t| self.gpa.free(t);
+            s.title = if (name.len > 0) try self.gpa.dupe(u8, name) else null;
+            self.pending_frames = @max(self.pending_frames, 2);
+            return std.fmt.allocPrint(arena, "tab {d}: {s}", .{ idx + 1, s.info().name });
         }
         return error.UnknownSubcommand;
     }

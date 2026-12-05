@@ -52,6 +52,8 @@ pub const FileDialog = struct {
     default_name_len: usize = 0,
     /// Opened for an agent's request (cancelling is logged so the chat shows what happened).
     from_prompt: bool = false,
+    /// File > Open: a structure goes to a new tab (false: File > Open in this tab / the tab menu).
+    into_new_tab: bool = true,
 
     pub const Verb = enum { open, save, movie };
 
@@ -133,6 +135,7 @@ pub const FileDialog = struct {
         d.extra_len = 0;
         d.default_name_len = 0;
         d.from_prompt = false;
+        d.into_new_tab = true;
     }
 
     /// An agent's `save` / `movie` with a bare name: ask where to put it, starting in the
@@ -278,10 +281,10 @@ pub const FileDialog = struct {
     /// Confirm with `path` (absolute or relative to the dialog folder).
     fn confirm(d: *FileDialog, engine: *Engine, path: []const u8) void {
         var cb: [std.fs.max_path_bytes + 32]u8 = undefined;
-        // a structure opens in a new tab unless the current one is still empty (File > Open).
-        // `tab new` runs on its own first: `open` loads in the background (progress bar in the
-        // tab) only when it is the lone statement of its line
-        if (d.mode == .open and engine.scene.models.items.len > 0) {
+        // a structure opens in a new tab unless the current one is still empty (File > Open in
+        // new tab). `tab new` runs on its own first: `open` loads in the background (progress bar
+        // in the tab) only when it is the lone statement of its line
+        if (d.mode == .open and d.into_new_tab and engine.scene.models.items.len > 0) {
             const t = engine.run(.gui, "tab new");
             if (!t.ok) {
                 d.setError("{s}", .{t.message});

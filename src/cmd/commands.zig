@@ -372,15 +372,24 @@ pub const all = [_]Command{
     },
     .{
         .name = "tab",
-        .summary = "Tabs are independent sessions (structures, camera, selection, undo, results); switch, open or close one",
-        .usage = "tab <n> | tab new | tab close [n]",
+        .summary = "Tabs are independent sessions (structures, camera, selection, undo, results); switch, open, close or rename one",
+        .usage = "tab <n> | tab new | tab close [n] | tab rename [n] <name>",
         .args = &.{
-            .{ .name = "what", .kind = .choice, .choices = &.{ "new", "close" }, .optional = true, .desc = "new opens an empty tab and switches to it; close closes tab n (the current one without n); a number alone switches" },
+            .{ .name = "what", .kind = .choice, .choices = &.{ "new", "close", "rename" }, .optional = true, .desc = "new opens an empty tab and switches to it; close closes tab n (the current one without n); rename sets the title of tab n (the current one without n; an empty name restores the file name); a number alone switches" },
             .{ .name = "n", .kind = .number, .optional = true, .desc = "tab number, 1-based, as shown in the tab strip" },
+            .{ .name = "name", .kind = .text, .optional = true, .desc = "the title shown in the tab strip (quote it if it has spaces)" },
         },
-        .examples = &.{ "tab 2", "tab new; open 4hhb", "tab close" },
+        .examples = &.{ "tab 2", "tab new; open 4hhb", "tab close", "tab rename \"apo form\"" },
         .undoable = false,
         .run = cmdTab,
+    },
+    .{
+        .name = "reload",
+        .summary = "Re-read every open file of this tab from disk, keeping the style, selection, camera, measurements and labels where the atom count still matches",
+        .usage = "reload",
+        .examples = &.{"reload"},
+        .undoable = false,
+        .run = cmdReload,
     },
     .{
         .name = "quit",
@@ -494,6 +503,33 @@ fn openSession(ctx: *Context, tok: @import("engine.zig").Token) RunError!Result 
     const eng = ctx.engine;
     const text = std.Io.Dir.cwd().readFileAlloc(eng.io, tok.text, ctx.arena, .limited(64 << 20)) catch |e| return ctx.fail(tok.pos, "cannot read '{s}': {s}", .{ tok.text, @errorName(e) });
     const sess = session.parse(ctx.arena, text) catch |e| return ctx.fail(tok.pos, "'{s}' is not a zigmol session: {s}", .{ tok.text, @errorName(e) });
+    return restoreSession(ctx, sess, "restored session", tok.text);
+}
+
+/// `reload`: snapshot the scene as a session (strings copied, the models are about to go),
+/// then re-open every source and put the style back.
+fn cmdReload(ctx: *Context, args: *Args) RunError!Result {
+    try ctx.rejectExtra(args);
+    try ctx.requireModels();
+    const eng = ctx.engine;
+    var sess = session.capture(ctx.arena, eng.scene) catch return error.OutOfMemory;
+    const models = ctx.arena.dupe(session.ModelState, sess.models) catch return error.OutOfMemory;
+    for (models) |*ms| {
+        ms.source = ctx.arena.dupe(u8, ms.source) catch return error.OutOfMemory;
+        ms.name = ctx.arena.dupe(u8, ms.name) catch return error.OutOfMemory;
+        ms.trajectory = ctx.arena.dupe(u8, ms.trajectory) catch return error.OutOfMemory;
+    }
+    sess.models = models;
+    const texts = ctx.arena.dupe(session.TextState, sess.texts) catch return error.OutOfMemory;
+    for (texts) |*ts| ts.text = ctx.arena.dupe(u8, ts.text) catch return error.OutOfMemory;
+    sess.texts = texts;
+    return restoreSession(ctx, sess, "reloaded", "");
+}
+
+/// Replace the scene with `sess`: every model is read from its source again and gets its
+/// saved style when the atom count still matches; then camera, view, measurements and labels.
+fn restoreSession(ctx: *Context, sess: session.Session, what: []const u8, label: []const u8) RunError!Result {
+    const eng = ctx.engine;
     eng.scene.closeAll();
     eng.s.clearResults(eng.gpa);
     var restyled: usize = 0;
@@ -526,7 +562,7 @@ fn openSession(ctx: *Context, tok: @import("engine.zig").Token) RunError!Result 
     eng.clearHistory();
     eng.models_changed = true;
     eng.needs_redraw = true;
-    return ctx.ok(eng.scene.atomCount(), "restored session {s}: {d} model(s), {d} measurement(s)", .{ tok.text, sess.models.len, sess.measures.len });
+    return ctx.ok(eng.scene.atomCount(), "{s}{s}{s}: {d} model(s), {d} measurement(s)", .{ what, if (label.len > 0) " " else "", label, sess.models.len, sess.measures.len });
 }
 
 /// `open x.xtc|.dcd|.nc`: attach the frames to the last model (same atom count required).
@@ -2039,8 +2075,22 @@ fn cmdTab(ctx: *Context, args: *Args) RunError!Result {
             arg = n.text;
         }
         try ctx.rejectExtra(args);
+    } else if (std.mem.eql(u8, tok.text, "rename")) {
+        // `tab rename [n] <name>`: the hook gets "<n> <name>" (n = 0 for the current tab)
+        const first = args.next() orelse return ctx.fail(args.i, "tab rename: expected a name", .{});
+        var n: usize = 0;
+        var name = first.text;
+        if (std.fmt.parseInt(usize, first.text, 10)) |v| {
+            if (args.next()) |second| {
+                n = v;
+                name = second.text;
+            }
+        } else |_| {}
+        try ctx.rejectExtra(args);
+        if (name.len > 64) return ctx.fail(first.pos, "tab rename: the name is longer than 64 bytes", .{});
+        arg = std.fmt.allocPrint(ctx.arena, "{d} {s}", .{ n, name }) catch return error.OutOfMemory;
     } else {
-        _ = std.fmt.parseInt(usize, tok.text, 10) catch return ctx.failUnknown(tok, "tab subcommand", spec.closest(tok.text, &.{ "new", "close" }, 2));
+        _ = std.fmt.parseInt(usize, tok.text, 10) catch return ctx.failUnknown(tok, "tab subcommand", spec.closest(tok.text, &.{ "new", "close", "rename" }, 2));
         try ctx.rejectExtra(args);
         sub = "select";
         arg = tok.text;

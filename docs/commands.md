@@ -43,7 +43,8 @@
 | `align` | `align <model> [to] <reference>` | Superpose a model onto a reference model by CA atoms (Kabsch) and report the RMSD | ○ |
 | `chat` | `chat login [key] | chat code <code> | chat logout | chat status | chat cancel` | Chat tab account: log in (Claude subscription / GitHub Copilot / API key), log out, or show the status | — |
 | `plugin` | `plugin list | plugin rescan | plugin load <dir> | plugin unload <name> | plugin reload <name> | plugin approve <name> | plugin deny <name>` | List, load, unload, reload, approve or deny WASM plugins | — |
-| `tab` | `tab <n> | tab new | tab close [n]` | Tabs are independent sessions (structures, camera, selection, undo, results); switch, open or close one | — |
+| `tab` | `tab <n> | tab new | tab close [n] | tab rename [n] <name>` | Tabs are independent sessions (structures, camera, selection, undo, results); switch, open, close or rename one | — |
+| `reload` | `reload` | Re-read every open file of this tab from disk, keeping the style, selection, camera, measurements and labels where the atom count still matches | — |
 | `quit` | `quit` | Exit zigmol | — |
 
 ## 各コマンド
@@ -637,14 +638,15 @@ List, load, unload, reload, approve or deny WASM plugins
 
 ### tab
 
-`tab <n> | tab new | tab close [n]`
+`tab <n> | tab new | tab close [n] | tab rename [n] <name>`
 
-Tabs are independent sessions (structures, camera, selection, undo, results); switch, open or close one
+Tabs are independent sessions (structures, camera, selection, undo, results); switch, open, close or rename one
 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
-| `what`（省略可） | choice: `new` / `close` | new opens an empty tab and switches to it; close closes tab n (the current one without n); a number alone switches |
+| `what`（省略可） | choice: `new` / `close` / `rename` | new opens an empty tab and switches to it; close closes tab n (the current one without n); rename sets the title of tab n (the current one without n; an empty name restores the file name); a number alone switches |
 | `n`（省略可） | number | tab number, 1-based, as shown in the tab strip |
+| `name`（省略可） | text | the title shown in the tab strip (quote it if it has spaces) |
 
 例:
 
@@ -652,6 +654,19 @@ Tabs are independent sessions (structures, camera, selection, undo, results); sw
 tab 2
 tab new; open 4hhb
 tab close
+tab rename "apo form"
+```
+
+### reload
+
+`reload`
+
+Re-read every open file of this tab from disk, keeping the style, selection, camera, measurements and labels where the atom count still matches
+
+例:
+
+```
+reload
 ```
 
 ### quit

@@ -65,6 +65,15 @@ pub const State = struct {
     theme_active: bool = false,
     /// Analysis page shown in the center (index into engine.s.pages).
     analysis_active: ?usize = null,
+    /// Right-clicked model tab (its menu: open here / rename / reload) and the rename box.
+    tab_menu: ?usize = null,
+    tab_menu_open: bool = false,
+    tab_menu_pos: w.Vec2 = .{ .x = 0, .y = 0 },
+    tab_rename: ?usize = null,
+    tab_rename_buf: [80]u8 = @splat(0),
+    tab_rename_focus: bool = false,
+    /// Put the keyboard focus back into the chat field on the next frame (after sending).
+    chat_refocus: bool = false,
     file_dialog: FileDialog = .{},
     /// Chat login box: typed key / code and the "remember" choice.
     chat_key_buf: [256]u8 = @splat(0),
@@ -104,6 +113,17 @@ pub const State = struct {
         }
         if (std.mem.eql(u8, name, "chat")) {
             st.right_open = true;
+            return true;
+        }
+        if (std.mem.eql(u8, name, "tab-menu")) {
+            st.tab_menu = 0;
+            st.tab_menu_open = true;
+            return true;
+        }
+        if (std.mem.eql(u8, name, "tab-rename")) {
+            st.tab_rename = 0;
+            st.tab_rename_focus = true;
+            @memset(&st.tab_rename_buf, 0);
             return true;
         }
         if (std.mem.eql(u8, name, "chat-model")) {
@@ -314,7 +334,8 @@ fn drawPreedit(ctx: *Context) void {
 const MenuEntry = struct { label: []const u8, cmd: []const u8, enabled: bool = true };
 const menus = [_]struct { label: []const u8, items: []const MenuEntry }{
     .{ .label = "file", .items = &.{
-        .{ .label = "open…", .cmd = "@open" },
+        .{ .label = "open in new tab…", .cmd = "@open" },
+        .{ .label = "open in this tab…", .cmd = "@open-here" },
         .{ .label = "close all", .cmd = "close" },
         .{ .label = "quit", .cmd = "quit" },
     } },
@@ -415,6 +436,95 @@ fn drawMenuBar(ctx: *Context, W: f32, h: f32) void {
         }
         c.igPopStyleColor(2);
         c.igPopStyleVar(1);
+    }
+}
+
+/// Right-click menu of a model tab: open a file into it, rename it, reload its files. Each
+/// entry switches to that tab first (the commands act on the current tab).
+fn drawTabMenu(ctx: *Context) void {
+    const s = ctx.scale;
+    const st = ctx.state;
+    if (st.tab_rename) |r| if (r >= ctx.tabs.len) {
+        st.tab_rename = null;
+    };
+    drawTabRename(ctx);
+    const i = st.tab_menu orelse return;
+    if (i >= ctx.tabs.len) {
+        st.tab_menu = null;
+        return;
+    }
+    c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(0, 2 * s));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_PopupBg, theme.vec4(theme.panel_bg, 1));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.border, 1));
+    defer {
+        c.igPopStyleColor(2);
+        c.igPopStyleVar(1);
+    }
+    const item: w.ButtonStyle = .{ .pad_x = 10, .min_width = 200, .height = theme.bar_h, .rounding = 0, .align_x = 0, .bg_hover = theme.btn_hover_bg };
+    c.igSetNextWindowPos(st.tab_menu_pos, c.ImGuiCond_Appearing, w.v2(0, 0));
+    if (c.igBeginPopup("##tab-menu", c.ImGuiWindowFlags_NoMove)) {
+        var cb: [32]u8 = undefined;
+        if (w.button("##tm-open", "open file in this tab…", item, s)) {
+            if (i != ctx.active_tab) _ = ctx.engine.run(.gui, w.fmtZ(&cb, "tab {d}", .{i + 1}));
+            st.settings_active = false;
+            st.theme_active = false;
+            st.analysis_active = null;
+            menuAction(ctx, "@open-here");
+            c.igCloseCurrentPopup();
+        }
+        if (w.button("##tm-rename", "rename…", item, s)) {
+            st.tab_rename = i;
+            @memset(&st.tab_rename_buf, 0);
+            const name = ctx.tabs[i].name;
+            const n = @min(name.len, st.tab_rename_buf.len - 1);
+            @memcpy(st.tab_rename_buf[0..n], name[0..n]);
+            st.tab_rename_focus = true;
+            c.igCloseCurrentPopup();
+        }
+        if (w.button("##tm-reload", "reload", item, s)) {
+            if (i != ctx.active_tab) _ = ctx.engine.run(.gui, w.fmtZ(&cb, "tab {d}", .{i + 1}));
+            _ = ctx.engine.run(.gui, "reload");
+            c.igCloseCurrentPopup();
+        }
+        c.igEndPopup();
+    } else {
+        st.tab_menu = null;
+    }
+}
+
+/// The rename box under a tab (tab menu > rename…): Enter renames (an empty name restores the
+/// file name), Escape or a click elsewhere cancels.
+fn drawTabRename(ctx: *Context) void {
+    const s = ctx.scale;
+    const st = ctx.state;
+    const r = st.tab_rename orelse return;
+    if (st.tab_rename_focus) _ = c.igOpenPopup_Str("##tab-rename", 0);
+    c.igSetNextWindowPos(st.tab_menu_pos, c.ImGuiCond_Appearing, w.v2(0, 0));
+    c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(8 * s, 6 * s));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_PopupBg, theme.vec4(theme.panel_bg, 1));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.border, 1));
+    defer {
+        c.igPopStyleColor(2);
+        c.igPopStyleVar(1);
+    }
+    if (c.igBeginPopup("##tab-rename", c.ImGuiWindowFlags_NoMove)) {
+        if (st.tab_rename_focus) c.igSetKeyboardFocusHere(0);
+        st.tab_rename_focus = false;
+        c.igSetNextItemWidth(220 * s);
+        const enter = c.igInputTextWithHint("##tab-rename-field", "tab name", &st.tab_rename_buf, st.tab_rename_buf.len, c.ImGuiInputTextFlags_EnterReturnsTrue | c.ImGuiInputTextFlags_AutoSelectAll, null, null);
+        if (enter) {
+            for (&st.tab_rename_buf) |*b| if (b.* == '"') {
+                b.* = '\'';
+            };
+            var line: [128]u8 = undefined;
+            const name = std.mem.trim(u8, std.mem.sliceTo(&st.tab_rename_buf, 0), " ");
+            _ = ctx.engine.run(.gui, w.fmtZ(&line, "tab rename {d} \"{s}\"", .{ r + 1, name }));
+            c.igCloseCurrentPopup();
+            st.tab_rename = null;
+        }
+        c.igEndPopup();
+    } else {
+        st.tab_rename = null;
     }
 }
 
@@ -606,6 +716,11 @@ fn menuAction(ctx: *Context, cmd: []const u8) void {
     const st = ctx.state;
     if (std.mem.eql(u8, cmd, "@open")) {
         st.file_dialog.show(ctx.gpa, ctx.engine.io, .open, ctx.engine.last_opened_dir orelse ctx.engine.home_dir);
+        return;
+    }
+    if (std.mem.eql(u8, cmd, "@open-here")) { // adds the structure to the current tab (like `open`)
+        st.file_dialog.show(ctx.gpa, ctx.engine.io, .open, ctx.engine.last_opened_dir orelse ctx.engine.home_dir);
+        st.file_dialog.into_new_tab = false;
         return;
     }
     if (std.mem.eql(u8, cmd, "@save-image")) {
@@ -1689,6 +1804,13 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
                 _ = ctx.engine.run(.gui, w.fmtZ(&cb, "tab {d}", .{i + 1}));
             }
         }
+        if ((c.igIsItemHovered(0) and c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Right, false)) or (st.tab_menu_open and st.tab_menu == i)) {
+            st.tab_menu = i;
+            st.tab_menu_open = false;
+            st.tab_menu_pos = w.v2(c.igGetItemRectMin().x, strip_y1 - 1);
+            _ = c.igOpenPopup_Str("##tab-menu", 0);
+        }
+        if (st.tab_rename == i and st.tab_rename_focus) st.tab_menu_pos = w.v2(c.igGetItemRectMin().x, strip_y1 - 1);
         if (tr.close or (c.igIsItemHovered(0) and c.igIsMouseClicked_Bool(c.ImGuiMouseButton_Middle, false))) {
             var cb: [32]u8 = undefined;
             _ = ctx.engine.run(.gui, w.fmtZ(&cb, "tab close {d}", .{i + 1}));
@@ -1746,6 +1868,7 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         }
     }
     c.igPopClipRect();
+    drawTabMenu(ctx);
     // remainder of the strip: bottom border and the "+" (new tab, then open a file into it)
     w.hline(x, p1.x, strip_y1 - 1, theme.border);
     c.igSetCursorScreenPos(w.v2(x + 6 * s, p0.y + (strip_h - 1 - 18 * s) / 2));
@@ -2272,7 +2395,7 @@ fn drawRightDock(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     drawModelChip(ctx, w.v2(chip_x0, p0.y + (theme.dock_bar_h * s - 1 - theme.chip_h * s) / 2), bx - 6 * s - chip_x0);
 
     // body (transcript) above the composer
-    const composer_h = theme.composer_h * s;
+    const composer_h = composerHeight(ctx, p1.x - p0.x);
     const composer_y = p1.y - composer_h;
     const inner_x0 = p0.x + @floor(theme.splitter_w * s / 2);
     c.igSetCursorScreenPos(w.v2(inner_x0, body_y));
@@ -2563,29 +2686,63 @@ fn stripPrompt(text: []const u8) []const u8 {
     return if (std.mem.startsWith(u8, text, "> ")) text[2..] else text;
 }
 
+const composer_pad_x: f32 = 10;
+const composer_max_lines: f32 = 6;
+
+/// Wrap width of the message field's text: the field is `dock width − 2 × pad`, the multiline
+/// input wraps at its content width minus the scrollbar (ImGui's rule).
+fn composerWrapWidth(dock_w: f32, s: f32) f32 {
+    return @max(1, dock_w - 2 * composer_pad_x * s - 2 * c.igGetStyle().*.FramePadding.x - c.igGetStyle().*.ScrollbarSize);
+}
+
+/// Height of the composer: the base height holds one line of the chat font; the field grows
+/// with the wrapped text up to `composer_max_lines` lines (then it scrolls).
+fn composerHeight(ctx: *Context, dock_w: f32) f32 {
+    const s = ctx.scale;
+    const text = std.mem.sliceTo(&ctx.state.chat_input, 0);
+    w.pushFont(ctx.font_ui, theme.font_chat);
+    defer w.popFont();
+    const line_h = c.igGetTextLineHeight();
+    if (text.len == 0) return theme.composer_h * s;
+    const h = c.igCalcTextSize(text.ptr, text.ptr + text.len, false, composerWrapWidth(dock_w, s)).y;
+    const lines = @min(@max(@round(h / line_h), 1), composer_max_lines);
+    return theme.composer_h * s + (lines - 1) * line_h;
+}
+
 /// The composer at the bottom of the chat dock: editor background, top border, the message
-/// field, then a row with the provider/model chip (opens the login box) and the send button.
+/// field (word-wrapped; Enter sends, Ctrl+Enter breaks the line), then a row with the
+/// provider/model chip (opens the login box) and the send button.
 fn drawComposer(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
     const st = ctx.state;
     const chat = ctx.chat;
     w.rect(p0, p1, theme.field_bg, 255, 0);
     w.hline(p0.x, p1.x, p0.y, theme.border);
-    const pad_x = 10 * s;
+    const pad_x = composer_pad_x * s;
     const row_h = 26 * s;
     const row_y = p1.y - 6 * s - row_h;
 
     // message field
-    c.igSetCursorScreenPos(w.v2(p0.x + pad_x, p0.y + 1 + 8 * s));
-    c.igSetNextItemWidth(p1.x - p0.x - 2 * pad_x);
+    const field_pos = w.v2(p0.x + pad_x, p0.y + 1 + 8 * s);
+    const field_w = p1.x - p0.x - 2 * pad_x;
+    c.igSetCursorScreenPos(field_pos);
     c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBg, theme.vec4(theme.field_bg, 0));
     c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBgHovered, theme.vec4(theme.field_bg, 0));
     c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBgActive, theme.vec4(theme.field_bg, 0));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_ChildBg, theme.vec4(theme.field_bg, 0));
     w.pushFont(ctx.font_ui, theme.font_chat);
-    const submitted = c.igInputTextWithHint("##chat-input", "Ask or instruct the agent", &st.chat_input, st.chat_input.len, c.ImGuiInputTextFlags_EnterReturnsTrue, null, null);
+    const field_h = row_y - 4 * s - field_pos.y;
+    if (st.chat_refocus) c.igSetKeyboardFocusHere(0);
+    st.chat_refocus = false;
+    const flags = c.ImGuiInputTextFlags_EnterReturnsTrue | c.ImGuiInputTextFlags_CtrlEnterForNewLine | c.ImGuiInputTextFlags_WordWrap;
+    const submitted = io_shim.zm_input_text_multiline("##chat-input", &st.chat_input, st.chat_input.len, field_w, field_h, flags);
+    if (st.chat_input[0] == 0 and !c.igIsItemActive()) { // the hint (a multiline field has none of its own)
+        const hint = "Ask or instruct the agent";
+        c.ImDrawList_AddText_Vec2(c.igGetWindowDrawList(), w.v2(field_pos.x + c.igGetStyle().*.FramePadding.x, field_pos.y + c.igGetStyle().*.FramePadding.y), theme.col32(theme.text_dim, 255), hint.ptr, hint.ptr + hint.len);
+    }
     w.popFont();
-    c.igPopStyleColor(3);
-    if (submitted) c.igSetKeyboardFocusHere(-1);
+    c.igPopStyleColor(4);
+    if (submitted) st.chat_refocus = true;
 
     // send / stop
     c.igSetCursorScreenPos(w.v2(p1.x - pad_x - 24 * s, row_y + (row_h - 22 * s) / 2));
