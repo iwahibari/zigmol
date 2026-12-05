@@ -55,8 +55,11 @@ pub const Model = struct {
     sphere_atoms: c.WGPUBuffer = null,
     bond_atoms: c.WGPUBuffer = null,
     line_atoms: c.WGPUBuffer = null,
-    /// One u32 per atom: halo strength 0..255 (`glow`).
+    /// One u32 per atom: halo strength 0..255 (`glow`), and the cartoon / surface glow layers
+    /// when they differ from it (null: the meshes read `glow`).
     glow: c.WGPUBuffer = null,
+    cartoon_glow: c.WGPUBuffer = null,
+    surf_glow: c.WGPUBuffer = null,
     any_glow: bool = false,
     info: c.WGPUBuffer = null,
     mesh_vb: c.WGPUBuffer = null,
@@ -97,7 +100,7 @@ pub const Model = struct {
     key: usize = 0,
 
     pub fn release(m: *Model) void {
-        inline for (.{ "positions", "colors", "cartoon_colors", "surf_colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms", "sel_line_atoms", "glow", "info", "mesh_vb", "mesh_ib" }) |f| {
+        inline for (.{ "positions", "colors", "cartoon_colors", "surf_colors", "radii", "sphere_atoms", "bond_atoms", "line_atoms", "sel_line_atoms", "glow", "cartoon_glow", "surf_glow", "info", "mesh_vb", "mesh_ib" }) |f| {
             if (@field(m, f) != null) c.wgpuBufferRelease(@field(m, f));
         }
         inline for (.{ "bind_group", "cartoon_bind_group", "surf_bind_group", "sel_bind_group" }) |f| {
@@ -411,15 +414,15 @@ pub const MolRenderer = struct {
         m.bond_count = @intCast(bond_atoms.items.len / 2);
         m.line_count = @intCast(line_atoms.items.len / 2);
 
-        m.bind_group = try self.modelBindGroup(m, m.colors, m.line_atoms, "model");
+        m.bind_group = try self.modelBindGroup(m, m.colors, m.line_atoms, m.glow, "model");
         try self.setLayerColors(m, .cartoon, s.cartoon_color);
         try self.setLayerColors(m, .surface, s.surface_color);
         try self.updateSelectionLines(index, s);
-        try self.updateGlow(index, s.atom_glow);
+        try self.updateGlow(index, s.atom_glow, s.cartoon_glow, s.surface_glow);
     }
 
-    /// A bind group over the model's buffers with `colors` at binding 1 and `lines` at 5.
-    fn modelBindGroup(self: *MolRenderer, m: *const Model, colors: c.WGPUBuffer, lines: c.WGPUBuffer, label: [:0]const u8) !c.WGPUBindGroup {
+    /// A bind group over the model's buffers with `colors` at binding 1, `lines` at 5 and `glow` at 7.
+    fn modelBindGroup(self: *MolRenderer, m: *const Model, colors: c.WGPUBuffer, lines: c.WGPUBuffer, glow: c.WGPUBuffer, label: [:0]const u8) !c.WGPUBindGroup {
         const entries = [bind_count]c.WGPUBindGroupEntry{
             .{ .binding = 0, .buffer = m.positions, .offset = 0, .size = c.wgpuBufferGetSize(m.positions) },
             .{ .binding = 1, .buffer = colors, .offset = 0, .size = c.wgpuBufferGetSize(colors) },
@@ -428,7 +431,7 @@ pub const MolRenderer = struct {
             .{ .binding = 4, .buffer = m.bond_atoms, .offset = 0, .size = c.wgpuBufferGetSize(m.bond_atoms) },
             .{ .binding = 5, .buffer = lines, .offset = 0, .size = c.wgpuBufferGetSize(lines) },
             .{ .binding = 6, .buffer = m.info, .offset = 0, .size = 16 },
-            .{ .binding = 7, .buffer = m.glow, .offset = 0, .size = c.wgpuBufferGetSize(m.glow) },
+            .{ .binding = 7, .buffer = glow, .offset = 0, .size = c.wgpuBufferGetSize(glow) },
         };
         return c.wgpuDeviceCreateBindGroup(self.gpu.device, &.{ .label = gpu_mod.str(label), .layout = self.model_layout, .entryCount = bind_count, .entries = &entries }) orelse return error.Layout;
     }
@@ -441,24 +444,77 @@ pub const MolRenderer = struct {
             .cartoon => &m.cartoon_colors,
             .surface => &m.surf_colors,
         };
-        const group = switch (layer) {
-            .cartoon => &m.cartoon_bind_group,
-            .surface => &m.surf_bind_group,
-        };
         const cols = colors orelse {
-            if (buf.* != null) c.wgpuBufferRelease(buf.*);
-            if (group.* != null) c.wgpuBindGroupRelease(group.*);
-            buf.* = null;
-            group.* = null;
+            if (buf.* != null) {
+                c.wgpuBufferRelease(buf.*);
+                buf.* = null;
+                try self.refreshLayerGroup(m, layer);
+            }
             return;
         };
         if (cols.len != m.atom_count or m.bind_group == null) return;
-        if (buf.* != null and group.* != null) {
+        if (buf.* != null) {
             c.wgpuQueueWriteBuffer(self.gpu.queue, buf.*, 0, cols.ptr, cols.len * 4);
             return;
         }
         buf.* = try self.makeStorage(if (layer == .cartoon) "cartoon colors" else "surface colors", std.mem.sliceAsBytes(cols));
-        group.* = try self.modelBindGroup(m, buf.*, m.line_atoms, if (layer == .cartoon) "model cartoon" else "model surface");
+        try self.refreshLayerGroup(m, layer);
+    }
+
+    /// Give the cartoon or surface mesh its own glow (null: back to the atom glow).
+    fn setLayerGlow(self: *MolRenderer, m: *Model, layer: MeshLayer, glow: ?[]const u8) !void {
+        const buf = switch (layer) {
+            .cartoon => &m.cartoon_glow,
+            .surface => &m.surf_glow,
+        };
+        const g = glow orelse {
+            if (buf.* != null) {
+                c.wgpuBufferRelease(buf.*);
+                buf.* = null;
+                try self.refreshLayerGroup(m, layer);
+            }
+            return;
+        };
+        if (g.len != m.atom_count or m.bind_group == null) return;
+        const fresh = buf.* == null;
+        if (fresh) buf.* = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str(if (layer == .cartoon) "cartoon glow" else "surface glow"), .usage = c.WGPUBufferUsage_Storage | c.WGPUBufferUsage_CopyDst, .size = @max(g.len, 1) * 4 }) orelse return error.Buffer;
+        try self.writeGlow(buf.*, g);
+        if (fresh) try self.refreshLayerGroup(m, layer);
+    }
+
+    /// Rebuild the layer's bind group from whichever of its own buffers exist (none: the mesh
+    /// reads the atom buffers through `bind_group`).
+    fn refreshLayerGroup(self: *MolRenderer, m: *Model, layer: MeshLayer) !void {
+        const group = switch (layer) {
+            .cartoon => &m.cartoon_bind_group,
+            .surface => &m.surf_bind_group,
+        };
+        if (group.* != null) c.wgpuBindGroupRelease(group.*);
+        group.* = null;
+        const colors = switch (layer) {
+            .cartoon => m.cartoon_colors,
+            .surface => m.surf_colors,
+        };
+        const glow = switch (layer) {
+            .cartoon => m.cartoon_glow,
+            .surface => m.surf_glow,
+        };
+        if (colors == null and glow == null) return;
+        group.* = try self.modelBindGroup(m, colors orelse m.colors, m.line_atoms, glow orelse m.glow, if (layer == .cartoon) "model cartoon" else "model surface");
+    }
+
+    /// Upload per-atom glow strengths as one u32 each (the shader reads a u32 array).
+    fn writeGlow(self: *MolRenderer, buf: c.WGPUBuffer, glow: []const u8) !void {
+        const words = try self.gpa.alloc(u32, @max(glow.len, 1));
+        defer self.gpa.free(words);
+        words[0] = 0;
+        for (glow, 0..) |g, i| words[i] = g;
+        c.wgpuQueueWriteBuffer(self.gpu.queue, buf, 0, words.ptr, words.len * 4);
+    }
+
+    fn anyGlowIn(glow: []const u8) bool {
+        for (glow) |g| if (g != 0) return true;
+        return false;
     }
 
     fn anyCartoon(s: *const Structure) bool {
@@ -533,7 +589,7 @@ pub const MolRenderer = struct {
         m.sel_line_count = @intCast(list.items.len / 2);
         if (m.sel_line_count == 0) return;
         m.sel_line_atoms = try self.makeStorage("sel_line_atoms", std.mem.sliceAsBytes(list.items));
-        m.sel_bind_group = try self.modelBindGroup(m, m.colors, m.sel_line_atoms, "model selection");
+        m.sel_bind_group = try self.modelBindGroup(m, m.colors, m.sel_line_atoms, m.glow, "model selection");
     }
 
     /// Replace the surface mesh of model `index` (empty = none). Same vertex layout as the cartoon.
@@ -575,20 +631,16 @@ pub const MolRenderer = struct {
         return false;
     }
 
-    /// Upload the per-atom glow strengths (one u32 per atom for the shader).
-    pub fn updateGlow(self: *MolRenderer, index: usize, glow: []const u8) !void {
+    /// Upload the per-atom glow strengths: the atom glow, and the cartoon / surface layers
+    /// when they glow on their own (null: the meshes use the atom glow).
+    pub fn updateGlow(self: *MolRenderer, index: usize, glow: []const u8, cartoon_glow: ?[]const u8, surface_glow: ?[]const u8) !void {
         if (index >= self.models.items.len) return;
         const m = &self.models.items[index];
         if (m.glow == null or glow.len != m.atom_count) return;
-        m.any_glow = false;
-        const words = try self.gpa.alloc(u32, @max(glow.len, 1));
-        defer self.gpa.free(words);
-        words[0] = 0;
-        for (glow, 0..) |g, i| {
-            words[i] = g;
-            if (g != 0) m.any_glow = true;
-        }
-        c.wgpuQueueWriteBuffer(self.gpu.queue, m.glow, 0, words.ptr, words.len * 4);
+        try self.writeGlow(m.glow, glow);
+        try self.setLayerGlow(m, .cartoon, cartoon_glow);
+        try self.setLayerGlow(m, .surface, surface_glow);
+        m.any_glow = anyGlowIn(glow) or anyGlowIn(cartoon_glow orelse glow) or anyGlowIn(surface_glow orelse glow);
     }
 
     /// Some atom glows: the post pass runs the halo blur.

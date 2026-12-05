@@ -62,7 +62,7 @@ preset 2                               # cartoon context, ligand + residues with
 hide solvent
 color protein lightgray; color ligand byelement
 label ligand residues
-glow ligand                            # soft halo around the ligand (set glow 2 for more)
+glow ligand                            # soft halo around the ligand (set glow 2 for more; `glow … cartoon|surface` lights one representation)
 view ligand
 ```
 then `check_framing {"spec": "ligand"}` (fix with `view` / `zoom` / `turn` / `hide` until most of

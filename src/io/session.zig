@@ -24,6 +24,11 @@ pub const ModelState = struct {
     cartoon_colors: ?[]const u8 = null,
     surface_colors: ?[]const u8 = null,
     label_colors: ?[]const u8 = null,
+    /// Glow strengths (`glow`): absent while nothing glows; the cartoon / surface layers only
+    /// when they glow on their own (Structure.cartoon_glow …).
+    glow: ?[]const u8 = null,
+    cartoon_glow: ?[]const u8 = null,
+    surface_glow: ?[]const u8 = null,
     /// Trajectory file attached with `open` ("" = none) and the frame shown.
     trajectory: []const u8 = "",
     frame: u32 = 0,
@@ -90,6 +95,11 @@ fn unrle(text: []const u8, out: []u8, width: usize) !void {
     if (i != out.len) return error.TooShort;
 }
 
+fn anyNonZero(bytes: []const u8) bool {
+    for (bytes) |b| if (b != 0) return true;
+    return false;
+}
+
 fn rleAlloc(arena: std.mem.Allocator, bytes: []const u8, width: usize) ![]const u8 {
     var aw: std.Io.Writer.Allocating = .init(arena);
     try rle(&aw.writer, bytes, width);
@@ -115,6 +125,9 @@ pub fn capture(arena: std.mem.Allocator, scene: *const Scene) !Session {
             .cartoon_colors = if (m.cartoon_color) |cc| try rleAlloc(arena, std.mem.sliceAsBytes(cc), 4) else null,
             .surface_colors = if (m.surface_color) |sc| try rleAlloc(arena, std.mem.sliceAsBytes(sc), 4) else null,
             .label_colors = if (m.label_color) |lc| try rleAlloc(arena, std.mem.sliceAsBytes(lc), 4) else null,
+            .glow = if (anyNonZero(m.atom_glow)) try rleAlloc(arena, m.atom_glow, 1) else null,
+            .cartoon_glow = if (m.cartoon_glow) |g| try rleAlloc(arena, g, 1) else null,
+            .surface_glow = if (m.surface_glow) |g| try rleAlloc(arena, g, 1) else null,
             .trajectory = m.trajectory_source,
             .frame = m.current_frame,
         };
@@ -160,6 +173,13 @@ pub fn applyModel(st: ModelState, m: *Structure) bool {
         if (pair[0]) |text| {
             const own = m.ensureLayer(pair[1]) catch return false;
             unrle(text, std.mem.sliceAsBytes(own), 4) catch return false;
+        }
+    }
+    if (st.glow) |text| unrle(text, m.atom_glow, 1) catch return false;
+    inline for (.{ .{ st.cartoon_glow, structure.Layer.cartoon }, .{ st.surface_glow, structure.Layer.surface } }) |pair| {
+        if (pair[0]) |text| {
+            const own = m.ensureGlowLayer(pair[1]) catch return false;
+            unrle(text, own, 1) catch return false;
         }
     }
     // an edited file must not smuggle values outside the enums
@@ -229,6 +249,8 @@ test "session round trip" {
     s.selected.set(11);
     (try s.ensureLayer(.cartoon))[5] = .{ 4, 5, 6, 255 };
     (try s.ensureLayer(.labels))[9] = .{ 7, 8, 9, 255 };
+    s.atom_glow[3] = 200;
+    (try s.ensureGlowLayer(.surface))[3] = 50;
     scene.camera.distance = 42;
     scene.view.bg = .{ 9, 8, 7 };
     try scene.addMeasure(.{ .kind = .distance, .atoms = .{ .{ .model = 0, .atom = 1 }, .{ .model = 0, .atom = 2 }, undefined, undefined }, .n = 2, .value = 1.5 });
@@ -259,6 +281,9 @@ test "session round trip" {
     try std.testing.expectEqual([4]u8{ 7, 8, 9, 255 }, s2.label_color.?[9]);
     try std.testing.expectEqual(@as(u8, structure.label_auto_alpha), s2.label_color.?[8][3]);
     try std.testing.expect(s2.surface_color == null);
+    try std.testing.expectEqual(@as(u8, 200), s2.atom_glow[3]);
+    try std.testing.expectEqual(@as(u8, 50), s2.surface_glow.?[3]);
+    try std.testing.expect(s2.cartoon_glow == null);
     try std.testing.expect(s2.atom_repr[7].spheres);
     try std.testing.expectEqual(structure.Label.residue, s2.atom_label[9]);
     try std.testing.expect(s2.selected.isSet(11) and !s2.selected.isSet(10));

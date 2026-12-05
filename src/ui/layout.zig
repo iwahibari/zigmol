@@ -1065,13 +1065,14 @@ fn reprRow(ctx: *Context, layer: structure.Layer, x: f32, y: f32, width: f32) vo
         for (scene.models.items) |m| if (m.selectedCount() > 0) break :blk true;
         break :blk false;
     };
-    // right to left: ⋯ (Atom: style, Labels: mode and size; the colors are in the picker), show / hide, swatch
+    // right to left: ⋯ (Atom: style and glow, Cartoon / Surface: glow, Labels: mode and size; the
+    // colors are in the picker), show / hide, swatch
     const dots_w = 24 * s;
     const eye_w = 26 * s;
     const act_h = 26 * s;
     const act_y = y + (h - act_h) / 2;
     const dots_x = x + width - 4 * s - dots_w;
-    if (layer == .atom or layer == .labels) {
+    {
         c.igSetCursorScreenPos(w.v2(dots_x, act_y));
         const menu_on = st.repr_menu == i and c.igIsPopupOpen_Str("##repr-menu", 0);
         if (w.iconButton(w.fmtZ(&id_buf, "##repr-more-{d}", .{i}), .dots, menu_on, .{ .w = dots_w / s, .h = act_h / s, .icon_size = 15 }, s)) {
@@ -1151,7 +1152,15 @@ fn subMenuRow(id: [:0]const u8, sub_id: [:0]const u8, label: []const u8, item: w
     return true;
 }
 
-/// Options menu (⋯) of the Atom row (atom style) and the Labels row (what to label, text size).
+/// Glow of the target's first atom in `layer`, as the percentage the `glow` command takes.
+fn targetGlowPercent(scene: *const Scene, layer: structure.Layer) u8 {
+    const t = targetAtom(scene) orelse return 0;
+    const g: u32 = scene.models.items[t.model].layerGlow(layer)[t.atom];
+    return @intCast((g * 100 + 127) / 255);
+}
+
+/// Options menu (⋯) of the representation rows: Atom has atom style and glow, Cartoon and
+/// Surface have glow, Labels has what to label and the text size.
 /// Colors and schemes live in the swatch's picker. Every choice runs one command.
 fn drawReprMenu(ctx: *Context) void {
     const s = ctx.scale;
@@ -1191,6 +1200,25 @@ fn drawReprMenu(ctx: *Context) void {
                     c.igCloseCurrentPopup();
                 }
                 if (style == st.atom_style) check.draw(r, s);
+            }
+            c.igEndPopup();
+        }
+    }
+    if (layer != .labels) {
+        if (subMenuRow("##rm-glow", "##rm-glow-sub", "glow", item, menu_w, s)) {
+            const current = targetGlowPercent(ctx.scene, layer);
+            const levels = [_]u8{ 0, 25, 50, 75, 100 };
+            for (levels, 0..) |pct, k| {
+                var lb: [12]u8 = undefined;
+                const r = c.igGetCursorScreenPos();
+                const text: []const u8 = if (pct == 0) "off" else w.fmtZ(&lb, "{d} %", .{pct});
+                if (w.button(w.fmtZ(&ib, "##rm-glow-{d}", .{k}), text, sub_item, s)) {
+                    // the target is the selection when there is one (the command's default)
+                    _ = ctx.engine.run(.gui, w.fmtZ(&cb, "glow {d} {s}", .{ pct, layer.name() }));
+                    close_all = true;
+                    c.igCloseCurrentPopup();
+                }
+                if (pct == current) check.draw(r, s);
             }
             c.igEndPopup();
         }

@@ -94,15 +94,18 @@ pub const EditKind = enum {
     coords,
     /// Residue numbering (`renumber`): the residue table is snapshotted whole.
     numbering,
-    /// Per-atom glow strength (`glow`).
+    /// Per-atom glow strength (`glow`), and the cartoon / surface glow layers (the array
+    /// exists before the edit begins, Structure.ensureGlowLayer).
     glow,
+    cartoon_glow,
+    surface_glow,
 
     fn elemSize(k: EditKind) usize {
         return switch (k) {
             .colors, .cartoon_colors, .surface_colors, .label_colors => 4,
             .repr => 1,
             .labels => 1,
-            .glow => 1,
+            .glow, .cartoon_glow, .surface_glow => 1,
             .coords => 12,
             .numbering => @sizeOf(structure.Residue),
         };
@@ -1142,6 +1145,8 @@ pub const Engine = struct {
             .repr => std.mem.sliceAsBytes(m.atom_repr),
             .labels => std.mem.sliceAsBytes(m.atom_label),
             .glow => m.atom_glow,
+            .cartoon_glow => m.cartoon_glow orelse layerBytes(null),
+            .surface_glow => m.surface_glow orelse layerBytes(null),
             .coords => std.mem.sliceAsBytes(m.coords()),
             .numbering => std.mem.sliceAsBytes(m.residues),
         };
@@ -1160,7 +1165,7 @@ pub const Engine = struct {
 
     fn markDirty(self: *Engine, kind: EditKind) void {
         switch (kind) {
-            .colors, .cartoon_colors, .surface_colors, .glow => self.scene.dirty.colors = true,
+            .colors, .cartoon_colors, .surface_colors, .glow, .cartoon_glow, .surface_glow => self.scene.dirty.colors = true,
             .repr => self.scene.dirty.geometry = true,
             .labels, .label_colors => {
                 self.scene.dirty.labels = true;
@@ -1667,6 +1672,42 @@ test "transparency sets the alpha channel, color keeps it, undo restores it" {
     try std.testing.expect(!env.run("transparency 120").ok);
     try std.testing.expect(env.run("undo; undo").ok);
     try std.testing.expectEqual(@as(u8, 255), s.surface_color.?[0][3]);
+}
+
+test "glow layers: cartoon and surface glow on their own and follow the atoms until then" {
+    const gpa = std.testing.allocator;
+    var env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    const s = env.scene.models.items[0];
+    try std.testing.expect(env.run("glow :1-3 50").ok);
+    try std.testing.expect(s.cartoon_glow == null);
+    try std.testing.expectEqual(@as(u8, 128), s.layerGlow(.cartoon)[0]);
+    // a layer of its own starts as a copy of the atom glow
+    try std.testing.expect(env.run("glow :1 cartoon").ok);
+    try std.testing.expectEqual(@as(u8, 255), s.cartoon_glow.?[0]);
+    try std.testing.expectEqual(@as(u8, 128), s.cartoon_glow.?[s.residues[1].atom_start]);
+    try std.testing.expectEqual(@as(u8, 128), s.atom_glow[0]);
+    try std.testing.expect(env.run("glow :2 30 surface").ok);
+    try std.testing.expectEqual(@as(u8, 77), s.surface_glow.?[s.residues[1].atom_start]);
+    // without a layer: the atoms and every layer that glows on its own
+    try std.testing.expect(env.run("glow :1-3 10").ok);
+    try std.testing.expectEqual(@as(u8, 26), s.atom_glow[0]);
+    try std.testing.expectEqual(@as(u8, 26), s.cartoon_glow.?[0]);
+    try std.testing.expectEqual(@as(u8, 26), s.surface_glow.?[0]);
+    try std.testing.expect(env.run("undo").ok);
+    try std.testing.expectEqual(@as(u8, 128), s.atom_glow[0]);
+    try std.testing.expectEqual(@as(u8, 255), s.cartoon_glow.?[0]);
+    try std.testing.expect(!env.run("glow :1 labels").ok);
+    try std.testing.expect(!env.run("glow :1 50 ribbon").ok);
+    // `glow off <layer>` clears that layer only
+    try std.testing.expect(env.run("glow off cartoon").ok);
+    try std.testing.expectEqual(@as(u8, 0), s.cartoon_glow.?[0]);
+    try std.testing.expectEqual(@as(u8, 128), s.atom_glow[0]);
+    try std.testing.expect(env.run("glow off").ok);
+    try std.testing.expectEqual(@as(u8, 0), s.atom_glow[0]);
+    try std.testing.expectEqual(@as(u8, 0), s.surface_glow.?[0]);
+    try std.testing.expect(env.run("undo").ok);
+    try std.testing.expectEqual(@as(u8, 128), s.atom_glow[0]);
 }
 
 test "glow marks atoms, scales with set glow, and undoes" {

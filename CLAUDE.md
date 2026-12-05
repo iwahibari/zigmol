@@ -135,8 +135,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   " <層>"、with_alpha = labels 以外の不透明度バー、with_schemes = Colored by のチップ列。チップは runScheme が
   `color <scheme|auto> <層>` を即実行して閉じる。不透明度はコマンドの hex を `#rrggbbaa` にして 1 コマンドのまま）。目は動作
   ボタンで状態を示さない（Atom は State.atom_style で `show <style>` / `hide atoms`、Labels は State.label_mode で
-  `label <mode>` / `label [sel] off`）。⋯ は Atom 行と Labels 行だけ（drawReprMenu: State.repr_menu、subMenuRow で
-  atom style ▸ / label ▸ / size ▸ = `setting render.label_size`）。Scene は Background（スウォッチ＋hex）、Effects
+  `label <mode>` / `label [sel] off`）。⋯ は全行（drawReprMenu: State.repr_menu、subMenuRow で Atom は atom style ▸ と
+  glow ▸、Cartoon / Surface は glow ▸ = `glow <0|25|50|75|100> <層>`（✓ は targetGlowPercent）、Labels は label ▸ /
+  size ▸ = `setting render.label_size`）。Scene は Background（スウォッチ＋hex）、Effects
   （toggleCell: scene.view を読んで塗る）、Camera（perspective / orthographic）。Quality はパネルに無く設定画面の
   render.quality。確認は --ui view / --ui view-menu（Atom 行のメニュー）/ --ui view-color（Atom 行のピッカー）。
 - 半透明: 色の α < 255 の原子（球・棒）・cartoon の残基・surface は G バッファに描かず（mol.wgsl の is_opaque で discard、影も落とさない）、
@@ -294,8 +295,11 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   始まる（app.applyViewSettings）。ゴールデンと GUI は従来の既定のまま。
   surface は src/render/surface.zig（CPU、ガウス密度 + surface nets）を src/render/surface_jobs.zig のワーカーで作り、
   app.requestSurfaces/collectSurfaces が世代を照合してアップロードする。
-  グロー: `glow [spec] [0-100|off]` が Structure.atom_glow（EditKind.glow、dirty.colors）を書き、renderer.updateGlow が
-  モデルのバインド 7（u32/原子）に載せる。mol.wgsl は光る原子を自己発光（shade_glow: 陰影を明るい原子色へ寄せる）で描き、
+  グロー: `glow [spec] [0-100|off] [atom|cartoon|surface]` が Structure.atom_glow（EditKind.glow、dirty.colors）を書き、
+  cartoon_glow / surface_glow は色の層と同じく `glow … cartoon` で初めて確保される（null = 原子の glow に従う。層省略時は
+  atom と独自の glow を持つ層。EditKind cartoon_glow / surface_glow、layerGlow / ensureGlowLayer。labels は光らない）。
+  renderer.updateGlow(atom, cartoon, surface) がモデルのバインド 7（u32/原子）に載せ、cartoon_bind_group / surf_bind_group は
+  独自の色か glow のどちらかがあるときだけ作る（refreshLayerGroup）。セッションは glow / cartoon_glow / surface_glow を省略可で持つ。mol.wgsl は光る原子を自己発光（shade_glow: 陰影を明るい原子色へ寄せる）で描き、
   G バッファの法線 α にグローを書く。post は半解像度で抽出（fs_glow_extract: 原子の色相を最大輝度にしたもの×グロー と被覆）→
   9 タップのガウス縦横（bloom_t: 近傍の強い光）→ もう 1 回（bloom_a: 広い光）→ 合成で、暗い背景では光として加算
   （1 − (1 − col)·e^(−light) で飽和しない）、白背景では色相のオーラへブレンド（背景輝度で補間）。強さは `set glow <0-3>`、

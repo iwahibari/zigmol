@@ -90,12 +90,13 @@ pub const all = [_]Command{
     .{
         .name = "glow",
         .summary = "Make atoms glow with a soft halo (figures: highlight a ligand or a site); `glow off` clears it",
-        .usage = "glow [spec] [<0-100>|off]",
+        .usage = "glow [spec] [<0-100>|off] [atom|cartoon|surface]",
         .args = &.{
             .{ .name = "spec", .kind = .spec, .optional = true, .desc = "atoms (default: the selection, else all)" },
             .{ .name = "strength", .kind = .text, .optional = true, .desc = "0-100 (default 100) or off; `set glow <factor>` scales the halo" },
+            .{ .name = "layer", .kind = .choice, .choices = &.{ "atom", "cartoon", "surface" }, .optional = true, .desc = "the representation that glows (default: atoms, plus the cartoon / surface layers that already glow on their own)" },
         },
-        .examples = &.{ "glow ligand", "glow /A:50-60 60", "glow off" },
+        .examples = &.{ "glow ligand", "glow /A:50-60 60", "glow off", "glow sel cartoon", "glow sel 40 surface", "glow off cartoon" },
         .run = cmdGlow,
     },
     .{
@@ -952,29 +953,66 @@ fn cmdHide(ctx: *Context, args: *Args) RunError!Result {
     return ctx.ok(n, "{d} atoms hidden ({s})", .{ n, name });
 }
 
+const glow_layer_names = [_][]const u8{ "atom", "cartoon", "surface" };
+
+fn parseGlowLayer(ctx: *Context, tok: @import("engine.zig").Token) RunError!structure.Layer {
+    const layer = parseLayer(tok.text) orelse return ctx.failUnknown(tok, "representation", spec.closest(tok.text, &glow_layer_names, 2));
+    if (layer == .labels) return ctx.fail(tok.pos, "labels do not glow: atom, cartoon or surface", .{});
+    return layer;
+}
+
+fn glowEditKind(layer: structure.Layer) @import("engine.zig").EditKind {
+    return switch (layer) {
+        .atom => .glow,
+        .cartoon => .cartoon_glow,
+        .surface => .surface_glow,
+        .labels => unreachable,
+    };
+}
+
+/// Write `value` into one glow layer of model `mi` for the masked atoms (undo recorded).
+fn glowLayer(ctx: *Context, m: *structure.Structure, mi: usize, layer: structure.Layer, mask: *const std.DynamicBitSetUnmanaged, value: u8) RunError!void {
+    const glow = m.ensureGlowLayer(layer) catch return error.OutOfMemory;
+    try ctx.beginEdit(mi, glowEditKind(layer));
+    var it = mask.iterator(.{});
+    while (it.next()) |i| glow[i] = value;
+}
+
 fn cmdGlow(ctx: *Context, args: *Args) RunError!Result {
     try ctx.requireModels();
-    // `glow off` alone clears every atom
+    // `glow off [layer]` alone clears every atom
     if (args.peek()) |tok| if (std.mem.eql(u8, tok.text, "off")) {
         _ = args.next();
+        var only: ?structure.Layer = null;
+        if (args.next()) |lt| only = try parseGlowLayer(ctx, lt);
         try ctx.rejectExtra(args);
         var n: usize = 0;
         for (ctx.models(), 0..) |m, mi| {
-            try ctx.beginEdit(mi, .glow);
-            @memset(m.atom_glow, 0);
+            inline for (.{ structure.Layer.atom, structure.Layer.cartoon, structure.Layer.surface }) |layer| {
+                if ((only orelse layer) == layer) if (m.layerGlowOwn(layer)) |own| {
+                    try ctx.beginEdit(mi, glowEditKind(layer));
+                    @memset(own, 0);
+                };
+            }
             n += m.atomCount();
         }
         ctx.scene().dirty.colors = true;
-        return ctx.ok(n, "glow off", .{});
+        return ctx.ok(n, "glow off ({s})", .{if (only) |l| l.name() else "all representations"});
     };
     const set = try ctx.target(args);
     var strength: f32 = 100;
+    var layer: ?structure.Layer = null;
     if (args.next()) |tok| {
-        if (std.mem.eql(u8, tok.text, "off")) {
-            strength = 0;
+        if (parseLayer(tok.text) != null) {
+            layer = try parseGlowLayer(ctx, tok);
         } else {
-            strength = std.fmt.parseFloat(f32, tok.text) catch return ctx.fail(tok.pos, "expected a strength 0-100 or off, got '{s}'", .{tok.text});
-            if (!(strength >= 0 and strength <= 100)) return ctx.fail(tok.pos, "strength must be between 0 and 100", .{});
+            if (std.mem.eql(u8, tok.text, "off")) {
+                strength = 0;
+            } else {
+                strength = std.fmt.parseFloat(f32, tok.text) catch return ctx.fail(tok.pos, "expected a strength 0-100 or off, got '{s}'", .{tok.text});
+                if (!(strength >= 0 and strength <= 100)) return ctx.fail(tok.pos, "strength must be between 0 and 100", .{});
+            }
+            if (args.next()) |lt| layer = try parseGlowLayer(ctx, lt);
         }
     }
     try ctx.rejectExtra(args);
@@ -982,13 +1020,19 @@ fn cmdGlow(ctx: *Context, args: *Args) RunError!Result {
     var n: usize = 0;
     for (ctx.models(), 0..) |m, mi| {
         if (set.masks[mi].count() == 0) continue;
-        try ctx.beginEdit(mi, .glow);
-        var it = set.masks[mi].iterator(.{});
-        while (it.next()) |i| m.atom_glow[i] = value;
-        n += set.masks[mi].count();
+        const mask = &set.masks[mi];
+        if (layer) |l| {
+            try glowLayer(ctx, m, mi, l, mask, value);
+        } else {
+            // the atoms, and the layers that glow on their own
+            try glowLayer(ctx, m, mi, .atom, mask, value);
+            if (m.cartoon_glow != null) try glowLayer(ctx, m, mi, .cartoon, mask, value);
+            if (m.surface_glow != null) try glowLayer(ctx, m, mi, .surface, mask, value);
+        }
+        n += mask.count();
     }
     ctx.scene().dirty.colors = true;
-    return ctx.ok(n, "{d} atoms glow {d:.0}%", .{ n, strength });
+    return ctx.ok(n, "{d} atoms glow {d:.0}% ({s})", .{ n, strength, if (layer) |l| l.name() else "all representations" });
 }
 
 fn cmdTransparency(ctx: *Context, args: *Args) RunError!Result {

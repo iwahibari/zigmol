@@ -115,6 +115,10 @@ pub const Structure = struct {
     atom_label: []Label = &.{},
     /// Glow strength 0..255 (`glow` command): a soft halo in the post pass.
     atom_glow: []u8 = &.{},
+    /// Glow of the cartoon / surface layers; null until the layer glows on its own
+    /// (`glow … cartoon`), then a copy of atom_glow that is edited separately.
+    cartoon_glow: ?[]u8 = null,
+    surface_glow: ?[]u8 = null,
     /// Selection bitset (the single selection shared by 3D, sequence and commands).
     selected: std.DynamicBitSetUnmanaged = .{},
 
@@ -247,6 +251,39 @@ pub const Structure = struct {
             .cartoon => self.cartoon_color = own,
             .surface => self.surface_color = own,
             .labels => self.label_color = own,
+        }
+        return own;
+    }
+
+    /// The glow drawn for `layer` (the atom glow while the layer follows it). Labels have none.
+    pub fn layerGlow(self: *const Structure, layer: Layer) []u8 {
+        return switch (layer) {
+            .atom, .labels => self.atom_glow,
+            .cartoon => self.cartoon_glow orelse self.atom_glow,
+            .surface => self.surface_glow orelse self.atom_glow,
+        };
+    }
+
+    /// The layer's own glow array (null while it follows the atom glow).
+    pub fn layerGlowOwn(self: *const Structure, layer: Layer) ?[]u8 {
+        return switch (layer) {
+            .atom => self.atom_glow,
+            .cartoon => self.cartoon_glow,
+            .surface => self.surface_glow,
+            .labels => null,
+        };
+    }
+
+    /// Give the cartoon or surface layer its own glow: a copy of the atom glow. Returns the array.
+    pub fn ensureGlowLayer(self: *Structure, layer: Layer) ![]u8 {
+        if (self.layerGlowOwn(layer)) |own| return own;
+        std.debug.assert(layer == .cartoon or layer == .surface);
+        const own = try self.allocator().alloc(u8, self.atomCount());
+        @memcpy(own, self.atom_glow);
+        switch (layer) {
+            .cartoon => self.cartoon_glow = own,
+            .surface => self.surface_glow = own,
+            else => unreachable,
         }
         return own;
     }

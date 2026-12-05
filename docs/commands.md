@@ -16,7 +16,7 @@
 | `show` | `show [spec] [sticks|spheres|ballstick|lines|cartoon|surface]` | Show atoms in a representation | ○ |
 | `hide` | `hide [spec] [repr|atoms]` | Hide a representation (all representations when none is given) | ○ |
 | `color` | `color [spec] <color|scheme|auto> [atom|cartoon|surface|labels]` | Color atoms with a single color or a scheme, for every representation or one of them | ○ |
-| `glow` | `glow [spec] [<0-100>|off]` | Make atoms glow with a soft halo (figures: highlight a ligand or a site); `glow off` clears it | ○ |
+| `glow` | `glow [spec] [<0-100>|off] [atom|cartoon|surface]` | Make atoms glow with a soft halo (figures: highlight a ligand or a site); `glow off` clears it | ○ |
 | `transparency` | `transparency [spec] <percent> [surface|cartoon|atom]` | Make a representation of atoms see-through (0 = opaque, 100 = invisible); colors keep it | ○ |
 | `renumber` | `renumber <spec> <+n|-n|start N>` | Shift the residue numbers of the chains touched by spec (+n / -n), or start them at N | ○ |
 | `label` | `label [spec] [residues|atoms|off|text <string>]` | Show residue or atom labels, or remove labels | ○ |
@@ -166,7 +166,7 @@ color sel white labels
 
 ### glow
 
-`glow [spec] [<0-100>|off]`
+`glow [spec] [<0-100>|off] [atom|cartoon|surface]`
 
 Make atoms glow with a soft halo (figures: highlight a ligand or a site); `glow off` clears it
 
@@ -174,6 +174,7 @@ Make atoms glow with a soft halo (figures: highlight a ligand or a site); `glow 
 | --- | --- | --- |
 | `spec`（省略可） | spec | atoms (default: the selection, else all) |
 | `strength`（省略可） | text | 0-100 (default 100) or off; `set glow <factor>` scales the halo |
+| `layer`（省略可） | choice: `atom` / `cartoon` / `surface` | the representation that glows (default: atoms, plus the cartoon / surface layers that already glow on their own) |
 
 例:
 
@@ -181,6 +182,9 @@ Make atoms glow with a soft halo (figures: highlight a ligand or a site); `glow 
 glow ligand
 glow /A:50-60 60
 glow off
+glow sel cartoon
+glow sel 40 surface
+glow off cartoon
 ```
 
 ### transparency
