@@ -87,6 +87,17 @@ struct PickOut {
     @builtin(frag_depth) depth: f32,
 };
 
+// See-through atoms and cartoon (color alpha < 1): left out of the G-buffer and blended over
+// the composited image afterwards (MolRenderer.drawTransparent), like transparent surfaces.
+struct AlphaOut {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+fn is_opaque(a: f32) -> bool {
+    return a >= 0.999;
+}
+
 // ---------------------------------------------------------------- spheres
 
 struct SphereVary {
@@ -141,6 +152,7 @@ fn sphere_hit(center: vec3<f32>, radius: f32, point: vec3<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_sphere(in: SphereVary) -> FragOut {
+    if (!is_opaque(in.color.a)) { discard; }
     let h = sphere_hit(in.center, in.radius, in.point);
     if (h.w < 0.0) { discard; }
     let n = (h.xyz - in.center) / in.radius;
@@ -161,9 +173,23 @@ fn fs_sphere_pick(in: SphereVary) -> PickOut {
     return o;
 }
 
-// Depth only, from the light's orthographic view (MolRenderer.drawShadow).
+@fragment
+fn fs_sphere_alpha(in: SphereVary) -> AlphaOut {
+    if (is_opaque(in.color.a)) { discard; }
+    let h = sphere_hit(in.center, in.radius, in.point);
+    if (h.w < 0.0) { discard; }
+    let n = (h.xyz - in.center) / in.radius;
+    var o: AlphaOut;
+    o.color = vec4<f32>(shade_glow(in.color.rgb, n, in.glow), in.color.a);
+    o.depth = depth_of(h.xyz);
+    return o;
+}
+
+// Depth only, from the light's orthographic view (MolRenderer.drawShadow). See-through
+// atoms cast no shadow.
 @fragment
 fn fs_sphere_shadow(in: SphereVary) -> @builtin(frag_depth) f32 {
+    if (!is_opaque(in.color.a)) { discard; }
     let h = sphere_hit(in.center, in.radius, in.point);
     if (h.w < 0.0) { discard; }
     return depth_of(h.xyz);
@@ -270,10 +296,28 @@ fn fs_cylinder(in: CylVary) -> FragOut {
     let rel = h.xyz - in.pa;
     let n = normalize(rel - dot(rel, axis) * axis);
     let col = select(in.color_b, in.color_a, h.w < 0.5);
+    if (!is_opaque(col.a)) { discard; }
     let g = select(in.glow_b, in.glow_a, h.w < 0.5);
     var o: FragOut;
     o.color = vec4<f32>(shade_glow(col.rgb, n, g), 1.0);
     o.normal = encode_normal(n, g);
+    o.depth = depth_of(h.xyz);
+    return o;
+}
+
+@fragment
+fn fs_cylinder_alpha(in: CylVary) -> AlphaOut {
+    let r = u.params.x;
+    let h = cylinder_hit(in.pa, in.pb, r, in.point);
+    if (h.w < 0.0) { discard; }
+    let col = select(in.color_b, in.color_a, h.w < 0.5);
+    if (is_opaque(col.a)) { discard; }
+    let axis = normalize(in.pb - in.pa);
+    let rel = h.xyz - in.pa;
+    let n = normalize(rel - dot(rel, axis) * axis);
+    let g = select(in.glow_b, in.glow_a, h.w < 0.5);
+    var o: AlphaOut;
+    o.color = vec4<f32>(shade_glow(col.rgb, n, g), col.a);
     o.depth = depth_of(h.xyz);
     return o;
 }
@@ -292,6 +336,7 @@ fn fs_cylinder_pick(in: CylVary) -> PickOut {
 fn fs_cylinder_shadow(in: CylVary) -> @builtin(frag_depth) f32 {
     let h = cylinder_hit(in.pa, in.pb, u.params.x, in.point);
     if (h.w < 0.0) { discard; }
+    if (!is_opaque(select(in.color_b.a, in.color_a.a, h.w < 0.5))) { discard; }
     return depth_of(h.xyz);
 }
 
@@ -399,6 +444,7 @@ fn vs_mesh(in: MeshIn) -> MeshVary {
 
 @fragment
 fn fs_mesh(in: MeshVary) -> LineOut {
+    if (!is_opaque(in.color.a)) { discard; }
     var n = normalize(in.n);
     // ribbons are two-sided: light the face that looks at the camera
     let to_eye = select(normalize(-in.vpos), vec3<f32>(0.0, 0.0, 1.0), is_ortho());
@@ -422,6 +468,22 @@ fn fs_mesh_alpha(in: MeshVary) -> @location(0) vec4<f32> {
     let to_eye = select(normalize(-in.vpos), vec3<f32>(0.0, 0.0, 1.0), is_ortho());
     if (dot(n, to_eye) < 0.0) { n = -n; }
     return vec4<f32>(shade(in.color.rgb, n), in.color.a);
+}
+
+// The cartoon's see-through part only (its opaque residues stay in the G-buffer).
+@fragment
+fn fs_mesh_alpha_part(in: MeshVary) -> @location(0) vec4<f32> {
+    if (is_opaque(in.color.a)) { discard; }
+    var n = normalize(in.n);
+    let to_eye = select(normalize(-in.vpos), vec3<f32>(0.0, 0.0, 1.0), is_ortho());
+    if (dot(n, to_eye) < 0.0) { n = -n; }
+    return vec4<f32>(shade(in.color.rgb, n), in.color.a);
+}
+
+// Shadow map: depth only, no see-through residues.
+@fragment
+fn fs_mesh_shadow(in: MeshVary) {
+    if (!is_opaque(in.color.a)) { discard; }
 }
 
 // ---------------------------------------------------------------- plugin overlay geometry

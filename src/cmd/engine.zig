@@ -1653,14 +1653,17 @@ test "transparency sets the alpha channel, color keeps it, undo restores it" {
     var env = try TestEnv.init(gpa);
     defer env.deinit(gpa);
     const s = env.scene.models.items[0];
+    // the surface layer gets the alpha (and so its own array); atoms stay opaque
     try std.testing.expect(env.run("transparency :1-3 50").ok);
-    try std.testing.expectEqual(@as(u8, 128), s.atom_color[0][3]);
+    try std.testing.expectEqual(@as(u8, 128), s.surface_color.?[0][3]);
+    try std.testing.expectEqual(@as(u8, 255), s.atom_color[0][3]);
     try std.testing.expect(env.run("color :1-3 red").ok);
-    try std.testing.expectEqual(@as(u8, 128), s.atom_color[0][3]);
+    try std.testing.expectEqual(@as(u8, 128), s.surface_color.?[0][3]);
+    try std.testing.expectEqual(@as(u8, 255), s.surface_color.?[0][0]);
     try std.testing.expectEqual(@as(u8, 255), s.atom_color[0][0]);
     try std.testing.expect(!env.run("transparency 120").ok);
     try std.testing.expect(env.run("undo; undo").ok);
-    try std.testing.expectEqual(@as(u8, 255), s.atom_color[0][3]);
+    try std.testing.expectEqual(@as(u8, 255), s.surface_color.?[0][3]);
 }
 
 test "glow marks atoms, scales with set glow, and undoes" {
@@ -1801,11 +1804,22 @@ test "color layers: cartoon, surface and labels keep their own colors" {
     try std.testing.expect(!env.run("color red auto").ok);
     try std.testing.expect(!env.run("color red stick").ok);
 
-    // transparency reaches every drawn layer
+    // transparency goes to the surface layer by default, to a named layer otherwise
     o = env.run("transparency :1 50");
     try std.testing.expect(o.ok);
-    try std.testing.expectEqual(s.atom_color[0][3], s.cartoon_color.?[0][3]);
-    try std.testing.expect(s.atom_color[0][3] < 255);
+    try std.testing.expectEqual(@as(u8, 128), s.surface_color.?[0][3]);
+    try std.testing.expectEqual(@as(u8, 255), s.atom_color[0][3]);
+    o = env.run("transparency :1 50 cartoon");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(@as(u8, 128), s.cartoon_color.?[0][3]);
+    try std.testing.expect(!env.run("transparency :1 50 labels").ok);
+    // #rrggbbaa sets color and alpha at once; the picker's command
+    o = env.run("color :1 #00ff0080 atom");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual([4]u8{ 0, 255, 0, 128 }, s.atom_color[0]);
+    o = env.run("color :1 #00ff00ff atom");
+    try std.testing.expect(o.ok);
+    try std.testing.expectEqual(@as(u8, 255), s.atom_color[0][3]);
 }
 
 test "errors carry position and suggestions" {

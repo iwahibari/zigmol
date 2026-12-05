@@ -12,7 +12,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - 画面確認: zigmol <file> --frames 10 --screenshot out.ppm（GPU 読み戻し）。ピッキング確認: --pick x,y、ID バッファのダンプは環境変数 ZIGMOL_DEBUG_PICK=out.pgm。
   ドラッグ確認: --drag x0,y0,x1,y1（論理 px、フレーム 3〜23 で左ドラッグを合成し、終了後にドック幅をログに出す）
 - コマンド確認: zigmol <file> --cmd "select :1-10; color sel red" --frames 6 --ui command --screenshot out.ppm
-  （--ui は view|view-menu|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|tabs|tab-menu|tab-rename|settings|theme|picker|open|open-native）。
+  （--ui は view|view-menu|view-color|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|tabs|tab-menu|tab-rename|settings|theme|picker|open|open-native）。
   テスト中は ZIGMOL_NO_SETTINGS=1 か XDG_CONFIG_HOME を一時ディレクトリにして、実際の setting.json を汚さない。
 - docs/commands.md の再生成: zig build docs（レジストリ src/cmd/commands.zig から生成。手で編集しない）
 - ゴールデン画像テスト: zig build golden（tests/golden/cases.txt をヘッドレスで描画し参照 PNG と比較。描画結果は zig-out/golden/）。
@@ -131,12 +131,19 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - view パネル（layout.drawViewPanel、docs/mock/View.html が正）: Selection / Representations / Scene の 3 節（見出しは sectionTitle の
   小さな大文字）。Selection は選択の要約カード（原子数、× = `select clear`）、ピル（pillStyle、折り返し）、chain ▾ のポップアップ、
   指定子の欄。Representations は structure.Layer ごとの 1 行（reprRow: 名前・色見本・show / hide の目・⋯）。色見本は対象
-  （targetAtom: 選択の最初の原子、無ければ原子 0）のその層の色で、クリックで st.picker.showWith("color ", " <層>")。目は動作
+  （targetAtom: 選択の最初の原子、無ければ原子 0）のその層の色で、クリックで st.picker.showLayer（prefix "color "、suffix
+  " <層>"、with_alpha = labels 以外の不透明度バー、with_schemes = Colored by のチップ列。チップは runScheme が
+  `color <scheme|auto> <層>` を即実行して閉じる。不透明度はコマンドの hex を `#rrggbbaa` にして 1 コマンドのまま）。目は動作
   ボタンで状態を示さない（Atom は State.atom_style で `show <style>` / `hide atoms`、Labels は State.label_mode で
-  `label <mode>` / `label [sel] off`）。⋯ は drawReprMenu（State.repr_menu、subMenuRow で atom style ▸ / colored by ▸ /
-  transparency ▸ / label ▸ のサブメニュー、follow atom colors = `color auto <層>`）。Scene は Background（スウォッチ＋hex）、
-  Effects（toggleCell: scene.view を読んで塗る）、Camera（perspective / orthographic）。Quality はパネルに無く設定画面の
-  render.quality。確認は --ui view / --ui view-menu（Atom 行のメニューを開く）。
+  `label <mode>` / `label [sel] off`）。⋯ は Atom 行と Labels 行だけ（drawReprMenu: State.repr_menu、subMenuRow で
+  atom style ▸ / label ▸ / size ▸ = `setting render.label_size`）。Scene は Background（スウォッチ＋hex）、Effects
+  （toggleCell: scene.view を読んで塗る）、Camera（perspective / orthographic）。Quality はパネルに無く設定画面の
+  render.quality。確認は --ui view / --ui view-menu（Atom 行のメニュー）/ --ui view-color（Atom 行のピッカー）。
+- 半透明: 色の α < 255 の原子（球・棒）・cartoon の残基・surface は G バッファに描かず（mol.wgsl の is_opaque で discard、影も落とさない）、
+  合成後の drawTransparent で alpha_sphere / alpha_cyl / alpha_cartoon_back|front / alpha_mesh_back|front がブレンドする
+  （Model.atom_alpha / cartoon_alpha / surf_alpha）。`transparency [spec] <pct> [surface|cartoon|atom]` は既定で surface 層の α。
+- ラベルの文字サイズは setting render.label_size（px、8–48、既定 18）。app.label_px → syncRenderer が labels.style.px_height に
+  写し、全タブの dirty.labels を立てる（アトラスはそのサイズで作り直し。凡例・スケールバーの文字も同じアトラス）。
 - sequence パネル（src/ui/sequence.zig）: 鎖ごとに見出し（折りたたみの山形＝配列だけ畳む、三値チェックボックス＝
   `select add|subtract #n/X`、色の見本、名前、残基数、右端の目＝`hide #n/X` / `show #n/X <repr>`。隠す前の表示法は
   State.remembered に覚え、無ければ cartoon か sticks）。ポリマー残基は 1 文字のマスで二次構造を背景色に、行頭の

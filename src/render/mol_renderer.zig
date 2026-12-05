@@ -84,8 +84,12 @@ pub const Model = struct {
     surf_index_count: u32 = 0,
     /// Structure the surface mesh belongs to (pointer), so a model swap drops it.
     surf_key: usize = 0,
-    /// Some atom has alpha < 255: the surface is drawn blended after the composite instead.
+    /// Some atom has alpha < 255 in the surface layer: the surface is drawn blended after the
+    /// composite instead. `atom_alpha` / `cartoon_alpha`: the atom and cartoon layers have
+    /// see-through parts, blended there too (the shaders split the parts by alpha).
     surf_alpha: bool = false,
+    atom_alpha: bool = false,
+    cartoon_alpha: bool = false,
     /// `uploadModel` skipped the cartoon (large structure): the app builds it on a worker.
     cartoon_deferred: bool = false,
     /// Structure the buffers were built from (pointer): a re-upload of the same structure may
@@ -142,6 +146,11 @@ pub const MolRenderer = struct {
     /// Transparent surfaces: blended into the final image, back faces then front faces.
     alpha_mesh_back: c.WGPURenderPipeline,
     alpha_mesh_front: c.WGPURenderPipeline,
+    /// See-through atoms (color alpha < 1) and cartoon residues, blended the same way.
+    alpha_sphere: c.WGPURenderPipeline,
+    alpha_cyl: c.WGPURenderPipeline,
+    alpha_cartoon_back: c.WGPURenderPipeline,
+    alpha_cartoon_front: c.WGPURenderPipeline,
     /// Uniforms of the light's view (bind group 0 during drawShadow).
     shadow_uniform_buf: c.WGPUBuffer,
     shadow_uniform_group: c.WGPUBindGroup,
@@ -229,6 +238,10 @@ pub const MolRenderer = struct {
             .shadow_mesh = null,
             .alpha_mesh_back = null,
             .alpha_mesh_front = null,
+            .alpha_sphere = null,
+            .alpha_cyl = null,
+            .alpha_cartoon_back = null,
+            .alpha_cartoon_front = null,
             .shadow_uniform_buf = shadow_uniform_buf,
             .shadow_uniform_group = shadow_uniform_group,
         };
@@ -243,9 +256,13 @@ pub const MolRenderer = struct {
         self.pipe_overlay = try self.makePipeline("vs_overlay", "fs_overlay", c.WGPUPrimitiveTopology_TriangleList, .color, true);
         self.shadow_sphere = try self.makePipeline("vs_sphere", "fs_sphere_shadow", c.WGPUPrimitiveTopology_TriangleStrip, .shadow, false);
         self.shadow_cyl = try self.makePipeline("vs_cylinder", "fs_cylinder_shadow", c.WGPUPrimitiveTopology_TriangleList, .shadow, false);
-        self.shadow_mesh = try self.makePipeline("vs_mesh", null, c.WGPUPrimitiveTopology_TriangleList, .shadow, true);
+        self.shadow_mesh = try self.makePipeline("vs_mesh", "fs_mesh_shadow", c.WGPUPrimitiveTopology_TriangleList, .shadow, true);
         self.alpha_mesh_back = try self.makePipeline("vs_mesh", "fs_mesh_alpha", c.WGPUPrimitiveTopology_TriangleList, .alpha_back, true);
         self.alpha_mesh_front = try self.makePipeline("vs_mesh", "fs_mesh_alpha", c.WGPUPrimitiveTopology_TriangleList, .alpha_front, true);
+        self.alpha_sphere = try self.makePipeline("vs_sphere", "fs_sphere_alpha", c.WGPUPrimitiveTopology_TriangleStrip, .alpha, false);
+        self.alpha_cyl = try self.makePipeline("vs_cylinder", "fs_cylinder_alpha", c.WGPUPrimitiveTopology_TriangleList, .alpha, false);
+        self.alpha_cartoon_back = try self.makePipeline("vs_mesh", "fs_mesh_alpha_part", c.WGPUPrimitiveTopology_TriangleList, .alpha_back, true);
+        self.alpha_cartoon_front = try self.makePipeline("vs_mesh", "fs_mesh_alpha_part", c.WGPUPrimitiveTopology_TriangleList, .alpha_front, true);
         return self;
     }
 
@@ -254,7 +271,7 @@ pub const MolRenderer = struct {
         self.models.deinit(self.gpa);
         self.releasePickTargets();
         for (&self.extras) |*e| e.release();
-        inline for (.{ "pipe_sphere", "pipe_cyl", "pipe_line", "pick_sphere", "pick_cyl", "pick_line", "pipe_mesh", "pick_mesh", "pipe_overlay", "shadow_sphere", "shadow_cyl", "shadow_mesh", "alpha_mesh_back", "alpha_mesh_front" }) |f| c.wgpuRenderPipelineRelease(@field(self, f));
+        inline for (.{ "pipe_sphere", "pipe_cyl", "pipe_line", "pick_sphere", "pick_cyl", "pick_line", "pipe_mesh", "pick_mesh", "pipe_overlay", "shadow_sphere", "shadow_cyl", "shadow_mesh", "alpha_mesh_back", "alpha_mesh_front", "alpha_sphere", "alpha_cyl", "alpha_cartoon_back", "alpha_cartoon_front" }) |f| c.wgpuRenderPipelineRelease(@field(self, f));
         c.wgpuBindGroupRelease(self.shadow_uniform_group);
         c.wgpuBufferRelease(self.shadow_uniform_buf);
         c.wgpuBindGroupRelease(self.uniform_group);
@@ -268,7 +285,8 @@ pub const MolRenderer = struct {
 
     /// What a pipeline writes: the G-buffer, atom ids, depth only (shadow map), or a blended
     /// color over the final image (transparent surfaces; back and front faces separately).
-    const PassMode = enum { color, pick, shadow, alpha_back, alpha_front };
+    /// `alpha` = blended impostors (no culling), `alpha_back` / `alpha_front` = blended mesh faces.
+    const PassMode = enum { color, pick, shadow, alpha, alpha_back, alpha_front };
 
     fn makePipeline(self: *MolRenderer, vs: [:0]const u8, fs: ?[:0]const u8, topology: c.WGPUPrimitiveTopology, mode: PassMode, mesh: bool) !c.WGPURenderPipeline {
         const for_pick = mode == .pick;
@@ -278,7 +296,7 @@ pub const MolRenderer = struct {
             .{ .format = c.WGPUVertexFormat_Uint32, .offset = 24, .shaderLocation = 2 },
         };
         const vb_layout: c.WGPUVertexBufferLayout = .{ .arrayStride = @sizeOf(cartoon.Vertex), .stepMode = c.WGPUVertexStepMode_Vertex, .attributeCount = attrs.len, .attributes = &attrs };
-        const alpha = mode == .alpha_back or mode == .alpha_front;
+        const alpha = mode == .alpha or mode == .alpha_back or mode == .alpha_front;
         const blend: c.WGPUBlendState = if (alpha) .{
             .color = .{ .operation = c.WGPUBlendOperation_Add, .srcFactor = c.WGPUBlendFactor_SrcAlpha, .dstFactor = c.WGPUBlendFactor_OneMinusSrcAlpha },
             .alpha = .{ .operation = c.WGPUBlendOperation_Add, .srcFactor = c.WGPUBlendFactor_One, .dstFactor = c.WGPUBlendFactor_OneMinusSrcAlpha },
@@ -294,7 +312,7 @@ pub const MolRenderer = struct {
         const fragment: c.WGPUFragmentState = .{
             .module = self.shader,
             .entryPoint = gpu_mod.str(fs orelse ""),
-            .targetCount = switch (mode) { .color => 2, .pick, .alpha_back, .alpha_front => 1, .shadow => 0 },
+            .targetCount = switch (mode) { .color => 2, .pick, .alpha, .alpha_back, .alpha_front => 1, .shadow => 0 },
             .targets = if (mode == .shadow) null else &targets,
         };
         const stencil: c.WGPUStencilFaceState = .{ .compare = c.WGPUCompareFunction_Always, .failOp = c.WGPUStencilOperation_Keep, .depthFailOp = c.WGPUStencilOperation_Keep, .passOp = c.WGPUStencilOperation_Keep };
@@ -547,11 +565,14 @@ pub const MolRenderer = struct {
         c.wgpuQueueWriteBuffer(self.gpu.queue, m.colors, 0, colors.ptr, colors.len * 4);
         self.setLayerColors(m, .cartoon, cartoon_colors) catch {};
         self.setLayerColors(m, .surface, surface_colors) catch {};
-        m.surf_alpha = false;
-        for (surface_colors orelse colors) |col| if (col[3] < 255) {
-            m.surf_alpha = true;
-            break;
-        };
+        m.surf_alpha = anyAlpha(surface_colors orelse colors);
+        m.cartoon_alpha = anyAlpha(cartoon_colors orelse colors);
+        m.atom_alpha = anyAlpha(colors);
+    }
+
+    fn anyAlpha(colors: []const [4]u8) bool {
+        for (colors) |col| if (col[3] < 255) return true;
+        return false;
     }
 
     /// Upload the per-atom glow strengths (one u32 per atom for the shader).
@@ -576,9 +597,13 @@ pub const MolRenderer = struct {
         return false;
     }
 
-    /// Any model whose surface must be drawn blended (see drawTransparent).
+    /// Any model with something to draw blended (see drawTransparent).
     pub fn anyTransparent(self: *const MolRenderer) bool {
-        for (self.models.items) |m| if (m.surf_alpha and m.surf_index_count > 0) return true;
+        for (self.models.items) |m| {
+            if (m.surf_alpha and m.surf_index_count > 0) return true;
+            if (m.cartoon_alpha and m.mesh_index_count > 0) return true;
+            if (m.atom_alpha and (m.sphere_count > 0 or m.bond_count > 0)) return true;
+        }
         return false;
     }
 
@@ -590,7 +615,29 @@ pub const MolRenderer = struct {
         c.wgpuRenderPassEncoderSetScissorRect(pass, rect.x, rect.y, rect.w, rect.h);
         c.wgpuRenderPassEncoderSetBindGroup(pass, 0, self.uniform_group, 0, null);
         for (self.models.items) |*m| {
-            if (!m.surf_alpha or m.surf_index_count == 0 or m.bind_group == null) continue;
+            if (m.bind_group == null) continue;
+            // see-through atoms (the shaders keep the opaque ones out of this pass)
+            if (m.atom_alpha) {
+                c.wgpuRenderPassEncoderSetBindGroup(pass, 1, m.bind_group, 0, null);
+                if (m.sphere_count > 0) {
+                    c.wgpuRenderPassEncoderSetPipeline(pass, self.alpha_sphere);
+                    c.wgpuRenderPassEncoderDraw(pass, 4, m.sphere_count, 0, 0);
+                }
+                if (m.bond_count > 0) {
+                    c.wgpuRenderPassEncoderSetPipeline(pass, self.alpha_cyl);
+                    c.wgpuRenderPassEncoderDraw(pass, 36, m.bond_count, 0, 0);
+                }
+            }
+            if (m.cartoon_alpha and m.mesh_index_count > 0) {
+                c.wgpuRenderPassEncoderSetBindGroup(pass, 1, if (m.cartoon_bind_group != null) m.cartoon_bind_group else m.bind_group, 0, null);
+                c.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, m.mesh_vb, 0, c.wgpuBufferGetSize(m.mesh_vb));
+                c.wgpuRenderPassEncoderSetIndexBuffer(pass, m.mesh_ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(m.mesh_ib));
+                c.wgpuRenderPassEncoderSetPipeline(pass, self.alpha_cartoon_back);
+                c.wgpuRenderPassEncoderDrawIndexed(pass, m.mesh_index_count, 1, 0, 0, 0);
+                c.wgpuRenderPassEncoderSetPipeline(pass, self.alpha_cartoon_front);
+                c.wgpuRenderPassEncoderDrawIndexed(pass, m.mesh_index_count, 1, 0, 0, 0);
+            }
+            if (!m.surf_alpha or m.surf_index_count == 0) continue;
             c.wgpuRenderPassEncoderSetBindGroup(pass, 1, if (m.surf_bind_group != null) m.surf_bind_group else m.bind_group, 0, null);
             c.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, m.surf_vb, 0, c.wgpuBufferGetSize(m.surf_vb));
             c.wgpuRenderPassEncoderSetIndexBuffer(pass, m.surf_ib, c.WGPUIndexFormat_Uint32, 0, c.wgpuBufferGetSize(m.surf_ib));
@@ -637,16 +684,16 @@ pub const MolRenderer = struct {
         c.wgpuRenderPassEncoderSetViewport(pass, @floatFromInt(rect.x), @floatFromInt(rect.y), @floatFromInt(rect.w), @floatFromInt(rect.h), 0, 1);
         c.wgpuRenderPassEncoderSetScissorRect(pass, rect.x, rect.y, rect.w, rect.h);
         c.wgpuRenderPassEncoderSetBindGroup(pass, 0, if (shadow) self.shadow_uniform_group else self.uniform_group, 0, null);
-        const pipe_mesh = switch (mode) { .color => self.pipe_mesh, .pick => self.pick_mesh, .shadow => self.shadow_mesh, .alpha_back, .alpha_front => unreachable };
+        const pipe_mesh = switch (mode) { .color => self.pipe_mesh, .pick => self.pick_mesh, .shadow => self.shadow_mesh, .alpha, .alpha_back, .alpha_front => unreachable };
         for (self.models.items) |*m| {
             if (m.bind_group == null) continue;
             c.wgpuRenderPassEncoderSetBindGroup(pass, 1, m.bind_group, 0, null);
             if (m.sphere_count > 0) {
-                c.wgpuRenderPassEncoderSetPipeline(pass, switch (mode) { .color => self.pipe_sphere, .pick => self.pick_sphere, .shadow => self.shadow_sphere, .alpha_back, .alpha_front => unreachable });
+                c.wgpuRenderPassEncoderSetPipeline(pass, switch (mode) { .color => self.pipe_sphere, .pick => self.pick_sphere, .shadow => self.shadow_sphere, .alpha, .alpha_back, .alpha_front => unreachable });
                 c.wgpuRenderPassEncoderDraw(pass, 4, m.sphere_count, 0, 0);
             }
             if (m.bond_count > 0) {
-                c.wgpuRenderPassEncoderSetPipeline(pass, switch (mode) { .color => self.pipe_cyl, .pick => self.pick_cyl, .shadow => self.shadow_cyl, .alpha_back, .alpha_front => unreachable });
+                c.wgpuRenderPassEncoderSetPipeline(pass, switch (mode) { .color => self.pipe_cyl, .pick => self.pick_cyl, .shadow => self.shadow_cyl, .alpha, .alpha_back, .alpha_front => unreachable });
                 c.wgpuRenderPassEncoderDraw(pass, 36, m.bond_count, 0, 0);
             }
             if (m.line_count > 0 and !shadow) {

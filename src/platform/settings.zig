@@ -38,6 +38,7 @@ pub const schema = [_]Entry{
     .{ .key = "appearance.ui_scale", .kind = .{ .float = .{ .default = 1.0, .min = 0.8, .max = 1.5, .step = 0.1 } }, .desc = "UI scale multiplier (on top of the monitor's scale)" },
     .{ .key = "render.background", .kind = .{ .color = .{ 0, 0, 0 } }, .desc = "Background color of the 3D view" },
     .{ .key = "render.quality", .kind = .{ .choice = .{ .default = "high", .options = &.{ "low", "medium", "high" } } }, .desc = "Rendering quality preset" },
+    .{ .key = "render.label_size", .kind = .{ .integer = .{ .default = 18, .min = 8, .max = 48 } }, .desc = "Label text size (px, times the UI scale): residue / atom labels and measurement values" },
     .{ .key = "render.palette", .kind = .{ .choice = .{ .default = "default", .options = &.{ "default", "okabe-ito", "tol" } } }, .desc = "Chain colors (color bychain, sequence panel): default, Okabe-Ito or Tol bright (color-blind safe); takes effect on the next color bychain" },
     .{ .key = "files.dialog", .kind = .{ .choice = .{ .default = "native", .options = &.{ "native", "builtin" } } }, .desc = "File chooser: the OS dialog (zenity/kdialog on Linux, the Windows common dialog) or zigmol's built-in browser" },
     .{ .key = "window.decorations", .kind = .{ .boolean = false }, .desc = "Show the OS title bar (off: the menu bar holds the window controls and can drag the window). On Wayland this takes effect at the next start" },

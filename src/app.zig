@@ -270,6 +270,8 @@ pub const App = struct {
     view_h: u32 = 0,
     /// UI scale the label quads were built for.
     labels_scale: f32 = 0,
+    /// render.label_size (px): applied to labels.style when the renderer syncs.
+    label_px: f32 = 18,
     /// renderImage sets this to the supersampling factor so labels are rebuilt at image scale.
     scale_mul: f32 = 1,
     ask_shot: bool = false,
@@ -631,6 +633,7 @@ pub const App = struct {
             self.state.file_dialog.prefer_native = std.mem.eql(u8, st.getKey("files.dialog").?.choice, "native");
             const pal = st.getKey("render.palette").?.choice;
             schemes_mod.palette = if (std.mem.eql(u8, pal, "okabe-ito")) .okabe_ito else if (std.mem.eql(u8, pal, "tol")) .tol else .default;
+            self.label_px = @floatFromInt(st.getKey("render.label_size").?.integer);
             if (!self.headless and !startup and self.window.isDecorated() != st.getBool("window.decorations")) self.window.setDecorated(st.getBool("window.decorations"));
             self.settings_generation = st.generation;
             if (!startup) self.chat.resetKey();
@@ -1402,6 +1405,12 @@ pub const App = struct {
             if (!self.engine.s.playback.playing) try self.requestSurfaces();
         }
         if (gaps_dirty) try self.syncGaps();
+        if (self.labels.style.px_height != self.label_px) {
+            // render.label_size changed: every tab's labels are rebuilt at the new size
+            self.labels.style.px_height = self.label_px;
+            for (self.sessions.items) |se| se.scene.dirty.labels = true;
+            d.labels = true;
+        }
         if (d.labels or self.labels_scale != self.currentScale()) {
             while (self.labels.models.items.len > self.scene.models.items.len) self.labels.removeModel(self.labels.models.items.len - 1);
             self.labels_scale = self.currentScale();

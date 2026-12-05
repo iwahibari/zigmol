@@ -64,6 +64,8 @@ pub const State = struct {
     repr_menu: ?usize = null,
     repr_menu_open: bool = false,
     repr_menu_pos: w.Vec2 = .{ .x = 0, .y = 0 },
+    /// Test hook: open the Atom row's color picker on the next frame.
+    repr_picker_open: bool = false,
     settings_win: SettingsWindow = .{},
     /// The setting page as a center tab (exists / is the active tab).
     settings_tab: bool = false,
@@ -112,7 +114,7 @@ pub const State = struct {
         return st.left_open and st.panel == .terminal;
     }
 
-    /// `--ui <name>` test hook: view|view-menu|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|settings
+    /// `--ui <name>` test hook: view|view-menu|view-color|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|settings
     /// ("log" is an alias of command).
     pub fn selectUi(st: *State, name: []const u8) bool {
         if (std.mem.eql(u8, name, "docks-closed")) {
@@ -134,6 +136,12 @@ pub const State = struct {
             st.panel = .view;
             st.repr_menu = 0;
             st.repr_menu_open = true;
+            return true;
+        }
+        if (std.mem.eql(u8, name, "view-color")) {
+            st.left_open = true;
+            st.panel = .view;
+            st.repr_picker_open = true;
             return true;
         }
         if (std.mem.eql(u8, name, "tab-rename")) {
@@ -1057,20 +1065,22 @@ fn reprRow(ctx: *Context, layer: structure.Layer, x: f32, y: f32, width: f32) vo
         for (scene.models.items) |m| if (m.selectedCount() > 0) break :blk true;
         break :blk false;
     };
-    // right to left: ⋯, show / hide, swatch
+    // right to left: ⋯ (Atom: style, Labels: mode and size; the colors are in the picker), show / hide, swatch
     const dots_w = 24 * s;
     const eye_w = 26 * s;
     const act_h = 26 * s;
     const act_y = y + (h - act_h) / 2;
     const dots_x = x + width - 4 * s - dots_w;
-    c.igSetCursorScreenPos(w.v2(dots_x, act_y));
-    const menu_on = st.repr_menu == i and c.igIsPopupOpen_Str("##repr-menu", 0);
-    if (w.iconButton(w.fmtZ(&id_buf, "##repr-more-{d}", .{i}), .dots, menu_on, .{ .w = dots_w / s, .h = act_h / s, .icon_size = 15 }, s)) {
-        st.repr_menu = i;
-        st.repr_menu_pos = w.v2(dots_x, act_y + act_h + 2 * s);
-        _ = c.igOpenPopup_Str("##repr-menu", 0);
+    if (layer == .atom or layer == .labels) {
+        c.igSetCursorScreenPos(w.v2(dots_x, act_y));
+        const menu_on = st.repr_menu == i and c.igIsPopupOpen_Str("##repr-menu", 0);
+        if (w.iconButton(w.fmtZ(&id_buf, "##repr-more-{d}", .{i}), .dots, menu_on, .{ .w = dots_w / s, .h = act_h / s, .icon_size = 15 }, s)) {
+            st.repr_menu = i;
+            st.repr_menu_pos = w.v2(dots_x, act_y + act_h + 2 * s);
+            _ = c.igOpenPopup_Str("##repr-menu", 0);
+        }
+        if (w.itemTooltip(ctx.font_ui, "Options")) ctx.keep_awake = true;
     }
-    if (w.itemTooltip(ctx.font_ui, "Options")) ctx.keep_awake = true;
     const act_x = dots_x - 6 * s - 2 * eye_w;
     c.ImDrawList_AddRect(dl, w.v2(act_x, act_y), w.v2(act_x + 2 * eye_w, act_y + act_h), theme.col32(theme.field_border, 255), theme.radius * s, 1, 0);
     w.vline(act_x + eye_w, act_y + 1, act_y + act_h - 1, theme.field_border);
@@ -1101,20 +1111,25 @@ fn reprRow(ctx: *Context, layer: structure.Layer, x: f32, y: f32, width: f32) vo
     // the swatch shows the layer's color of the target's first atom (labels: automatic = text color)
     const sw = 18 * s;
     var rgb: theme.Rgb = theme.text_strong;
+    var alpha: u8 = 255;
     if (targetAtom(scene)) |t| {
         const m = scene.models.items[t.model];
         if (layer != .labels or m.label_color != null) {
             const col = m.layerColors(layer)[t.atom];
-            if (!(layer == .labels and col[3] == structure.label_auto_alpha)) rgb = .{ .r = col[0], .g = col[1], .b = col[2] };
+            if (!(layer == .labels and col[3] == structure.label_auto_alpha)) {
+                rgb = .{ .r = col[0], .g = col[1], .b = col[2] };
+                alpha = col[3];
+            }
         }
     }
     c.igSetCursorScreenPos(w.v2(act_x - 8 * s - sw, y + (h - sw) / 2));
-    if (w.swatch(w.fmtZ(&id_buf, "##repr-color-{d}", .{i}), rgb, 18, s)) {
+    const open_hook = layer == .atom and st.repr_picker_open;
+    if (open_hook) st.repr_picker_open = false;
+    if (w.swatch(w.fmtZ(&id_buf, "##repr-color-{d}", .{i}), rgb, 18, s) or open_hook) {
         var lb: [24]u8 = undefined;
-        var sb: [16]u8 = undefined;
-        st.picker.showWith(w.fmtZ(&lb, "{s} color", .{names[i]}), "color ", w.fmtZ(&sb, " {s}", .{layer.name()}), .{ rgb.r, rgb.g, rgb.b }, w.v2(c.igGetItemRectMin().x, c.igGetItemRectMax().y + 6 * s));
+        st.picker.showLayer(w.fmtZ(&lb, "{s} color", .{names[i]}), layer.name(), .{ rgb.r, rgb.g, rgb.b, alpha }, w.v2(c.igGetItemRectMin().x, c.igGetItemRectMax().y + 6 * s));
     }
-    if (w.itemTooltip(ctx.font_ui, "Color")) ctx.keep_awake = true;
+    if (w.itemTooltip(ctx.font_ui, "Color and scheme")) ctx.keep_awake = true;
 }
 
 /// A "label ▸" row of a popup menu: opens the submenu `sub_id` beside it while hovered.
@@ -1136,8 +1151,8 @@ fn subMenuRow(id: [:0]const u8, sub_id: [:0]const u8, label: []const u8, item: w
     return true;
 }
 
-/// Options menu (⋯) of a representation row: the atom style, the color scheme, and per
-/// representation extras. Every choice runs one command on the target.
+/// Options menu (⋯) of the Atom row (atom style) and the Labels row (what to label, text size).
+/// Colors and schemes live in the swatch's picker. Every choice runs one command.
 fn drawReprMenu(ctx: *Context) void {
     const s = ctx.scale;
     const st = ctx.state;
@@ -1195,41 +1210,21 @@ fn drawReprMenu(ctx: *Context) void {
             c.igEndPopup();
         }
     }
-    if (subMenuRow("##rm-by", "##rm-by-sub", "colored by", item, menu_w, s)) {
-        const by = [_][2][]const u8{
-            .{ "chain", "bychain" },     .{ "element", "byelement" },         .{ "hetero", "byhetero" },
-            .{ "rainbow", "rainbow" },   .{ "B-factor", "bfactor" },          .{ "hydrophobic", "hydrophobic" },
-            .{ "charge", "electrostatic" },
-        };
-        for (by, 0..) |b, k| {
-            if (w.button(w.fmtZ(&ib, "##rm-by-{d}", .{k}), b[0], sub_item, s)) {
-                _ = ctx.engine.run(.gui, w.fmtZ(&cb, "color {s} {s}", .{ b[1], layer.name() }));
-                close_all = true;
-                c.igCloseCurrentPopup();
-            }
-        }
-        c.igEndPopup();
-    }
-    if (layer == .surface) {
-        if (subMenuRow("##rm-tr", "##rm-tr-sub", "transparency", item, menu_w, s)) {
-            const levels = [_][]const u8{ "0", "25", "50", "75" };
-            for (levels, 0..) |lv, k| {
-                var lb: [8]u8 = undefined;
-                if (w.button(w.fmtZ(&ib, "##rm-tr-{d}", .{k}), w.fmtZ(&lb, "{s} %", .{lv}), sub_item, s)) {
-                    _ = ctx.engine.run(.gui, w.fmtZ(&cb, "transparency {s}", .{lv}));
+    if (layer == .labels) {
+        if (subMenuRow("##rm-size", "##rm-size-sub", "size", item, menu_w, s)) {
+            const current = ctx.settings.getKey("render.label_size").?.integer;
+            const sizes = [_]i64{ 12, 14, 18, 24, 32 };
+            for (sizes, 0..) |px, k| {
+                var lb: [12]u8 = undefined;
+                const r = c.igGetCursorScreenPos();
+                if (w.button(w.fmtZ(&ib, "##rm-size-{d}", .{k}), w.fmtZ(&lb, "{d} px", .{px}), sub_item, s)) {
+                    _ = ctx.engine.run(.gui, w.fmtZ(&cb, "setting render.label_size {d}", .{px}));
                     close_all = true;
                     c.igCloseCurrentPopup();
                 }
+                if (px == current) check.draw(r, s);
             }
             c.igEndPopup();
-        }
-    }
-    if (layer != .atom) {
-        const label: []const u8 = if (layer == .labels) "automatic color" else "follow atom colors";
-        if (w.button("##rm-auto", label, item, s)) {
-            _ = ctx.engine.run(.gui, w.fmtZ(&cb, "color auto {s}", .{layer.name()}));
-            close_all = true;
-            c.igCloseCurrentPopup();
         }
     }
     if (close_all) c.igCloseCurrentPopup();

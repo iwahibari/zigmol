@@ -121,6 +121,27 @@ pub fn hex(buf: *[7]u8, rgb: Rgb) []const u8 {
     return std.fmt.bufPrint(buf, "#{x:0>2}{x:0>2}{x:0>2}", .{ rgb[0], rgb[1], rgb[2] }) catch unreachable;
 }
 
+/// A color with an optional alpha: `#rrggbbaa` gives one, every other spelling leaves it null.
+pub const Rgba = struct { rgb: Rgb, alpha: ?u8 = null };
+
+pub fn parseRgba(text: []const u8) ?Rgba {
+    if (text.len == 9 and text[0] == '#') {
+        var out: [4]u8 = undefined;
+        for (0..4) |i| {
+            const hi = hexDigit(text[1 + 2 * i]) orelse return null;
+            const lo = hexDigit(text[2 + 2 * i]) orelse return null;
+            out[i] = hi * 16 + lo;
+        }
+        return .{ .rgb = .{ out[0], out[1], out[2] }, .alpha = out[3] };
+    }
+    return .{ .rgb = parse(text) orelse return null };
+}
+
+/// `#rrggbbaa`.
+pub fn hexRgba(buf: *[9]u8, rgb: Rgb, alpha: u8) []const u8 {
+    return std.fmt.bufPrint(buf, "#{x:0>2}{x:0>2}{x:0>2}{x:0>2}", .{ rgb[0], rgb[1], rgb[2], alpha }) catch unreachable;
+}
+
 /// Name of a color when it is in the table, else its hex text.
 pub fn describe(buf: *[7]u8, rgb: Rgb) []const u8 {
     for (names) |n| if (std.mem.eql(u8, &n.rgb, &rgb)) return n.name;
@@ -135,6 +156,9 @@ pub fn suggest(word: []const u8) ?[]const u8 {
 
 test "color parsing" {
     try std.testing.expectEqual(Rgb{ 0xff, 0xaa, 0x00 }, parse("#ffaa00").?);
+    try std.testing.expectEqual(@as(?u8, 0x80), parseRgba("#ffaa0080").?.alpha);
+    try std.testing.expectEqual(@as(?u8, null), parseRgba("red").?.alpha);
+    try std.testing.expect(parseRgba("#ffaa00zz") == null);
     try std.testing.expectEqual(Rgb{ 0xff, 0xff, 0xff }, parse("#FFF").?);
     try std.testing.expectEqual(Rgb{ 0xff, 0x00, 0x00 }, parse("Red").?);
     try std.testing.expect(parse("#ggg") == null);

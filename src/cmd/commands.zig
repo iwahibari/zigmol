@@ -81,7 +81,7 @@ pub const all = [_]Command{
         .usage = "color [spec] <color|scheme|auto> [atom|cartoon|surface|labels]",
         .args = &.{
             .{ .name = "spec", .kind = .spec, .optional = true, .desc = "target (selection or everything when omitted)" },
-            .{ .name = "color", .kind = .color_or_scheme, .choices = &schemes.scheme_names, .desc = "color name, #rrggbb, a scheme, or `auto` (a layer follows the atom colors again; labels: text color from the background)" },
+            .{ .name = "color", .kind = .color_or_scheme, .choices = &schemes.scheme_names, .desc = "color name, #rrggbb (#rrggbbaa sets the transparency too), a scheme, or `auto` (a layer follows the atom colors again; labels: text color from the background)" },
             .{ .name = "layer", .kind = .choice, .optional = true, .choices = &structure.layer_names, .desc = "which representation's colors: atom (spheres, sticks, ball & stick, lines), cartoon, surface or labels. Omitted: atom, cartoon and surface (labels keep theirs)" },
         },
         .examples = &.{ "color /A red", "color sel #ffaa00", "color bychain", "color ligand :< 5 byhetero", "color protein lightgray cartoon", "color sel white labels" },
@@ -100,13 +100,14 @@ pub const all = [_]Command{
     },
     .{
         .name = "transparency",
-        .summary = "Make the molecular surface of atoms see-through (0 = opaque, 100 = invisible); colors keep it",
-        .usage = "transparency [spec] <percent>",
+        .summary = "Make a representation of atoms see-through (0 = opaque, 100 = invisible); colors keep it",
+        .usage = "transparency [spec] <percent> [surface|cartoon|atom]",
         .args = &.{
             .{ .name = "spec", .kind = .spec, .optional = true, .desc = "atoms (default: the selection, else all)" },
             .{ .name = "percent", .kind = .number, .desc = "0-100" },
+            .{ .name = "layer", .kind = .choice, .optional = true, .choices = &.{ "surface", "cartoon", "atom" }, .desc = "which representation (default surface); atom = spheres, sticks and ball & stick" },
         },
-        .examples = &.{ "show surface; transparency 60", "transparency /A 50", "transparency 0" },
+        .examples = &.{ "show surface; transparency 60", "transparency /A 50", "transparency ligand :< 5 70 cartoon", "transparency 0" },
         .run = cmdTransparency,
     },
     .{
@@ -996,25 +997,25 @@ fn cmdTransparency(ctx: *Context, args: *Args) RunError!Result {
     const tok = args.next() orelse return ctx.fail(args.i, "expected a percentage (0-100)", .{});
     const pct = std.fmt.parseFloat(f32, tok.text) catch return ctx.fail(tok.pos, "expected a percentage, got '{s}'", .{tok.text});
     if (!(pct >= 0 and pct <= 100)) return ctx.fail(tok.pos, "percentage must be between 0 and 100", .{});
+    var layer: structure.Layer = .surface;
+    if (args.next()) |lt| {
+        layer = parseLayer(lt.text) orelse return ctx.failUnknown(lt, "representation", spec.closest(lt.text, &.{ "surface", "cartoon", "atom" }, 2));
+        if (layer == .labels) return ctx.fail(lt.pos, "labels have no transparency", .{});
+    }
     try ctx.rejectExtra(args);
     const alpha: u8 = @intFromFloat(@round(255.0 * (1.0 - pct / 100.0)));
     var n: usize = 0;
     for (ctx.models(), 0..) |m, mi| {
         if (set.masks[mi].count() == 0) continue;
-        // the alpha lives in every drawn layer so a surface colored on its own stays see-through
-        try ctx.beginEdit(mi, .colors);
-        if (m.cartoon_color != null) try ctx.beginEdit(mi, .cartoon_colors);
-        if (m.surface_color != null) try ctx.beginEdit(mi, .surface_colors);
+        // the alpha lives in the layer's colors (the surface layer gets its own array here)
+        const colors = m.ensureLayer(layer) catch return error.OutOfMemory;
+        try ctx.beginEdit(mi, editKindOf(layer));
         var it = set.masks[mi].iterator(.{});
-        while (it.next()) |i| {
-            m.atom_color[i][3] = alpha;
-            if (m.cartoon_color) |cc| cc[i][3] = alpha;
-            if (m.surface_color) |sc| sc[i][3] = alpha;
-        }
+        while (it.next()) |i| colors[i][3] = alpha;
         n += set.masks[mi].count();
     }
     ctx.scene().dirty.colors = true;
-    return ctx.ok(n, "{d} atoms {d:.0}% transparent (surfaces)", .{ n, pct });
+    return ctx.ok(n, "{d} atoms {d:.0}% transparent ({s})", .{ n, pct, layer.name() });
 }
 
 fn parseLayer(name: []const u8) ?structure.Layer {
@@ -1031,7 +1032,7 @@ fn editKindOf(layer: structure.Layer) @import("engine.zig").EditKind {
     };
 }
 
-const ColorValue = union(enum) { scheme: schemes.Scheme, rgb: [3]u8, auto };
+const ColorValue = union(enum) { scheme: schemes.Scheme, rgb: color.Rgba, auto };
 
 /// Write `value` into one color layer of model `mi` for the masked atoms (undo recorded).
 fn colorLayer(ctx: *Context, m: *structure.Structure, mi: usize, layer: structure.Layer, mask: *const std.DynamicBitSetUnmanaged, value: ColorValue) RunError!void {
@@ -1041,7 +1042,14 @@ fn colorLayer(ctx: *Context, m: *structure.Structure, mi: usize, layer: structur
         .scheme => |sc| if (schemes.applyTo(m, colors, mask, sc)) |info| {
             ctx.scene().legend = info;
         },
-        .rgb => |rgb| schemes.fillTo(colors, mask, rgb),
+        .rgb => |rgba| {
+            schemes.fillTo(colors, mask, rgba.rgb);
+            // `#rrggbbaa` sets the transparency too (labels have none)
+            if (rgba.alpha) |a| if (layer != .labels) {
+                var it = mask.iterator(.{});
+                while (it.next()) |i| colors[i][3] = a;
+            };
+        },
         .auto => {
             var it = mask.iterator(.{});
             while (it.next()) |i| colors[i] = if (layer == .labels) .{ 0, 0, 0, structure.label_auto_alpha } else m.atom_color[i];
@@ -1069,7 +1077,7 @@ fn cmdColor(ctx: *Context, args: *Args) RunError!Result {
     else if (std.mem.eql(u8, tok.text, "auto"))
         .auto
     else
-        .{ .rgb = color.parse(tok.text) orelse {
+        .{ .rgb = color.parseRgba(tok.text) orelse {
             const suggestion = color.suggest(tok.text) orelse spec.closest(tok.text, &schemes.scheme_names, 2);
             return ctx.failUnknown(tok, "color", suggestion);
         } };
@@ -1092,10 +1100,10 @@ fn cmdColor(ctx: *Context, args: *Args) RunError!Result {
         ctx.scene().dirty.labels = true;
         ctx.redraw();
     } else ctx.scene().dirty.colors = true;
-    var hb: [7]u8 = undefined;
+    var hb: [9]u8 = undefined;
     const what: []const u8 = switch (value) {
         .scheme => tok.text,
-        .rgb => |rgb| color.describe(&hb, rgb),
+        .rgb => |rgba| if (rgba.alpha) |a| color.hexRgba(&hb, rgba.rgb, a) else color.describe(hb[0..7], rgba.rgb),
         .auto => "auto",
     };
     if (layer) |l| return ctx.ok(n, "{d} atoms colored {s} ({s})", .{ n, what, l.name() });

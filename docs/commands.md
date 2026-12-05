@@ -17,7 +17,7 @@
 | `hide` | `hide [spec] [repr|atoms]` | Hide a representation (all representations when none is given) | ○ |
 | `color` | `color [spec] <color|scheme|auto> [atom|cartoon|surface|labels]` | Color atoms with a single color or a scheme, for every representation or one of them | ○ |
 | `glow` | `glow [spec] [<0-100>|off]` | Make atoms glow with a soft halo (figures: highlight a ligand or a site); `glow off` clears it | ○ |
-| `transparency` | `transparency [spec] <percent>` | Make the molecular surface of atoms see-through (0 = opaque, 100 = invisible); colors keep it | ○ |
+| `transparency` | `transparency [spec] <percent> [surface|cartoon|atom]` | Make a representation of atoms see-through (0 = opaque, 100 = invisible); colors keep it | ○ |
 | `renumber` | `renumber <spec> <+n|-n|start N>` | Shift the residue numbers of the chains touched by spec (+n / -n), or start them at N | ○ |
 | `label` | `label [spec] [residues|atoms|off|text <string>]` | Show residue or atom labels, or remove labels | ○ |
 | `view` | `view [center] [spec]` | Fit the view to atoms, or move the center of rotation to them | ○ |
@@ -150,7 +150,7 @@ Color atoms with a single color or a scheme, for every representation or one of 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
 | `spec`（省略可） | spec | target (selection or everything when omitted) |
-| `color` | color_or_scheme: `bychain` / `byelement` / `byhetero` / `bfactor` / `rainbow` / `hydrophobic` / `electrostatic` / `plddt` | color name, #rrggbb, a scheme, or `auto` (a layer follows the atom colors again; labels: text color from the background) |
+| `color` | color_or_scheme: `bychain` / `byelement` / `byhetero` / `bfactor` / `rainbow` / `hydrophobic` / `electrostatic` / `plddt` | color name, #rrggbb (#rrggbbaa sets the transparency too), a scheme, or `auto` (a layer follows the atom colors again; labels: text color from the background) |
 | `layer`（省略可） | choice: `atom` / `cartoon` / `surface` / `labels` | which representation's colors: atom (spheres, sticks, ball & stick, lines), cartoon, surface or labels. Omitted: atom, cartoon and surface (labels keep theirs) |
 
 例:
@@ -185,20 +185,22 @@ glow off
 
 ### transparency
 
-`transparency [spec] <percent>`
+`transparency [spec] <percent> [surface|cartoon|atom]`
 
-Make the molecular surface of atoms see-through (0 = opaque, 100 = invisible); colors keep it
+Make a representation of atoms see-through (0 = opaque, 100 = invisible); colors keep it
 
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
 | `spec`（省略可） | spec | atoms (default: the selection, else all) |
 | `percent` | number | 0-100 |
+| `layer`（省略可） | choice: `surface` / `cartoon` / `atom` | which representation (default surface); atom = spheres, sticks and ball & stick |
 
 例:
 
 ```
 show surface; transparency 60
 transparency /A 50
+transparency ligand :< 5 70 cartoon
 transparency 0
 ```
 
@@ -750,6 +752,7 @@ Exit zigmol
 | `appearance.ui_scale` | float 0.8..1.5 | `1` | UI scale multiplier (on top of the monitor's scale) |
 | `render.background` | color | `#000000` | Background color of the 3D view |
 | `render.quality` | `low` / `medium` / `high` | `high` | Rendering quality preset |
+| `render.label_size` | int 8..48 | `18` | Label text size (px, times the UI scale): residue / atom labels and measurement values |
 | `render.palette` | `default` / `okabe-ito` / `tol` | `default` | Chain colors (color bychain, sequence panel): default, Okabe-Ito or Tol bright (color-blind safe); takes effect on the next color bychain |
 | `files.dialog` | `native` / `builtin` | `native` | File chooser: the OS dialog (zenity/kdialog on Linux, the Windows common dialog) or zigmol's built-in browser |
 | `window.decorations` | bool | `false` | Show the OS title bar (off: the menu bar holds the window controls and can drag the window). On Wayland this takes effect at the next start |
