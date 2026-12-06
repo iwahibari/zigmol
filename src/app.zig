@@ -241,6 +241,16 @@ pub const App = struct {
     surface_jobs: SurfaceJobs,
     /// Cartoon rebuilds during trajectory playback (one per structure in flight).
     cartoon_jobs: CartoonJobs,
+    /// Playback cartoon builds allowed in flight per structure (cores minus the main thread and
+    /// the GPU driver), and the last applied result per structure so an older one never
+    /// overwrites a newer one.
+    cartoon_parallel: usize = 1,
+    cartoon_applied: std.AutoHashMapUnmanaged(usize, u64) = .empty,
+    /// Playback diagnostics: cartoon rebuilds applied and their build time (logged at stop).
+    play_cartoon_n: u32 = 0,
+    play_cartoon_ms: f64 = 0,
+    play_frames: u32 = 0,
+    was_playing: bool = false,
     /// Created the first time the terminal tab is opened (docs/SPEC.md §5).
     terminal: ?*Terminal = null,
     /// Cached window state (querying GLFW each frame costs an X11 round trip).
@@ -319,6 +329,7 @@ pub const App = struct {
             .plugins = undefined,
             .surface_jobs = SurfaceJobs.init(gpa, io),
             .cartoon_jobs = CartoonJobs.init(gpa, io),
+            .cartoon_parallel = cartoonParallel(opts.environ),
             .empty_env = std.process.Environ.Map.init(gpa),
         };
         log.global = &self.log;
@@ -484,6 +495,7 @@ pub const App = struct {
         self.plugins.deinit();
         self.surface_jobs.deinit();
         self.cartoon_jobs.deinit();
+        self.cartoon_applied.deinit(self.gpa);
         if (self.terminal) |t| t.deinit();
         self.state.file_dialog.deinit(self.gpa);
         self.state.seq.scratch.deinit(self.gpa);
@@ -1405,11 +1417,14 @@ pub const App = struct {
                 }
                 // playing: positions now, the cartoon from a worker a frame or two later
                 try self.renderer.updateCoords(i, m, coords, !playing);
-                if (playing and !self.cartoon_jobs.inflight(@intFromPtr(m)) and hasCartoon(m)) {
+                if (playing and self.cartoon_jobs.inflightCount(@intFromPtr(m)) < self.cartoon_parallel and hasCartoon(m)) {
                     var opts = cartoon_mod.Options.fromView(self.scene.view, m.residues.len);
-                    const big = m.residues.len > 5000;
-                    opts.samples = @min(opts.samples, @as(u32, if (big) 4 else 8));
-                    opts.ring = @min(opts.ring, @as(u32, if (big) 8 else 16));
+                    const n = m.residues.len;
+                    // playback quality: coarser than the still image so a build fits in a frame
+                    const samples: u32 = if (n > 5000) 3 else if (n > 1500) 4 else if (n > 500) 6 else 8;
+                    const ring: u32 = if (n > 5000) 8 else if (n > 1500) 10 else if (n > 500) 12 else 16;
+                    opts.samples = @min(opts.samples, samples);
+                    opts.ring = @min(opts.ring, ring);
                     // the interpolated positions, so the cartoon moves between frames like the atoms
                     self.cartoon_jobs.submit(@intFromPtr(m), m.current_frame, m, coords, opts) catch |e| log.err("cartoon job: {s}", .{@errorName(e)});
                 }
@@ -1599,6 +1614,34 @@ pub const App = struct {
         }
     }
 
+    /// Cores minus the main thread and the driver, at most 6; ZIGMOL_CARTOON_JOBS=N overrides (diagnostics).
+    fn cartoonParallel(environ: ?*const std.process.Environ.Map) usize {
+        if (environ) |e| if (e.get("ZIGMOL_CARTOON_JOBS")) |v| if (std.fmt.parseInt(usize, v, 10) catch null) |n| return @max(1, @min(16, n));
+        return @max(1, @min(6, (std.Thread.getCpuCount() catch 2) -| 2));
+    }
+
+    /// Playback diagnostics: how many cartoon rebuilds reached the screen per displayed frame.
+    fn notePlayback(self: *App) void {
+        const playing = self.engine.s.playback.playing;
+        if (playing) {
+            if (!self.was_playing) {
+                self.play_cartoon_n = 0;
+                self.play_cartoon_ms = 0;
+                self.play_frames = 0;
+            }
+            self.play_frames += 1;
+            if (self.opts.debug_window and self.play_frames % 120 == 0) self.logPlayback();
+        } else if (self.was_playing and self.play_cartoon_n > 0) {
+            self.logPlayback();
+        }
+        self.was_playing = playing;
+    }
+
+    fn logPlayback(self: *App) void {
+        if (self.play_cartoon_n == 0) return;
+        log.info("playback: {d} frames drawn, cartoon rebuilt {d} times (avg {d:.1} ms per build, {d} in flight)", .{ self.play_frames, self.play_cartoon_n, self.play_cartoon_ms / @as(f64, @floatFromInt(self.play_cartoon_n)), self.cartoon_parallel });
+    }
+
     fn hasCartoon(m: *const structure.Structure) bool {
         for (m.atom_repr) |r| if (r.cartoon) return true;
         return false;
@@ -1620,8 +1663,16 @@ pub const App = struct {
             const m = owner.sess.scene.models.items[owner.model];
             const deferred = self.renderer.cartoonDeferred(owner.model);
             if (!self.engine.s.playback.playing and !(deferred and done.gen == m.current_frame)) continue;
+            // several playback builds run at once: never let an older one replace a newer one
+            const applied = self.cartoon_applied.get(done.key) orelse 0;
+            if (done.seq < applied) continue;
+            self.cartoon_applied.put(self.gpa, done.key, done.seq) catch {};
             self.renderer.setCartoonMesh(owner.model, mesh.vertices.items, mesh.indices.items) catch |e| log.err("cartoon: upload failed: {s}", .{@errorName(e)});
             if (deferred) log.info("cartoon: #{d} built on a worker in {d:.0} ms", .{ owner.model + 1, done.ms });
+            if (self.engine.s.playback.playing) {
+                self.play_cartoon_n += 1;
+                self.play_cartoon_ms += done.ms;
+            }
             self.pending_frames = @max(self.pending_frames, 1);
         }
     }
@@ -1871,6 +1922,7 @@ pub const App = struct {
         self.last_frame_time = now;
         if (dt > 0 and dt < 1) self.fps = self.fps * 0.9 + @as(f32, @floatCast(1.0 / dt)) * 0.1;
         if (self.engine.tickPlayback(if (dt > 0 and dt < 1) dt else 1.0 / 60.0)) self.pending_frames = @max(self.pending_frames, 2);
+        self.notePlayback();
         if (self.engine.tickCamera(if (dt > 0 and dt < 1) dt else 1.0 / 60.0)) self.pending_frames = @max(self.pending_frames, 2);
         self.startLoads();
         self.collectLoads();

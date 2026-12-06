@@ -12,6 +12,8 @@ const Structure = @import("../core/structure.zig").Structure;
 pub const Job = struct {
     key: usize,
     gen: u32,
+    /// Submission order (the app applies results in this order and drops a late older one).
+    seq: u64 = 0,
     thread: ?std.Thread = null,
     done: std.atomic.Value(bool) = .init(false),
     src: cartoon.Source,
@@ -21,12 +23,13 @@ pub const Job = struct {
     ms: f64 = 0,
 };
 
-pub const Completed = struct { key: usize, gen: u32, mesh: cartoon.Mesh, ms: f64, failed: bool };
+pub const Completed = struct { key: usize, gen: u32, seq: u64, mesh: cartoon.Mesh, ms: f64, failed: bool };
 
 pub const Jobs = struct {
     gpa: std.mem.Allocator,
     io: std.Io,
     jobs: std.ArrayList(*Job) = .empty,
+    next_seq: u64 = 1,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io) Jobs {
         return .{ .gpa = gpa, .io = io };
@@ -50,8 +53,17 @@ pub const Jobs = struct {
 
     /// A job for `key` is still running.
     pub fn inflight(self: *const Jobs, key: usize) bool {
-        for (self.jobs.items) |j| if (j.key == key) return true;
-        return false;
+        return self.inflightCount(key) > 0;
+    }
+
+    /// Jobs of `key` not yet collected (playback keeps several in flight so that the cartoon
+    /// keeps up with the frame rate when one build takes longer than a frame).
+    pub fn inflightCount(self: *const Jobs, key: usize) usize {
+        var n: usize = 0;
+        for (self.jobs.items) |j| if (j.key == key) {
+            n += 1;
+        };
+        return n;
     }
 
     pub fn pending(self: *const Jobs) bool {
@@ -65,7 +77,8 @@ pub const Jobs = struct {
     pub fn submit(self: *Jobs, key: usize, gen: u32, s: *const Structure, coords: []const f32, opts: cartoon.Options) !void {
         const j = try self.gpa.create(Job);
         errdefer self.gpa.destroy(j);
-        j.* = .{ .key = key, .gen = gen, .opts = opts, .src = .{ .atom_name = &.{}, .atom_repr = &.{}, .residues = &.{}, .chains = &.{}, .coords = &.{} } };
+        j.* = .{ .key = key, .gen = gen, .seq = self.next_seq, .opts = opts, .src = .{ .atom_name = &.{}, .atom_repr = &.{}, .residues = &.{}, .chains = &.{}, .coords = &.{} } };
+        self.next_seq += 1;
         errdefer {
             self.gpa.free(j.src.atom_name);
             self.gpa.free(j.src.atom_repr);
@@ -106,7 +119,7 @@ pub const Jobs = struct {
             if (!j.done.load(.acquire)) continue;
             if (j.thread) |t| t.join();
             j.thread = null;
-            const out: Completed = .{ .key = j.key, .gen = j.gen, .mesh = j.mesh, .ms = j.ms, .failed = j.err != null };
+            const out: Completed = .{ .key = j.key, .gen = j.gen, .seq = j.seq, .mesh = j.mesh, .ms = j.ms, .failed = j.err != null };
             j.mesh = .{};
             self.destroy(j);
             _ = self.jobs.orderedRemove(i);

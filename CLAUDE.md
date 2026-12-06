@@ -30,7 +30,11 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   `open x.xtc|.dcd|.nc` は最後のモデルに付く（原子数一致、structure.traj = trajectory.Lazy: ファイルを開いたまま索引を持ち、
   frameCoords(k) が位置指定読み＋LRU キャッシュで返す。coords() はその現在フレーム。frames.len ではなく frameCount() を使う）。
   cartoon は再生中はワーカー（render/cartoon_jobs.zig、cartoon.Source のスナップショット。座標は表示中の補間済み lerp_buf を渡す：
-  フレームの座標を渡すと原子は滑らかなのに cartoon だけフレーム単位で跳ぶ）で作り 1〜2 フレーム遅れで差し替え、
+  フレームの座標を渡すと原子は滑らかなのに cartoon だけフレーム単位で跳ぶ。1 構造につき app.cartoon_parallel 本＝コア数 − 2（最大 6、
+  ZIGMOL_CARTOON_JOBS=N で上書き）を同時に走らせ、Completed.seq の順に適用して古い結果は捨てる（cartoon_applied）。再生中の精度は
+  残基数で 8/16 → 6/12 → 4/10 → 3/8（samples/ring）。再生を止めると「playback: N frames drawn, cartoon rebuilt M times …」を log に出す
+  （ZIGMOL_DEBUG_WINDOW=1 なら 120 フレームごとにも）。Debug ビルドは 1 回の構築が ReleaseFast の 4〜5 倍かかるので、再生の確認は
+  `zig build run -Doptimize=ReleaseFast` で）で作り 1〜2 フレーム遅れで差し替え、
   停止時は同期で元の精度に戻す。静止時も 5,000 残基以上（MolRenderer.defer_cartoon_from）は uploadModel が cartoon を飛ばして
   Model.cartoon_deferred を立て、app.syncRenderer がジョブを出し collectCartoons が差し替える（非アクティブなタブに届いたら
   dirty.geometry で作り直し）。画像出力は waitCartoons で待つ。--bench は同期のまま。フレームが変わると scene.refreshMeasures が計測値を計算し直す。`frame`・`play`・
