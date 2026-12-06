@@ -79,6 +79,7 @@ Section "zigmol" SecMain
   !insertmacro Associate "mmcif" "zigmol.mmcif" "mmCIF structure"
   !insertmacro Associate "sdf" "zigmol.sdf" "SDF molecule"
   !insertmacro Associate "mol2" "zigmol.mol2" "MOL2 molecule"
+  !insertmacro Associate "gro" "zigmol.gro" "GROMACS coordinates"
   !insertmacro Associate "zms" "zigmol.zms" "zigmol session"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
@@ -115,6 +116,7 @@ Section "Uninstall"
   !insertmacro Unassociate "mmcif" "zigmol.mmcif"
   !insertmacro Unassociate "sdf" "zigmol.sdf"
   !insertmacro Unassociate "mol2" "zigmol.mol2"
+  !insertmacro Unassociate "gro" "zigmol.gro"
   !insertmacro Unassociate "zms" "zigmol.zms"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   DeleteRegKey HKCU "${UNINST_KEY}"

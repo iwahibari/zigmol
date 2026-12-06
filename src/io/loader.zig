@@ -6,12 +6,13 @@ const pdb = @import("pdb.zig");
 const mmcif = @import("mmcif.zig");
 const sdf = @import("sdf.zig");
 const mol2 = @import("mol2.zig");
+const gro = @import("gro.zig");
 const bonds = @import("../core/bonds.zig");
 const ss = @import("../core/ss.zig");
 const fetch = @import("fetch.zig");
 const log = @import("../log.zig");
 
-pub const Format = enum { pdb, mmcif, sdf, mol2, session };
+pub const Format = enum { pdb, mmcif, sdf, mol2, gro, session };
 
 pub const Timing = struct {
     read_ms: f64 = 0,
@@ -115,6 +116,7 @@ pub fn detectFormat(path: []const u8, text: []const u8) Format {
     if (std.ascii.eqlIgnoreCase(ext, ".pdb") or std.ascii.eqlIgnoreCase(ext, ".ent")) return .pdb;
     if (std.ascii.eqlIgnoreCase(ext, ".sdf") or std.ascii.eqlIgnoreCase(ext, ".sd") or std.ascii.eqlIgnoreCase(ext, ".mol")) return .sdf;
     if (std.ascii.eqlIgnoreCase(ext, ".mol2")) return .mol2;
+    if (std.ascii.eqlIgnoreCase(ext, ".gro")) return .gro;
     if (std.ascii.eqlIgnoreCase(ext, ".zms")) return .session;
     if (std.mem.startsWith(u8, text, "@<TRIPOS>")) return .mol2;
     if (std.mem.startsWith(u8, text, "data_")) return .mmcif;
@@ -202,6 +204,7 @@ fn parseTextFull(gpa: std.mem.Allocator, io: std.Io, name: []const u8, format: F
         .mmcif => try mmcif.parseMapped(gpa, s, text, progress, mapped),
         .sdf => try sdf.parse(gpa, s, text),
         .mol2 => try mol2.parse(gpa, s, text),
+        .gro => try gro.parse(gpa, s, text),
         .session => return error.NotAStructure,
     }
     const t1 = nowMs(io);
@@ -261,6 +264,7 @@ test "format detection" {
     try std.testing.expectEqual(Format.pdb, detectFormat("x.pdb", "data_"));
     try std.testing.expectEqual(Format.mmcif, detectFormat("x", "data_1ABC"));
     try std.testing.expectEqual(Format.sdf, detectFormat("lig.sdf", ""));
+    try std.testing.expectEqual(Format.gro, detectFormat("conf.gro", ""));
     try std.testing.expectEqual(Format.mol2, detectFormat("x", "@<TRIPOS>MOLECULE"));
     try std.testing.expectEqual(Format.session, detectFormat("s.zms", "{"));
     try std.testing.expect(looksLikePdbId("1crn"));

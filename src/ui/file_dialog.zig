@@ -57,7 +57,7 @@ pub const FileDialog = struct {
 
     pub const Verb = enum { open, save, movie };
 
-    const structure_exts = [_][]const u8{ ".pdb", ".ent", ".cif", ".mmcif", ".sdf", ".sd", ".mol", ".mol2", ".zms", ".gz" };
+    const structure_exts = [_][]const u8{ ".pdb", ".ent", ".cif", ".mmcif", ".sdf", ".sd", ".mol", ".mol2", ".gro", ".zms", ".gz" };
     const trajectory_exts = [_][]const u8{ ".xtc", ".dcd", ".nc" };
 
     pub fn deinit(d: *FileDialog, gpa: std.mem.Allocator) void {

@@ -2796,7 +2796,7 @@ fn drawEmptyView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const cx = (p0.x + p1.x) / 2;
     const logo_h = 56 * s;
     const title: []const u8 = "No structure open";
-    const hint: []const u8 = "Open a PDB, mmCIF, SDF or MOL2 file, or type a command such as  open 1crn  below.";
+    const hint: []const u8 = "Open a PDB, mmCIF, SDF, MOL2 or GRO file, or type a command such as  open 1crn  below.";
     const btn_label: []const u8 = "Open file…";
     const btn_h = theme.bar_h * s;
     w.pushFont(ctx.font_ui, theme.font_ui);

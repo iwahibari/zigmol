@@ -16,7 +16,7 @@ A light, fast molecular structure viewer written in Zig.
 
 ## Features
 
-- Opens PDB / mmCIF / SDF / MOL2 files; fetches PDB IDs (RCSB, PDBe), AlphaFold models and
+- Opens PDB / mmCIF / SDF / MOL2 / GRO files; fetches PDB IDs (RCSB, PDBe), AlphaFold models and
   PubChem compounds by name
 - Cartoon, sticks, spheres, ball-and-stick, lines, surfaces (transparent too), color schemes,
   labels, effects

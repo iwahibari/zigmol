@@ -396,5 +396,6 @@ test {
     _ = @import("terminal/pty.zig");
     _ = @import("terminal/terminal.zig");
     _ = @import("io/mol2.zig");
+    _ = @import("io/gro.zig");
     _ = @import("render/surface.zig");
 }
