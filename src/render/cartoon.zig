@@ -444,20 +444,26 @@ const Extruder = struct {
         for (e.cache[0..e.cache_len]) |c| e.gpa.free(c.ring);
     }
 
-    /// Ring of `sec` from the cache (computing it on a miss).
-    fn cachedRing(e: *Extruder, sec: Section) ![]const ProfilePoint {
-        for (e.cache[0..e.cache_len]) |c| if (std.meta.eql(c.sec, sec)) return c.ring;
+    /// Cache slot holding the ring of `sec` (computing it on a miss). A miss in a full cache
+    /// evicts the oldest slot, but never `keep`: a ring the caller still reads (emitRing blends
+    /// two rings; evicting the first while fetching the second freed memory it was about to use,
+    /// which crashed on structures whose tapering strands produce many distinct sections).
+    fn cacheSlot(e: *Extruder, sec: Section, keep: ?usize) !usize {
+        for (e.cache[0..e.cache_len], 0..) |c, i| if (std.meta.eql(c.sec, sec)) return i;
         const ring_mem = try e.gpa.alloc(ProfilePoint, e.opts.ring);
         e.ring(sec, ring_mem);
         if (e.cache_len < e.cache.len) {
-            e.cache[e.cache_len] = .{ .sec = sec, .ring = ring_mem };
+            const i = e.cache_len;
+            e.cache[i] = .{ .sec = sec, .ring = ring_mem };
             e.cache_len += 1;
-            return ring_mem;
+            return i;
         }
-        e.gpa.free(e.cache[e.cache_next].ring);
-        e.cache[e.cache_next] = .{ .sec = sec, .ring = ring_mem };
-        e.cache_next = (e.cache_next + 1) % e.cache.len;
-        return ring_mem;
+        if (keep != null and e.cache_next == keep.?) e.cache_next = (e.cache_next + 1) % e.cache.len;
+        const i = e.cache_next;
+        e.gpa.free(e.cache[i].ring);
+        e.cache[i] = .{ .sec = sec, .ring = ring_mem };
+        e.cache_next = (i + 1) % e.cache.len;
+        return i;
     }
 
     fn ring(e: *Extruder, sec: Section, out: []ProfilePoint) void {
@@ -757,8 +763,10 @@ const Extruder = struct {
         var sa: Section = undefined;
         var sb: Section = undefined;
         const f = e.sectionBlend(pts, arrow_start, arrow_end, u, &sa, &sb);
-        const ra = try e.cachedRing(sa);
-        const rb = try e.cachedRing(sb);
+        const ia = try e.cacheSlot(sa, null);
+        const ib = try e.cacheSlot(sb, ia);
+        const ra = e.cache[ia].ring;
+        const rb = e.cache[ib].ring;
         const ring_n = e.opts.ring;
         const start: u32 = @intCast(mesh.vertices.items.len);
         for (0..ring_n) |ri| {
@@ -901,6 +909,34 @@ test "crambin cartoon mesh" {
     var rect = try build(gpa, &s, .{ .xsection = .barbell });
     defer rect.deinit(gpa);
     try std.testing.expect(oval.vertices.items.len == half.vertices.items.len and rect.vertices.items.len == half.vertices.items.len);
+}
+
+test "ring cache: fetching a second ring never evicts the one still in use" {
+    const gpa = std.testing.allocator;
+    var ext = Extruder.init(gpa, .{ .ring = 16 });
+    defer ext.deinit();
+    // fill every slot with a distinct section; the next eviction would take slot 0
+    var secs: [ext.cache.len + 1]Section = undefined;
+    for (&secs, 0..) |*sec, i| sec.* = .{ .shape = .ribbon, .hw = 1.0 + 0.1 * @as(f32, @floatFromInt(i)), .ht = 0.2, .pipe = 0 };
+    for (secs[0..ext.cache.len]) |sec| _ = try ext.cacheSlot(sec, null);
+    try std.testing.expectEqual(@as(usize, 0), ext.cache_next);
+    const ia = try ext.cacheSlot(secs[0], null); // hit in slot 0, the eviction candidate
+    try std.testing.expectEqual(@as(usize, 0), ia);
+    const ib = try ext.cacheSlot(secs[ext.cache.len], ia); // miss: must not free slot 0
+    try std.testing.expect(ib != ia);
+    try std.testing.expect(std.meta.eql(ext.cache[ia].sec, secs[0]));
+    try std.testing.expect(std.meta.eql(ext.cache[ib].sec, secs[ext.cache.len]));
+    // the whole blend path on a long strand with a tapering arrow cycles the cache many times
+    var pts: [40]Point = undefined;
+    for (&pts, 0..) |*p, i| {
+        const fi: f32 = @floatFromInt(i);
+        p.* = .{ .pos = .{ fi * 3.3, 0, 0 }, .side = .{ 0, if (i % 2 == 0) 1 else -1, 0.2 }, .has_side = true, .ss = if (i % 10 < 7) .strand else .none, .atom = 0, .arrow = false, .nucleic = false };
+        p.side = math.normalize(p.side);
+    }
+    var mesh: Mesh = .{};
+    defer mesh.deinit(gpa);
+    try ext.flush(&mesh, &pts);
+    try std.testing.expect(mesh.vertices.items.len > 0);
 }
 
 test "ring widths never pinch along a strand" {
