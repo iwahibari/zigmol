@@ -2604,10 +2604,10 @@ fn drawEmptyView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const scene = ctx.scene;
     if (scene.models.items.len != 0) return;
     if (ctx.active_tab < ctx.tabs.len and ctx.tabs[ctx.active_tab].loading != null) return;
-    const bg: theme.Rgb = .{ .r = scene.view.bg[0], .g = scene.view.bg[1], .b = scene.view.bg[2] };
-    const light = theme.luminance(bg) > 0.5;
-    const fg = if (light) theme.view_text_on_light else theme.text_soft;
-    const strong = if (light) theme.view_text_on_light else theme.text_strong;
+    // the placeholder sits on the theme's panel color, not on the 3D view's background
+    w.rect(p0, p1, theme.panel_bg, 255, 0);
+    const fg = theme.text_soft;
+    const strong = theme.text_strong;
     const dl = c.igGetWindowDrawList();
     const cx = (p0.x + p1.x) / 2;
     const logo_h = 56 * s;
@@ -2622,19 +2622,24 @@ fn drawEmptyView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     w.pushFont(ctx.font_ui, theme.font_small);
     const hint_sz = w.textSize(hint);
     w.popFont();
-    const total = logo_h + 18 * s + title_sz.y + 8 * s + hint_sz.y + 20 * s + btn_h;
+    // the hint line goes first when the center is too narrow for it; the rest needs the height
+    const with_hint = p1.x - p0.x >= hint_sz.x + 32 * s;
+    const total = logo_h + 18 * s + title_sz.y + 8 * s + (if (with_hint) hint_sz.y else 0) + 20 * s + btn_h;
     var y = (p0.y + p1.y) / 2 - total / 2;
-    if (p1.x - p0.x < hint_sz.x + 32 * s or total > p1.y - p0.y) return; // too small: just the empty view
+    if (p1.x - p0.x < @max(title_sz.x, btn_w) + 32 * s or total > p1.y - p0.y) return; // too small: just the panel color
     w.logo(w.v2(cx - logo_h * 172.0 / 128.0 / 2, y), logo_h);
     y += logo_h + 18 * s;
     w.pushFont(ctx.font_ui, theme.font_ui);
     c.ImDrawList_AddText_Vec2(dl, w.v2(cx - title_sz.x / 2, y), theme.col32(strong, 255), title.ptr, title.ptr + title.len);
     w.popFont();
     y += title_sz.y + 8 * s;
-    w.pushFont(ctx.font_ui, theme.font_small);
-    c.ImDrawList_AddText_Vec2(dl, w.v2(cx - hint_sz.x / 2, y), theme.col32(fg, 255), hint.ptr, hint.ptr + hint.len);
-    w.popFont();
-    y += hint_sz.y + 20 * s;
+    if (with_hint) {
+        w.pushFont(ctx.font_ui, theme.font_small);
+        c.ImDrawList_AddText_Vec2(dl, w.v2(cx - hint_sz.x / 2, y), theme.col32(fg, 255), hint.ptr, hint.ptr + hint.len);
+        w.popFont();
+        y += hint_sz.y;
+    }
+    y += 20 * s;
     c.igSetCursorScreenPos(w.v2(cx - btn_w / 2, y));
     if (w.button("##empty-open", btn_label, .{ .bg = null, .bg_hover = theme.btn_hover_bg, .bg_active = theme.chip_on_bg, .border = theme.field_border, .border_hover = theme.btn_hover_border, .text = strong, .pad_x = 16, .min_width = btn_w / s, .height = theme.bar_h }, s)) {
         menuAction(ctx, "@open");
