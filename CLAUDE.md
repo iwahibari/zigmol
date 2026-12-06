@@ -16,7 +16,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   テスト中は ZIGMOL_NO_SETTINGS=1 か XDG_CONFIG_HOME を一時ディレクトリにして、実際の setting.json を汚さない。
 - docs/commands.md の再生成: zig build docs（レジストリ src/cmd/commands.zig から生成。手で編集しない）
 - ゴールデン画像テスト: zig build golden（tests/golden/cases.txt をヘッドレスで描画し参照 PNG と比較。描画結果は zig-out/golden/）。
-  描画を意図して変えたら zig build golden-update で参照を更新し、差分を報告する。
+  描画を意図して変えたら zig build golden-update で参照を更新し、差分を報告する。各ケースは `close` と scene.view のリセット
+  （対話時の既定: 黒背景・効果オフ）から始まり、前のケースの `set` は引き継がない。
 - ヘッドレス描画: zigmol <file> --cmd "…" --render out.png --size WxH（ウィンドウ不要。CI の lavapipe でも動く）。
   ヘッドレスではコマンドの結果も log に出る（surface の生成完了を待ってから描画する）。
 - 解析（M6）: measure / hbonds / contacts / align は src/core/analysis.zig の純関数を src/cmd/commands.zig から呼ぶ
@@ -189,7 +190,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - 画面構成（docs/mock、Zed 風。寸法はモックより大きく、Chrome 程度: ヘッダー theme.menubar_h 36 px、タブとドックのヘッダー tab_h / dock_bar_h 34 px、UI フォント theme.font_ui 15.5 px、ターミナル・コマンドログ・コマンド入力・チャットのコマンドカードは font_code 16 px、チャットの本文と入力欄は font_chat 16 px。チャットの入力欄は折り返す複数行（zm_input_text_multiline ＋ WordWrap、Enter で送信・Ctrl+Enter で改行）で、composer の高さは layout.composerHeight が文の折り返し行数から出す（最大 6 行、それ以上はスクロール））: ヘッダー / 左ドック（アイコンバーで view・sequence・command・terminal・
   analysis・plugin を切替、layout.State.panel。既定幅 300 / 右 340。閉じたドックは幅 0 で何も描かず、開閉ボタンだけが
   中央のタブ列の端に出る）/ 中央（モデルのタブ、3D ビュー、その下端にモデル情報の行 layout.drawModelInfo：名前・
-  鎖数・残基数・原子数）/ 右ドック（chat）/ ステータスバー（左にコマンド入力行
+  鎖数・残基数・原子数。モデルが無く読み込み中でもないタブは layout.drawEmptyView がロゴ・「No structure open」・1 行の案内・
+  Open file… ボタン（File > Open と同じ @open）を描く。ビューの入力を取る InvisibleButton より先に出す）/ 右ドック（chat）/ ステータスバー（左にコマンド入力行
   layout.drawCommandField（Enter で送信、↑↓履歴、Tab 補完）、右にメモリ・MCP・GPU バックエンド。fps は出さない）。
   command パネルはログ（コマンド・結果・メッセージ）を上端のフィルタ付きで表示し、入力行は持たない（--ui command は
   ステータスバーの入力にフォーカスする。--ui log は command の別名）。アイコンは 15 px、色は text_soft（選択中は text）。

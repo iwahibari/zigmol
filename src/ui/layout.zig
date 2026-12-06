@@ -2581,6 +2581,49 @@ fn drawTransport(ctx: *Context, x_min: f32, x1: f32, y0: f32, y1: f32) void {
     }
 }
 
+/// An empty tab (no model, nothing loading): the logo, one line of what to do and an Open button.
+fn drawEmptyView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
+    const s = ctx.scale;
+    const scene = ctx.scene;
+    if (scene.models.items.len != 0) return;
+    if (ctx.active_tab < ctx.tabs.len and ctx.tabs[ctx.active_tab].loading != null) return;
+    const bg: theme.Rgb = .{ .r = scene.view.bg[0], .g = scene.view.bg[1], .b = scene.view.bg[2] };
+    const light = theme.luminance(bg) > 0.5;
+    const fg = if (light) theme.view_text_on_light else theme.text_soft;
+    const strong = if (light) theme.view_text_on_light else theme.text_strong;
+    const dl = c.igGetWindowDrawList();
+    const cx = (p0.x + p1.x) / 2;
+    const logo_h = 56 * s;
+    const title: []const u8 = "No structure open";
+    const hint: []const u8 = "Open a PDB, mmCIF, SDF or MOL2 file, or type a command such as  open 1crn  below.";
+    const btn_label: []const u8 = "Open file…";
+    const btn_h = theme.bar_h * s;
+    w.pushFont(ctx.font_ui, theme.font_ui);
+    const title_sz = w.textSize(title);
+    const btn_w = w.textSize(btn_label).x + 2 * 16 * s;
+    w.popFont();
+    w.pushFont(ctx.font_ui, theme.font_small);
+    const hint_sz = w.textSize(hint);
+    w.popFont();
+    const total = logo_h + 18 * s + title_sz.y + 8 * s + hint_sz.y + 20 * s + btn_h;
+    var y = (p0.y + p1.y) / 2 - total / 2;
+    if (p1.x - p0.x < hint_sz.x + 32 * s or total > p1.y - p0.y) return; // too small: just the empty view
+    w.logo(w.v2(cx - logo_h * 172.0 / 128.0 / 2, y), logo_h);
+    y += logo_h + 18 * s;
+    w.pushFont(ctx.font_ui, theme.font_ui);
+    c.ImDrawList_AddText_Vec2(dl, w.v2(cx - title_sz.x / 2, y), theme.col32(strong, 255), title.ptr, title.ptr + title.len);
+    w.popFont();
+    y += title_sz.y + 8 * s;
+    w.pushFont(ctx.font_ui, theme.font_small);
+    c.ImDrawList_AddText_Vec2(dl, w.v2(cx - hint_sz.x / 2, y), theme.col32(fg, 255), hint.ptr, hint.ptr + hint.len);
+    w.popFont();
+    y += hint_sz.y + 20 * s;
+    c.igSetCursorScreenPos(w.v2(cx - btn_w / 2, y));
+    if (w.button("##empty-open", btn_label, .{ .bg = null, .bg_hover = theme.btn_hover_bg, .bg_active = theme.chip_on_bg, .border = theme.field_border, .border_hover = theme.btn_hover_border, .text = strong, .pad_x = 16, .min_width = btn_w / s, .height = theme.bar_h }, s)) {
+        menuAction(ctx, "@open");
+    }
+}
+
 fn drawView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
     const scene = ctx.scene;
@@ -2592,6 +2635,8 @@ fn drawView(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     // The 3D scene is rendered underneath by the GPU layer (clear color = view.bg);
     // only the axis gizmo is drawn here. An invisible button captures mouse input.
     ctx.view_rect = .{ .x = p0.x / s, .y = p0.y / s, .w = (p1.x - p0.x) / s, .h = (p1.y - p0.y) / s };
+    // the empty tab's placeholder goes first: its button must take the hover before the view's input catcher
+    drawEmptyView(ctx, p0, p1);
     c.igSetCursorScreenPos(p0);
     _ = c.igInvisibleButton("##view3d", w.v2(@max(p1.x - p0.x, 1), @max(p1.y - p0.y, 1)), c.ImGuiButtonFlags_MouseButtonLeft | c.ImGuiButtonFlags_MouseButtonMiddle | c.ImGuiButtonFlags_MouseButtonRight);
     const hovered = c.igIsItemHovered(0);

@@ -65,6 +65,9 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, app: *App, dir: []const u8, updat
     var all_ok = true;
     for (cases) |cs| {
         _ = app.engine.run(.cmd, "close");
+        // every case starts from the interactive defaults: `set` changes of one case (legend,
+        // effects, background) must not leak into the next
+        app.scene.view = .{};
         var cb: [1024]u8 = undefined;
         const open_cmd = try std.fmt.bufPrint(&cb, "open \"{s}\"", .{cs.file});
         const o = app.engine.run(.cmd, open_cmd);
