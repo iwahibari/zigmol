@@ -109,7 +109,7 @@ pub const TrajectoryDialog = struct {
     }
 
     /// One row of the form: label, path field, Browse… (true when Enter was pressed in the field).
-    fn row(d: *TrajectoryDialog, gpa: std.mem.Allocator, engine: *Engine, fd: *FileDialog, id: [:0]const u8, label: []const u8, hint: [:0]const u8, buf: []u8, mode: file_dialog.Mode, font_mono: [*c]c.ImFont, s: f32, focus: bool) bool {
+    fn row(d: *TrajectoryDialog, gpa: std.mem.Allocator, engine: *Engine, fd: *FileDialog, id: [:0]const u8, label: []const u8, hint: [:0]const u8, buf: []u8, mode: file_dialog.Mode, font_mono: [*c]c.ImFont, s: f32, focus: bool, inner_w: f32) bool {
         _ = d;
         const label_w = 90 * s;
         const y = c.igGetCursorPosY();
@@ -118,7 +118,9 @@ pub const TrajectoryDialog = struct {
         c.igSameLine(label_w, 0);
         c.igSetCursorPosY(y);
         const browse_w = w.textSize("Browse…").x + 20 * s;
-        c.igSetNextItemWidth(c.igGetContentRegionAvail().x - browse_w - 8 * s);
+        // a fixed width: with an auto-resizing window, sizing the field from the content region
+        // would feed back into the window size and grow it every frame
+        c.igSetNextItemWidth(inner_w - label_w - browse_w - 8 * s);
         c.igPushStyleColor_Vec4(c.ImGuiCol_FrameBg, theme.vec4(theme.field_bg, 1));
         c.igPushStyleVar_Vec2(c.ImGuiStyleVar_FramePadding, w.v2(8 * s, (28 * s - c.igGetTextLineHeight()) / 2));
         w.pushFont(font_mono, theme.font_mono);
@@ -142,9 +144,10 @@ pub const TrajectoryDialog = struct {
         if (!d.open) return;
         const vp = c.igGetMainViewport();
         const win_w = @min(640 * s, vp.*.WorkSize.x - 40 * s);
+        const pad_x = 14 * s;
+        const inner_w = win_w - 2 * pad_x; // every row lays itself out in this width
         c.igSetNextWindowPos(w.v2(vp.*.WorkPos.x + (vp.*.WorkSize.x - win_w) / 2, vp.*.WorkPos.y + vp.*.WorkSize.y * 0.3), c.ImGuiCond_Appearing, w.v2(0, 0));
-        c.igSetNextWindowSize(w.v2(win_w, 0), c.ImGuiCond_Appearing);
-        c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(14 * s, 12 * s));
+        c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(pad_x, 12 * s));
         c.igPushStyleVar_Float(c.ImGuiStyleVar_WindowRounding, 0);
         c.igPushStyleVar_Float(c.ImGuiStyleVar_WindowBorderSize, 1);
         c.igPushStyleColor_Vec4(c.ImGuiCol_WindowBg, theme.vec4(theme.app_bg, 1));
@@ -168,13 +171,13 @@ pub const TrajectoryDialog = struct {
         w.pushFont(font_ui, theme.font_small);
         w.textColored(theme.text_muted, "the structure the frames belong to, and the frames (.xtc / .dcd / .nc)");
         w.popFont();
-        c.igDummy(w.v2(0, 6 * s));
+        c.igDummy(w.v2(inner_w, 6 * s)); // pins the content width so auto-resize settles on win_w
 
         const focus = d.focus_traj;
         d.focus_traj = false;
-        var enter = d.row(gpa, engine, fd, "##td-topo", "Topology", "structure file (.pdb / .gro / .cif …)", &d.topo_buf, .open, font_mono, s, false);
+        var enter = d.row(gpa, engine, fd, "##td-topo", "Topology", "structure file (.pdb / .gro / .cif …)", &d.topo_buf, .open, font_mono, s, false, inner_w);
         c.igDummy(w.v2(0, 4 * s));
-        enter = d.row(gpa, engine, fd, "##td-traj", "Trajectory", "frames (.xtc / .dcd / .nc)", &d.traj_buf, .open_trajectory, font_mono, s, focus) or enter;
+        enter = d.row(gpa, engine, fd, "##td-traj", "Trajectory", "frames (.xtc / .dcd / .nc)", &d.traj_buf, .open_trajectory, font_mono, s, focus, inner_w) or enter;
         c.igDummy(w.v2(0, 8 * s));
 
         const err = std.mem.sliceTo(&d.error_buf, 0);
@@ -186,7 +189,7 @@ pub const TrajectoryDialog = struct {
         }
         const bw = w.textSize("open").x + 20 * s;
         const cancel_w = w.textSize("cancel").x + 20 * s;
-        const x1 = c.igGetWindowPos().x + c.igGetWindowWidth() - 14 * s;
+        const x1 = c.igGetWindowPos().x + pad_x + inner_w;
         const y = c.igGetCursorScreenPos().y;
         c.igSetCursorScreenPos(w.v2(x1 - bw, y));
         if (w.outlineButton("##td-ok", "open", s) or (enter and !chooser_open)) d.confirm(gpa, engine);
