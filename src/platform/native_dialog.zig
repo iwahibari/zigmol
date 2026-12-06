@@ -5,7 +5,20 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-pub const Mode = enum { open, save_image, save_session, save_html, save_movie, save_script };
+pub const Mode = enum {
+    open,
+    open_trajectory,
+    save_image,
+    save_session,
+    save_html,
+    save_movie,
+    save_script,
+
+    /// A file chooser (as opposed to a save dialog).
+    pub fn isOpen(m: Mode) bool {
+        return m == .open or m == .open_trajectory;
+    }
+};
 
 pub const Result = struct {
     /// Chosen path (gpa-owned), null when cancelled or unavailable.
@@ -61,7 +74,7 @@ pub fn available(env: ?*const std.process.Environ.Map, io: std.Io) bool {
 pub fn defaultName(mode: Mode, name: ?[]const u8) []const u8 {
     if (name) |n| if (n.len > 0) return n;
     return switch (mode) {
-        .open => "",
+        .open, .open_trajectory => "",
         .save_image => "zigmol.png",
         .save_session => "zigmol.zms",
         .save_html => "zigmol.html",
@@ -73,6 +86,7 @@ pub fn defaultName(mode: Mode, name: ?[]const u8) []const u8 {
 pub fn title(mode: Mode) []const u8 {
     return switch (mode) {
         .open => "Open structure or session",
+        .open_trajectory => "Open trajectory",
         .save_image => "Save image",
         .save_session => "Save session",
         .save_html => "Export web page",
@@ -96,11 +110,12 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.
     switch (tool) {
         .zenity => {
             argv.appendSlice(arena, &.{ "zenity", "--file-selection", "--title", title(mode) }) catch return .{ .problem = "out of memory" };
-            if (mode != .open) argv.appendSlice(arena, &.{ "--save", "--confirm-overwrite" }) catch return .{ .problem = "out of memory" };
+            if (!mode.isOpen()) argv.appendSlice(arena, &.{ "--save", "--confirm-overwrite" }) catch return .{ .problem = "out of memory" };
             const filename = std.fmt.allocPrint(arena, "--filename={s}/{s}", .{ std.mem.trimEnd(u8, dir, "/"), default_name }) catch return .{ .problem = "out of memory" };
             argv.append(arena, filename) catch return .{ .problem = "out of memory" };
             const filter: []const u8 = switch (mode) {
                 .open => "--file-filter=Structures and sessions | *.pdb *.ent *.cif *.mmcif *.sdf *.sd *.mol *.mol2 *.zms *.gz",
+                .open_trajectory => "--file-filter=Trajectories | *.xtc *.dcd *.nc",
                 .save_image => "--file-filter=Images | *.png *.ppm",
                 .save_session => "--file-filter=zigmol sessions | *.zms",
                 .save_html => "--file-filter=Web pages | *.html *.htm",
@@ -113,16 +128,17 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.
             if (owner.x11_window != 0) argv.append(arena, std.fmt.allocPrint(arena, "--attach={d}", .{owner.x11_window}) catch return .{ .problem = "out of memory" }) catch return .{ .problem = "out of memory" };
         },
         .kdialog => {
-            const start = if (mode == .open) dir else (std.fmt.allocPrint(arena, "{s}/{s}", .{ std.mem.trimEnd(u8, dir, "/"), default_name }) catch return .{ .problem = "out of memory" });
+            const start = if (mode.isOpen()) dir else (std.fmt.allocPrint(arena, "{s}/{s}", .{ std.mem.trimEnd(u8, dir, "/"), default_name }) catch return .{ .problem = "out of memory" });
             const filter: []const u8 = switch (mode) {
                 .open => "Structures and sessions (*.pdb *.ent *.cif *.mmcif *.sdf *.sd *.mol *.mol2 *.zms *.gz);;All files (*)",
+                .open_trajectory => "Trajectories (*.xtc *.dcd *.nc);;All files (*)",
                 .save_image => "Images (*.png *.ppm);;All files (*)",
                 .save_session => "zigmol sessions (*.zms);;All files (*)",
                 .save_html => "Web pages (*.html *.htm);;All files (*)",
                 .save_movie => "Movies (*.gif *.apng *.mp4);;All files (*)",
                 .save_script => "zigmol scripts (*.zmc);;All files (*)",
             };
-            argv.appendSlice(arena, &.{ "kdialog", if (mode == .open) "--getopenfilename" else "--getsavefilename", start, filter, "--title", title(mode) }) catch return .{ .problem = "out of memory" };
+            argv.appendSlice(arena, &.{ "kdialog", if (mode.isOpen()) "--getopenfilename" else "--getsavefilename", start, filter, "--title", title(mode) }) catch return .{ .problem = "out of memory" };
             if (owner.x11_window != 0) argv.appendSlice(arena, &.{ "--attach", std.fmt.allocPrint(arena, "{d}", .{owner.x11_window}) catch return .{ .problem = "out of memory" } }) catch return .{ .problem = "out of memory" };
         },
     }
@@ -180,6 +196,7 @@ fn runWindows(gpa: std.mem.Allocator, mode: Mode, start_dir: ?[]const u8, name: 
     // filter: "name\0pattern\0...\0\0" as UTF-16
     const filter_utf8: []const u8 = switch (mode) {
         .open => "Structures and sessions\x00*.pdb;*.ent;*.cif;*.mmcif;*.sdf;*.sd;*.mol;*.mol2;*.zms;*.gz\x00All files\x00*.*\x00",
+        .open_trajectory => "Trajectories\x00*.xtc;*.dcd;*.nc\x00All files\x00*.*\x00",
         .save_image => "PNG image\x00*.png\x00PPM image\x00*.ppm\x00",
         .save_session => "zigmol session\x00*.zms\x00",
         .save_html => "Web page\x00*.html\x00",
@@ -194,7 +211,7 @@ fn runWindows(gpa: std.mem.Allocator, mode: Mode, start_dir: ?[]const u8, name: 
     const dir16 = if (start_dir) |d| (std.unicode.utf8ToUtf16LeAllocZ(arena, d) catch null) else null;
     const title16 = std.unicode.utf8ToUtf16LeAllocZ(arena, title(mode)) catch return .{ .problem = "out of memory" };
     const def_ext = std.unicode.utf8ToUtf16LeAllocZ(arena, switch (mode) {
-        .open => "",
+        .open, .open_trajectory => "",
         .save_image => "png",
         .save_session => "zms",
         .save_html => "html",
@@ -212,9 +229,9 @@ fn runWindows(gpa: std.mem.Allocator, mode: Mode, start_dir: ?[]const u8, name: 
     ofn.nMaxFile = @intCast(file_buf.len);
     ofn.lpstrInitialDir = if (dir16) |d| d.ptr else null;
     ofn.lpstrTitle = title16.ptr;
-    ofn.lpstrDefExt = if (mode == .open) null else def_ext.ptr;
-    ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | (if (mode == .open) OFN_FILEMUSTEXIST else OFN_OVERWRITEPROMPT);
-    const ok = if (mode == .open) GetOpenFileNameW(&ofn) else GetSaveFileNameW(&ofn);
+    ofn.lpstrDefExt = if (mode.isOpen()) null else def_ext.ptr;
+    ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | (if (mode.isOpen()) OFN_FILEMUSTEXIST else OFN_OVERWRITEPROMPT);
+    const ok = if (mode.isOpen()) GetOpenFileNameW(&ofn) else GetSaveFileNameW(&ofn);
     if (ok == 0) return .{ .cancelled = true };
     const chosen = std.mem.sliceTo(file_buf, 0);
     const utf8 = std.unicode.utf16LeToUtf8Alloc(gpa, chosen) catch return .{ .problem = "bad path encoding" };

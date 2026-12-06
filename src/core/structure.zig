@@ -396,8 +396,21 @@ pub fn isStandardResidue(name: []const u8) bool {
     return isAminoAcid(name) or isNucleotide(name);
 }
 
+/// Water residue names: the PDB ones and the MD force-field models (CHARMM TIP3, GROMACS SOL /
+/// SPC, AMBER WAT / T3P, OPC, TIP4P / TIP5P).
 pub fn isWater(name: []const u8) bool {
-    return std.mem.eql(u8, name, "HOH") or std.mem.eql(u8, name, "WAT") or std.mem.eql(u8, name, "DOD");
+    const names = [_][]const u8{ "HOH", "WAT", "DOD", "TIP3", "TIP4", "TIP5", "SOL", "SPC", "SPCE", "T3P", "T4P", "T4E", "OPC", "TP3", "TP4", "TP5" };
+    for (names) |n| if (std.mem.eql(u8, name, n)) return true;
+    return false;
+}
+
+test "water names cover the PDB and the MD force fields" {
+    try std.testing.expect(isWater("HOH"));
+    try std.testing.expect(isWater("TIP3"));
+    try std.testing.expect(isWater("SOL"));
+    try std.testing.expect(isWater("WAT"));
+    try std.testing.expect(!isWater("POPC"));
+    try std.testing.expect(!isWater("HEM"));
 }
 
 /// Copy a string into a fixed NUL-padded buffer (truncating).

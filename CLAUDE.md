@@ -12,7 +12,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - 画面確認: zigmol <file> --frames 10 --screenshot out.ppm（GPU 読み戻し）。ピッキング確認: --pick x,y、ID バッファのダンプは環境変数 ZIGMOL_DEBUG_PICK=out.pgm。
   ドラッグ確認: --drag x0,y0,x1,y1（論理 px、フレーム 3〜23 で左ドラッグを合成し、終了後にドック幅をログに出す）
 - コマンド確認: zigmol <file> --cmd "select :1-10; color sel red" --frames 6 --ui command --screenshot out.ppm
-  （--ui は view|view-menu|view-fx|view-color|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|tabs|tab-menu|tab-rename|settings|theme|picker|open|open-native）。
+  （--ui は view|view-menu|view-fx|view-color|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|tabs|tab-menu|tab-rename|settings|theme|picker|open|open-native|open-traj）。
   テスト中は ZIGMOL_NO_SETTINGS=1 か XDG_CONFIG_HOME を一時ディレクトリにして、実際の setting.json を汚さない。
 - docs/commands.md の再生成: zig build docs（レジストリ src/cmd/commands.zig から生成。手で編集しない）
 - ゴールデン画像テスト: zig build golden（tests/golden/cases.txt をヘッドレスで描画し参照 PNG と比較。描画結果は zig-out/golden/）。
@@ -56,6 +56,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   4 MB 以上・1 行 1 原子・単一モデルなら全コアで復号（mmcif.parseAtomsParallel: 行境界で分割、pass A で行数、pass B で
   原子配列へ直接書き、Builder.groupAtom で鎖・残基をまとめる。前提が崩れたら従来の逐次パス）。結合推定は 5 万原子以上で
   原子範囲を並列に探索し（bonds.Part）、候補を逐次の順でマージするので結果は逐次と同じ。性能の数値は docs/bench.md。
+- PDB の鎖 ID が空なら（CHARMM-GUI / NAMD の MD 入力）73–76 列のセグメント ID（PROA / MEMB / TIP3 …）を鎖にする（pdb.zig）。
+  水の残基名は structure.isWater（HOH / WAT のほか TIP3 / SOL / SPC / T3P / OPC …）で、solvent / ligand / ions の判定が使う。
 - `open` の取得元（src/io/fetch.zig parseRemote / remoteEntry）: 4 文字 ID は RCSB、`pdbe:ID` は PDBe の updated cif、
   `af:ACC` / `AF-ACC-F1` は AlphaFold DB（/api/prediction で cifUrl を引く。ファイル名は af-acc-f1.cif で schemes.isAlphaFoldModel が
   pLDDT 配色に使う）、`pubchem:name|cid` は PubChem の 3-D SDF。キャッシュは cache_dir（~/.cache/zigmol/pdb）。
@@ -243,7 +245,9 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   無ければ src/ui/file_dialog.zig の内蔵ブラウザ。OS のダイアログはメインウィンドウに対してモーダル（native_dialog.Owner を
   window.dialogOwner が渡す）: Windows は hwndOwner で OS が窓を無効化し、窓をクリックするとダイアログが点滅する。X11 は
   kdialog / zenity 3 の --attach（zenity 4 は無視）。どの OS でも app.frame がダイアログ中は zm_io_clear_input で入力を捨て、
-  閉じたら window.focus で戻す。Wayland は窓の紐付けができないので入力を捨てるだけ。--ui open は内蔵ブラウザ、--ui open-native は OS 側（テストは PATH に偽 zenity）。
+  閉じたら window.focus で戻す。Wayland は窓の紐付けができないので入力を捨てるだけ。--ui open は内蔵ブラウザ、--ui open-native は OS 側（テストは PATH に偽 zenity）、
+  --ui open-traj は File > Open trajectory…（native_dialog.Mode.open_trajectory: .xtc / .dcd / .nc のフィルタ、今のタブに `open` = 最後のモデルに
+  付ける。Mode.isOpen が open 系をまとめる）。
   エージェント（source .chat: チャットと MCP 接続）の `save x.png` / `movie x.gif` / render_to_file は、窓があり（engine.prompt_saves）
   ファイル名にフォルダが無ければ書かずに engine.pending_prompts（SavePrompt: verb・名前・残りの引数）に積み、file_dialog.draw が
   1 件ずつ showPrompt で保存ダイアログ（提案名＝その名前、.gif なら save_movie、.zmc なら save_script）を開く。確定で

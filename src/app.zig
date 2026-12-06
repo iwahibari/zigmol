@@ -459,6 +459,10 @@ pub const App = struct {
             _ = self.state.selectUi(ui);
             if (std.mem.eql(u8, ui, "open")) self.state.file_dialog.showBuiltin(.open, self.engine.last_opened_dir); // screenshots use the in-app browser
             if (std.mem.eql(u8, ui, "open-native")) self.state.file_dialog.show(gpa, io, .open, self.engine.last_opened_dir); // tests: the OS dialog (or the fallback)
+            if (std.mem.eql(u8, ui, "open-traj")) { // File > Open trajectory… (in-app browser)
+                self.state.file_dialog.showBuiltin(.open_trajectory, self.engine.last_opened_dir);
+                self.state.file_dialog.into_new_tab = false;
+            }
             if (std.mem.eql(u8, ui, "picker")) self.state.picker.show("Background", "set bg ", self.scene.view.bg, .{ .x = 820, .y = 110 });
             if (std.mem.eql(u8, ui, "tabs")) _ = self.engine.run(.gui, "tab new; open tests/fixtures/5f2b.cif; tab 1"); // screenshots: two tabs
         }

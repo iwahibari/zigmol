@@ -147,8 +147,13 @@ pub fn parseWith(gpa: std.mem.Allocator, s: *Structure, text: []const u8, progre
         }
 
         const name = field(line, 13, 16);
-        const res_name = field(line, 18, 20);
-        const chain = field(line, 22, 22);
+        // residue names are 3 columns (18-20); force-field files (POPC, TIP3, HSD …) use a 4th
+        // in column 21, which standard files leave blank
+        const res_name = field(line, 18, 21);
+        var chain = field(line, 22, 22);
+        // MD inputs (CHARMM-GUI, NAMD, GROMACS exports) leave the chain blank and keep the
+        // segment id (columns 73-76: PROA, MEMB, TIP3 …) — use it as the chain
+        if (chain.len == 0) chain = field(line, 73, 76);
         const res_seq = parseI(field(line, 23, 26)) orelse 0;
         const ins_raw = field(line, 27, 27);
         const ins: u8 = if (ins_raw.len > 0) ins_raw[0] else 0;
@@ -224,6 +229,32 @@ test "parse minimal pdb" {
     try std.testing.expectEqual(@as(u32, 3), s.bonds[0].a);
     try std.testing.expectEqual(@as(u32, 4), s.bonds[0].b);
     try std.testing.expectApproxEqAbs(@as(f32, 0.257), s.atomPos(1)[0], 1e-6);
+}
+
+test "segment id serves as the chain when the chain column is blank" {
+    const text =
+        \\ATOM      1  N   HSD     1      44.019 100.102 189.060  1.00  0.00      PROA N
+        \\ATOM      2  CA  HSD     1      44.741 100.694 189.535  1.00  0.00      PROA C
+        \\ATOM      3  CA  ALA     2      46.000 100.694 189.535  1.00  0.00      PROA C
+        \\ATOM      4  N   POPC    1      10.000  10.000  10.000  1.00  0.00      MEMB N
+        \\ATOM      5  OH2 TIP3    1      20.000  20.000  20.000  1.00  0.00      TIP3 O
+        \\ATOM      6  CA  GLY     3       1.000   0.000   0.000  1.00 10.00           C
+        \\END
+    ;
+    var s = Structure.init(std.testing.allocator);
+    defer s.deinit();
+    try parse(std.testing.allocator, &s, text);
+    try std.testing.expectEqual(@as(usize, 6), s.atomCount());
+    try std.testing.expectEqual(@as(usize, 4), s.chains.len);
+    try std.testing.expectEqualStrings("PROA", s.chains[0].name());
+    try std.testing.expectEqualStrings("MEMB", s.chains[1].name());
+    try std.testing.expectEqualStrings("TIP3", s.chains[2].name());
+    try std.testing.expectEqualStrings("", s.chains[3].name()); // neither column: still a (blank) chain
+    try std.testing.expectEqual(@as(usize, 2), s.chains[0].residue_count);
+    // 4-letter residue names keep their 4th column
+    try std.testing.expectEqualStrings("POPC", s.residues[2].compId());
+    try std.testing.expectEqualStrings("TIP3", s.residues[3].compId());
+    try std.testing.expect(structure.isWater(s.residues[3].compId()));
 }
 
 test "parse multi-model pdb as frames" {

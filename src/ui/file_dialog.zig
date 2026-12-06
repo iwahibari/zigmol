@@ -58,6 +58,7 @@ pub const FileDialog = struct {
     pub const Verb = enum { open, save, movie };
 
     const structure_exts = [_][]const u8{ ".pdb", ".ent", ".cif", ".mmcif", ".sdf", ".sd", ".mol", ".mol2", ".zms", ".gz" };
+    const trajectory_exts = [_][]const u8{ ".xtc", ".dcd", ".nc" };
 
     pub fn deinit(d: *FileDialog, gpa: std.mem.Allocator) void {
         if (d.native_thread) |t| t.join();
@@ -131,7 +132,7 @@ pub const FileDialog = struct {
 
     /// Reset what a menu-opened dialog runs (the agent's prompt sets these itself).
     fn plain(d: *FileDialog, mode: Mode) void {
-        d.verb = if (mode == .open) .open else .save;
+        d.verb = if (mode.isOpen()) .open else .save;
         d.extra_len = 0;
         d.default_name_len = 0;
         d.from_prompt = false;
@@ -188,7 +189,7 @@ pub const FileDialog = struct {
     fn startBuiltin(d: *FileDialog, mode: Mode, start_dir: ?[]const u8) void {
         d.open = true;
         d.mode = mode;
-        d.focus_path = mode != .open;
+        d.focus_path = !mode.isOpen();
         @memset(&d.error_buf, 0);
         if (start_dir) |sd| d.setDir(sd) else if (d.dir_len == 0) d.setDir(".");
         const default_name = native.defaultName(mode, d.defaultName());
@@ -220,8 +221,9 @@ pub const FileDialog = struct {
             .save_html => return std.ascii.eqlIgnoreCase(ext, ".html") or std.ascii.eqlIgnoreCase(ext, ".htm"),
             .save_movie => return std.ascii.eqlIgnoreCase(ext, ".gif") or std.ascii.eqlIgnoreCase(ext, ".apng") or std.ascii.eqlIgnoreCase(ext, ".mp4"),
             .save_script => return std.ascii.eqlIgnoreCase(ext, ".zmc"),
-            .open => {
-                for (structure_exts) |e| if (std.ascii.eqlIgnoreCase(ext, e)) return true;
+            .open, .open_trajectory => {
+                const exts: []const []const u8 = if (d.mode == .open_trajectory) &trajectory_exts else &structure_exts;
+                for (exts) |e| if (std.ascii.eqlIgnoreCase(ext, e)) return true;
                 return false;
             },
         }
@@ -347,6 +349,7 @@ pub const FileDialog = struct {
         w.pushFont(font_ui, theme.font_small);
         w.textColored(theme.text_muted, switch (d.mode) {
             .open => "PDB / mmCIF / SDF / MOL2 / .zms — or type a PDB id",
+            .open_trajectory => ".xtc / .dcd / .nc — frames for the last structure of this tab",
             .save_image => ".png or .ppm",
             .save_session => ".zms",
             .save_html => ".html",
@@ -387,7 +390,7 @@ pub const FileDialog = struct {
                 d.refresh(gpa, io);
             } else |_| {
                 // a file path or a PDB id: open it (save modes treat it as the file name)
-                if (d.mode == .open) d.confirm(engine, typed) else {
+                if (d.mode.isOpen()) d.confirm(engine, typed) else {
                     @memset(&d.name_buf, 0);
                     const base = std.fs.path.basename(typed);
                     @memcpy(d.name_buf[0..@min(base.len, d.name_buf.len - 1)], base[0..@min(base.len, d.name_buf.len - 1)]);
@@ -438,7 +441,7 @@ pub const FileDialog = struct {
                         defer gpa.free(nc);
                         d.navigate(gpa, io, nc);
                     }
-                } else if (d.mode == .open) {
+                } else if (d.mode.isOpen()) {
                     var pb: [std.fs.max_path_bytes]u8 = undefined;
                     d.confirm(engine, d.fullPath(&pb, e.name));
                 }
@@ -455,7 +458,7 @@ pub const FileDialog = struct {
         // footer: name field (save) / selection, error, buttons
         c.igDummy(w.v2(0, 4 * s));
         const err = std.mem.sliceTo(&d.error_buf, 0);
-        if (d.mode != .open) {
+        if (!d.mode.isOpen()) {
             w.pushFont(font_ui, theme.font_small);
             w.textColored(theme.text_muted, "Name");
             w.popFont();
@@ -475,14 +478,14 @@ pub const FileDialog = struct {
             w.popFont();
             c.igSameLine(0, 10 * s);
         }
-        const action: []const u8 = if (d.mode == .open) "open" else "save";
+        const action: []const u8 = if (d.mode.isOpen()) "open" else "save";
         const bw = w.textSize(action).x + 20 * s;
         const cancel_w = w.textSize("cancel").x + 20 * s;
         const x1 = c.igGetWindowPos().x + c.igGetWindowWidth() - 14 * s;
         const y = c.igGetCursorScreenPos().y;
         c.igSetCursorScreenPos(w.v2(x1 - bw, y));
         if (w.outlineButton("##fd-ok", action, s)) {
-            if (d.mode == .open) {
+            if (d.mode.isOpen()) {
                 if (d.selected) |i| {
                     const e = d.entries.items[i];
                     if (e.is_dir) {

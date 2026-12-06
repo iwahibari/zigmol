@@ -118,7 +118,7 @@ pub const State = struct {
         return st.left_open and st.panel == .terminal;
     }
 
-    /// `--ui <name>` test hook: view|view-menu|view-fx|view-color|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|settings
+    /// `--ui <name>` test hook: view|view-menu|view-fx|view-color|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|settings|open|open-native|open-traj
     /// ("log" is an alias of command).
     pub fn selectUi(st: *State, name: []const u8) bool {
         if (std.mem.eql(u8, name, "docks-closed")) {
@@ -371,6 +371,7 @@ const menus = [_]struct { label: []const u8, items: []const MenuEntry }{
     .{ .label = "file", .items = &.{
         .{ .label = "open in new tab…", .cmd = "@open" },
         .{ .label = "open in this tab…", .cmd = "@open-here" },
+        .{ .label = "open trajectory…", .cmd = "@open-traj" },
         .{ .label = "close all", .cmd = "close" },
         .{ .label = "quit", .cmd = "quit" },
     } },
@@ -755,6 +756,11 @@ fn menuAction(ctx: *Context, cmd: []const u8) void {
     }
     if (std.mem.eql(u8, cmd, "@open-here")) { // adds the structure to the current tab (like `open`)
         st.file_dialog.show(ctx.gpa, ctx.engine.io, .open, ctx.engine.last_opened_dir orelse ctx.engine.home_dir);
+        st.file_dialog.into_new_tab = false;
+        return;
+    }
+    if (std.mem.eql(u8, cmd, "@open-traj")) { // frames for the last model of this tab (`open x.xtc`)
+        st.file_dialog.show(ctx.gpa, ctx.engine.io, .open_trajectory, ctx.engine.last_opened_dir orelse ctx.engine.home_dir);
         st.file_dialog.into_new_tab = false;
         return;
     }
