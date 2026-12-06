@@ -2060,10 +2060,20 @@ fn submitCommand(ctx: *Context) void {
 
 // ---------------------------------------------------------------- center: model tabs + 3D view
 
+/// The only session is blank (no model, nothing loading, no analysis page): the strip shows no
+/// tab for it and the view shows the placeholder (drawEmptyView), so the app starts "with no
+/// tab open". The session still exists underneath: `open` and the Open button fill it.
+fn blankOnly(ctx: *const Context) bool {
+    if (ctx.tabs.len != 1) return false;
+    const t = ctx.tabs[0];
+    return t.models == 0 and t.loading == null and ctx.engine.s.pages.items.len == 0;
+}
+
 fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     const s = ctx.scale;
     const st = ctx.state;
     const eng = ctx.engine;
+    const blank = blankOnly(ctx);
     const strip_h = theme.tab_h * s;
     const strip_y1 = p0.y + strip_h;
     w.rect(p0, w.v2(p1.x, strip_y1), theme.panel_bg, 255, 0);
@@ -2096,6 +2106,7 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
         st.analysis_active = null;
     };
     for (ctx.tabs, 0..) |tab, i| {
+        if (blank) break;
         if (x >= strip_x1 - 30 * s) break;
         c.igSetCursorScreenPos(w.v2(x, p0.y));
         const shown = if (tab.models == 0 and tab.loading != null) tab.loading.? else tab.name;
@@ -2181,9 +2192,10 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     w.hline(x, p1.x, strip_y1 - 1, theme.border);
     c.igSetCursorScreenPos(w.v2(x + 6 * s, p0.y + (strip_h - 1 - 18 * s) / 2));
     if (w.iconButton("##open-tab", .plus, false, .{ .w = 22, .h = 18, .icon_size = 12 }, s)) {
-        if (ctx.engine.run(.gui, "tab new").ok) menuAction(ctx, "@open");
+        // with no tab shown the blank session takes the file; otherwise a new tab does
+        if (blank or ctx.engine.run(.gui, "tab new").ok) menuAction(ctx, "@open");
     }
-    if (w.itemTooltip(ctx.font_ui, "New tab")) ctx.keep_awake = true;
+    if (w.itemTooltip(ctx.font_ui, if (blank) "Open a file" else "New tab")) ctx.keep_awake = true;
 
     if (st.settings_active) {
         ctx.view_rect = .{};
@@ -2202,6 +2214,11 @@ fn drawCenter(ctx: *Context, p0: w.Vec2, p1: w.Vec2) void {
     } else {
         st.analysis_active = null;
     };
+    if (blank) {
+        // no tab: the placeholder fills the center, no model info line
+        drawView(ctx, w.v2(p0.x, strip_y1), p1);
+        return;
+    }
     const info_y0 = p1.y - theme.info_h * s;
     drawView(ctx, w.v2(p0.x, strip_y1), w.v2(p1.x, info_y0));
     drawModelInfo(ctx, w.v2(p0.x, info_y0), p1);

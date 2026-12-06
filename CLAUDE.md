@@ -191,7 +191,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   analysis・plugin を切替、layout.State.panel。既定幅 300 / 右 340。閉じたドックは幅 0 で何も描かず、開閉ボタンだけが
   中央のタブ列の端に出る）/ 中央（モデルのタブ、3D ビュー、その下端にモデル情報の行 layout.drawModelInfo：名前・
   鎖数・残基数・原子数。モデルが無く読み込み中でもないタブは layout.drawEmptyView がロゴ・「No structure open」・1 行の案内・
-  Open file… ボタン（File > Open と同じ @open）を描く。ビューの入力を取る InvisibleButton より先に出す）/ 右ドック（chat）/ ステータスバー（左にコマンド入力行
+  Open file… ボタン（File > Open と同じ @open）を描く。ビューの入力を取る InvisibleButton より先に出す。セッションがその
+  空のもの 1 つだけのとき（layout.blankOnly: モデル無し・読み込み無し・解析ページ無し）はタブ列に何も出さず、モデル情報の行も
+  描かない＝「タブを開いていない」見た目。起動直後と最後のタブを閉じた後がこれで、＋はそのセッションに Open ダイアログを
+  開く。セッション自体は app.sessions に残るので `open` と list_tabs はそれを使う）/ 右ドック（chat）/ ステータスバー（左にコマンド入力行
   layout.drawCommandField（Enter で送信、↑↓履歴、Tab 補完）、右にメモリ・MCP・GPU バックエンド。fps は出さない）。
   command パネルはログ（コマンド・結果・メッセージ）を上端のフィルタ付きで表示し、入力行は持たない（--ui command は
   ステータスバーの入力にフォーカスする。--ui log は command の別名）。アイコンは 15 px、色は text_soft（選択中は text）。
