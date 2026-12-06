@@ -361,8 +361,10 @@ pub const Structure = struct {
 const amino_acids = [_][]const u8{
     "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE", "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL",
     "MSE", "SEC", "PYL", "ASX", "GLX", "UNK",
+    // force-field protonation / bonding variants (CHARMM HSD HSE HSP, AMBER HID HIE HIP, CYX, ASH GLH LYN)
+    "HSD", "HSE", "HSP", "HID", "HIE", "HIP", "CYX", "CYM", "ASH", "GLH", "LYN",
 };
-const amino_one = "ARNDCQEGHILKMFPSTWYVMUOBZX";
+const amino_one = "ARNDCQEGHILKMFPSTWYVMUOBZX" ++ "HHHHHHCCDEK";
 const nucleotides = [_][]const u8{ "A", "C", "G", "U", "I", "DA", "DC", "DG", "DT", "DI", "N" };
 
 pub fn isAminoAcid(name: []const u8) bool {
@@ -402,6 +404,17 @@ pub fn isWater(name: []const u8) bool {
     const names = [_][]const u8{ "HOH", "WAT", "DOD", "TIP3", "TIP4", "TIP5", "SOL", "SPC", "SPCE", "T3P", "T4P", "T4E", "OPC", "TP3", "TP4", "TP5" };
     for (names) |n| if (std.mem.eql(u8, name, n)) return true;
     return false;
+}
+
+test "force-field residue names are amino acids with the right one-letter code" {
+    try std.testing.expect(isAminoAcid("HSD"));
+    try std.testing.expect(isAminoAcid("HIE"));
+    try std.testing.expect(isAminoAcid("CYX"));
+    try std.testing.expectEqual(@as(u8, 'H'), oneLetter("HSD"));
+    try std.testing.expectEqual(@as(u8, 'C'), oneLetter("CYX"));
+    try std.testing.expectEqual(@as(u8, 'K'), oneLetter("LYN"));
+    try std.testing.expectEqual(@as(u8, 'X'), oneLetter("UNK"));
+    try std.testing.expect(!isAminoAcid("POPC"));
 }
 
 test "water names cover the PDB and the MD force fields" {

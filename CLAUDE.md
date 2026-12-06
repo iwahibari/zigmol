@@ -58,6 +58,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   原子範囲を並列に探索し（bonds.Part）、候補を逐次の順でマージするので結果は逐次と同じ。性能の数値は docs/bench.md。
 - PDB の鎖 ID が空なら（CHARMM-GUI / NAMD の MD 入力）73–76 列のセグメント ID（PROA / MEMB / TIP3 …）を鎖にする（pdb.zig）。
   水の残基名は structure.isWater（HOH / WAT のほか TIP3 / SOL / SPC / T3P / OPC …）で、solvent / ligand / ions の判定が使う。
+  力場のプロトン化名（HSD / HSE / HSP / HID / HIE / HIP / CYX / ASH / GLH / LYN）は amino_acids にあり、1 文字コードは元の残基。
 - `open` の取得元（src/io/fetch.zig parseRemote / remoteEntry）: 4 文字 ID は RCSB、`pdbe:ID` は PDBe の updated cif、
   `af:ACC` / `AF-ACC-F1` は AlphaFold DB（/api/prediction で cifUrl を引く。ファイル名は af-acc-f1.cif で schemes.isAlphaFoldModel が
   pLDDT 配色に使う）、`pubchem:name|cid` は PubChem の 3-D SDF。キャッシュは cache_dir（~/.cache/zigmol/pdb）。
