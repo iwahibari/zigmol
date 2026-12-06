@@ -137,6 +137,9 @@ fn residueSelected(m: *const structure.Structure, r: *const structure.Residue) b
 /// A structure being read on a thread for a session (`open` from the GUI / command line).
 pub const LoadJob = struct {
     path: []u8,
+    /// Statement to run in this tab once the structure is added (the trajectory dialog's
+    /// `open x.xtc` after its topology), see Engine.OpenRequest.then.
+    then: ?[]u8 = null,
     thread: ?std.Thread = null,
     /// The structure is parsed (shown from here on); for a big structure its bonds may still be
     /// in the making (`done` false), see loader.defer_bonds_from.
@@ -459,10 +462,8 @@ pub const App = struct {
             _ = self.state.selectUi(ui);
             if (std.mem.eql(u8, ui, "open")) self.state.file_dialog.showBuiltin(.open, self.engine.last_opened_dir); // screenshots use the in-app browser
             if (std.mem.eql(u8, ui, "open-native")) self.state.file_dialog.show(gpa, io, .open, self.engine.last_opened_dir); // tests: the OS dialog (or the fallback)
-            if (std.mem.eql(u8, ui, "open-traj")) { // File > Open trajectory… (in-app browser)
-                self.state.file_dialog.showBuiltin(.open_trajectory, self.engine.last_opened_dir);
-                self.state.file_dialog.into_new_tab = false;
-            }
+            if (std.mem.eql(u8, ui, "open-traj")) self.state.file_dialog.prefer_native = false; // File > Open trajectory… (Browse… uses the in-app browser)
+            if (std.mem.eql(u8, ui, "open-traj")) self.state.traj_dialog.show(layout.currentSource(self.scene));
             if (std.mem.eql(u8, ui, "picker")) self.state.picker.show("Background", "set bg ", self.scene.view.bg, .{ .x = 820, .y = 110 });
             if (std.mem.eql(u8, ui, "tabs")) _ = self.engine.run(.gui, "tab new; open tests/fixtures/5f2b.cif; tab 1"); // screenshots: two tabs
         }
@@ -795,6 +796,7 @@ pub const App = struct {
             self.gpa.destroy(r);
         }
         if (j.bonds) |b| self.gpa.free(b);
+        if (j.then) |th| self.gpa.free(th);
         self.gpa.free(j.path);
         self.gpa.destroy(j);
     }
@@ -810,6 +812,7 @@ pub const App = struct {
                 self.gpa.destroy(j);
                 continue;
             } };
+            if (req.then().len > 0) j.then = self.gpa.dupe(u8, req.then()) catch null;
             sess.loads.append(self.gpa, j) catch {
                 self.gpa.free(j.path);
                 self.gpa.destroy(j);
@@ -899,8 +902,14 @@ pub const App = struct {
                         e.models_changed = true;
                         e.needs_redraw = true;
                         e.endCameraChange(cam_shown);
+                        if (j.then) |th| {
+                            j.then = null;
+                            defer self.gpa.free(th);
+                            _ = e.run(.gui, th);
+                        }
                     } else {
                         sess.scene.dirty.models = true;
+                        if (j.then) |th| log.warn("'{s}' not run: the tab of {s} is not active", .{ th, st.name });
                     }
                 } else {
                     log.err("cannot open '{s}': {s}", .{ j.path, @errorName(j.err orelse error.Unknown) });
@@ -1354,7 +1363,7 @@ pub const App = struct {
                 // large structures: the cartoon (seconds on the biggest files) comes from a worker
                 if (self.renderer.cartoonDeferred(i) and !self.cartoon_jobs.inflight(@intFromPtr(m))) {
                     const opts = cartoon_mod.Options.fromView(self.scene.view, m.residues.len);
-                    self.cartoon_jobs.submit(@intFromPtr(m), m.current_frame, m, opts) catch |e| log.err("cartoon job: {s}", .{@errorName(e)});
+                    self.cartoon_jobs.submit(@intFromPtr(m), m.current_frame, m, m.coords(), opts) catch |e| log.err("cartoon job: {s}", .{@errorName(e)});
                 }
             }
             self.upload_ms = (Window.time() - t0) * 1000;
@@ -1401,7 +1410,8 @@ pub const App = struct {
                     const big = m.residues.len > 5000;
                     opts.samples = @min(opts.samples, @as(u32, if (big) 4 else 8));
                     opts.ring = @min(opts.ring, @as(u32, if (big) 8 else 16));
-                    self.cartoon_jobs.submit(@intFromPtr(m), m.current_frame, m, opts) catch |e| log.err("cartoon job: {s}", .{@errorName(e)});
+                    // the interpolated positions, so the cartoon moves between frames like the atoms
+                    self.cartoon_jobs.submit(@intFromPtr(m), m.current_frame, m, coords, opts) catch |e| log.err("cartoon job: {s}", .{@errorName(e)});
                 }
             }
             d.coords = false;

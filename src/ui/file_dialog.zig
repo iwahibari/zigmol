@@ -54,8 +54,10 @@ pub const FileDialog = struct {
     from_prompt: bool = false,
     /// File > Open: a structure goes to a new tab (false: File > Open in this tab / the tab menu).
     into_new_tab: bool = true,
+    /// `pick`: where the chosen path goes (NUL-terminated) instead of running a command.
+    pick_dest: ?[]u8 = null,
 
-    pub const Verb = enum { open, save, movie };
+    pub const Verb = enum { open, save, movie, pick };
 
     const structure_exts = [_][]const u8{ ".pdb", ".ent", ".cif", ".mmcif", ".sdf", ".sd", ".mol", ".mol2", ".gro", ".zms", ".gz" };
     const trajectory_exts = [_][]const u8{ ".xtc", ".dcd", ".nc" };
@@ -137,6 +139,7 @@ pub const FileDialog = struct {
         d.default_name_len = 0;
         d.from_prompt = false;
         d.into_new_tab = true;
+        d.pick_dest = null;
     }
 
     /// An agent's `save` / `movie` with a bare name: ask where to put it, starting in the
@@ -179,6 +182,15 @@ pub const FileDialog = struct {
     fn start(d: *FileDialog, gpa: std.mem.Allocator, io: std.Io, mode: Mode, start_dir: ?[]const u8) void {
         if (d.prefer_native and d.startNative(gpa, io, mode, start_dir)) return;
         d.startBuiltin(mode, start_dir);
+    }
+
+    /// Choose a file for a form field: the path lands in `dest` (NUL-terminated), nothing runs.
+    pub fn showPick(d: *FileDialog, gpa: std.mem.Allocator, io: std.Io, mode: Mode, start_dir: ?[]const u8, dest: []u8) void {
+        d.plain(mode);
+        d.verb = .pick;
+        d.pick_dest = dest;
+        d.into_new_tab = false;
+        d.start(gpa, io, mode, start_dir);
     }
 
     pub fn showBuiltin(d: *FileDialog, mode: Mode, start_dir: ?[]const u8) void {
@@ -283,6 +295,16 @@ pub const FileDialog = struct {
     /// Confirm with `path` (absolute or relative to the dialog folder).
     fn confirm(d: *FileDialog, engine: *Engine, path: []const u8) void {
         var cb: [std.fs.max_path_bytes + 32]u8 = undefined;
+        if (d.verb == .pick) {
+            if (d.pick_dest) |dest| {
+                const n = @min(path.len, dest.len - 1);
+                @memcpy(dest[0..n], path[0..n]);
+                dest[n] = 0;
+            }
+            d.pick_dest = null;
+            d.open = false;
+            return;
+        }
         // a structure opens in a new tab unless the current one is still empty (File > Open in
         // new tab). `tab new` runs on its own first: `open` loads in the background (progress bar
         // in the tab) only when it is the lone statement of its line
@@ -296,6 +318,7 @@ pub const FileDialog = struct {
         const cmd = switch (d.verb) {
             .open => std.fmt.bufPrint(&cb, "open \"{s}\"", .{path}) catch return,
             .save, .movie => std.fmt.bufPrint(&cb, "{s} \"{s}\"{s}{s}", .{ @tagName(d.verb), path, if (d.extra_len > 0) " " else "", d.extra() }) catch return,
+            .pick => unreachable,
         };
         const out = engine.run(.gui, cmd);
         if (out.ok) {

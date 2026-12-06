@@ -397,5 +397,6 @@ test {
     _ = @import("terminal/terminal.zig");
     _ = @import("io/mol2.zig");
     _ = @import("io/gro.zig");
+    _ = @import("ui/trajectory_dialog.zig");
     _ = @import("render/surface.zig");
 }

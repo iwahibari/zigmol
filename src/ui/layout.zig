@@ -22,6 +22,7 @@ const Chat = @import("../agent/chat.zig").Chat;
 const PluginManager = @import("../plugin/manager.zig").Manager;
 const Terminal = @import("../terminal/terminal.zig").Terminal;
 const FileDialog = @import("file_dialog.zig").FileDialog;
+const TrajectoryDialog = @import("trajectory_dialog.zig").TrajectoryDialog;
 const vt_mod = @import("../terminal/vt.zig");
 const Picker = @import("color_picker.zig").Picker;
 const color_mod = @import("../cmd/color.zig");
@@ -90,6 +91,8 @@ pub const State = struct {
     /// Put the keyboard focus back into the chat field on the next frame (after sending).
     chat_refocus: bool = false,
     file_dialog: FileDialog = .{},
+    /// File > Open trajectory…: topology + trajectory form (src/ui/trajectory_dialog.zig).
+    traj_dialog: TrajectoryDialog = .{},
     /// Chat login box: typed key / code and the "remember" choice.
     chat_key_buf: [256]u8 = @splat(0),
     chat_remember: bool = true,
@@ -342,6 +345,7 @@ pub fn draw(ctx: *Context) void {
 
     // floating windows on top of the root
     st.picker.draw(ctx.engine, ctx.font_mono, s);
+    st.traj_dialog.draw(ctx.gpa, ctx.engine, &st.file_dialog, ctx.font_ui, ctx.font_mono, s);
     st.file_dialog.draw(ctx.gpa, ctx.engine, ctx.font_ui, ctx.font_mono, s);
     if (build_options.imgui_demo and st.show_demo) c.igShowDemoWindow(&st.show_demo);
 }
@@ -748,6 +752,12 @@ fn handleEdgeResize(ctx: *Context, W: f32, H: f32) void {
     }
 }
 
+/// Source path of the tab's last structure (what a trajectory attaches to), "" without one.
+pub fn currentSource(scene: *const Scene) []const u8 {
+    if (scene.models.items.len == 0) return "";
+    return scene.models.items[scene.models.items.len - 1].source;
+}
+
 fn menuAction(ctx: *Context, cmd: []const u8) void {
     const st = ctx.state;
     if (std.mem.eql(u8, cmd, "@open")) {
@@ -759,9 +769,8 @@ fn menuAction(ctx: *Context, cmd: []const u8) void {
         st.file_dialog.into_new_tab = false;
         return;
     }
-    if (std.mem.eql(u8, cmd, "@open-traj")) { // frames for the last model of this tab (`open x.xtc`)
-        st.file_dialog.show(ctx.gpa, ctx.engine.io, .open_trajectory, ctx.engine.last_opened_dir orelse ctx.engine.home_dir);
-        st.file_dialog.into_new_tab = false;
+    if (std.mem.eql(u8, cmd, "@open-traj")) { // topology + trajectory form
+        st.traj_dialog.show(currentSource(ctx.scene));
         return;
     }
     if (std.mem.eql(u8, cmd, "@save-image")) {

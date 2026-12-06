@@ -29,7 +29,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - トラジェクトリ（M7）: src/io/trajectory.zig（dcd.zig / xtc.zig / netcdf.zig、Reader からフレームごとに読む、Å）。
   `open x.xtc|.dcd|.nc` は最後のモデルに付く（原子数一致、structure.traj = trajectory.Lazy: ファイルを開いたまま索引を持ち、
   frameCoords(k) が位置指定読み＋LRU キャッシュで返す。coords() はその現在フレーム。frames.len ではなく frameCount() を使う）。
-  cartoon は再生中はワーカー（render/cartoon_jobs.zig、cartoon.Source のスナップショット）で作り 1〜2 フレーム遅れで差し替え、
+  cartoon は再生中はワーカー（render/cartoon_jobs.zig、cartoon.Source のスナップショット。座標は表示中の補間済み lerp_buf を渡す：
+  フレームの座標を渡すと原子は滑らかなのに cartoon だけフレーム単位で跳ぶ）で作り 1〜2 フレーム遅れで差し替え、
   停止時は同期で元の精度に戻す。静止時も 5,000 残基以上（MolRenderer.defer_cartoon_from）は uploadModel が cartoon を飛ばして
   Model.cartoon_deferred を立て、app.syncRenderer がジョブを出し collectCartoons が差し替える（非アクティブなタブに届いたら
   dirty.geometry で作り直し）。画像出力は waitCartoons で待つ。--bench は同期のまま。フレームが変わると scene.refreshMeasures が計測値を計算し直す。`frame`・`play`・
@@ -249,8 +250,11 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   window.dialogOwner が渡す）: Windows は hwndOwner で OS が窓を無効化し、窓をクリックするとダイアログが点滅する。X11 は
   kdialog / zenity 3 の --attach（zenity 4 は無視）。どの OS でも app.frame がダイアログ中は zm_io_clear_input で入力を捨て、
   閉じたら window.focus で戻す。Wayland は窓の紐付けができないので入力を捨てるだけ。--ui open は内蔵ブラウザ、--ui open-native は OS 側（テストは PATH に偽 zenity）、
-  --ui open-traj は File > Open trajectory…（native_dialog.Mode.open_trajectory: .xtc / .dcd / .nc のフィルタ、今のタブに `open` = 最後のモデルに
-  付ける。Mode.isOpen が open 系をまとめる）。
+  --ui open-traj は File > Open trajectory…（src/ui/trajectory_dialog.zig: Topology と Trajectory の 2 欄＋Browse…。Browse… は
+  file_dialog.showPick（Verb.pick: 選んだパスを欄のバッファに書くだけ）で native_dialog.Mode.open / open_trajectory（.xtc / .dcd / .nc の
+  フィルタ。Mode.isOpen が open 系をまとめる）を開く。Open は TrajectoryDialog.plan: トラジェクトリだけなら `open x.xtc`、トポロジーが今の
+  構造と違えば `tab new`（今のタブが空でなければ）→ `open topo` → 裏読みなら OpenRequest.setThen で `open x.xtc` を積み、app.collectLoads が
+  モデルを足した直後に run する（LoadJob.then。タブが非アクティブなら警告して捨てる）。同期読みならその場で続けて run）。
   エージェント（source .chat: チャットと MCP 接続）の `save x.png` / `movie x.gif` / render_to_file は、窓があり（engine.prompt_saves）
   ファイル名にフォルダが無ければ書かずに engine.pending_prompts（SavePrompt: verb・名前・残りの引数）に積み、file_dialog.draw が
   1 件ずつ showPrompt で保存ダイアログ（提案名＝その名前、.gif なら save_movie、.zmc なら save_script）を開く。確定で

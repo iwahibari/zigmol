@@ -192,9 +192,22 @@ pub const SavePrompt = struct {
 pub const OpenRequest = struct {
     path_buf: [1024]u8 = undefined,
     path_len: usize = 0,
+    /// A statement to run in the same tab once the structure is in (the trajectory dialog
+    /// queues its `open x.xtc` behind the topology's load).
+    then_buf: [1024]u8 = undefined,
+    then_len: usize = 0,
 
     pub fn path(r: *const OpenRequest) []const u8 {
         return r.path_buf[0..r.path_len];
+    }
+
+    pub fn then(r: *const OpenRequest) []const u8 {
+        return r.then_buf[0..r.then_len];
+    }
+
+    pub fn setThen(r: *OpenRequest, text: []const u8) void {
+        r.then_len = @min(text.len, r.then_buf.len);
+        @memcpy(r.then_buf[0..r.then_len], text[0..r.then_len]);
     }
 };
 

@@ -2,7 +2,9 @@
 //! builder reads (names, representation, residues, chains, the frame's coordinates),
 //! a thread runs `cartoon.buildFrom`, and the mesh is collected on the main thread
 //! with `poll` and uploaded one frame late. One job per structure at a time; the
-//! generation tells a stale result from the current one.
+//! generation tells a stale result from the current one. During interpolated playback
+//! the snapshot takes the interpolated coordinates (app.lerp_buf), so the cartoon follows
+//! the atoms between frames instead of stepping once per trajectory frame.
 const std = @import("std");
 const cartoon = @import("cartoon.zig");
 const Structure = @import("../core/structure.zig").Structure;
@@ -57,8 +59,10 @@ pub const Jobs = struct {
         return false;
     }
 
-    /// Snapshot `s` (its current frame) and build on a thread.
-    pub fn submit(self: *Jobs, key: usize, gen: u32, s: *const Structure, opts: cartoon.Options) !void {
+    /// Snapshot `s` with `coords` (the positions on screen: during interpolated playback the
+    /// blend between two frames, not `s.coords()`, so the cartoon moves as smoothly as the
+    /// atoms) and build on a thread.
+    pub fn submit(self: *Jobs, key: usize, gen: u32, s: *const Structure, coords: []const f32, opts: cartoon.Options) !void {
         const j = try self.gpa.create(Job);
         errdefer self.gpa.destroy(j);
         j.* = .{ .key = key, .gen = gen, .opts = opts, .src = .{ .atom_name = &.{}, .atom_repr = &.{}, .residues = &.{}, .chains = &.{}, .coords = &.{} } };
@@ -73,7 +77,7 @@ pub const Jobs = struct {
         j.src.atom_repr = try self.gpa.dupe(@TypeOf(s.atom_repr[0]), s.atom_repr);
         j.src.residues = try self.gpa.dupe(@TypeOf(s.residues[0]), s.residues);
         j.src.chains = try self.gpa.dupe(@TypeOf(s.chains[0]), s.chains);
-        j.src.coords = try self.gpa.dupe(f32, s.coords());
+        j.src.coords = try self.gpa.dupe(f32, coords);
         try self.jobs.append(self.gpa, j);
         j.thread = std.Thread.spawn(.{}, run, .{ j, self.gpa, self.io }) catch |e| {
             _ = self.jobs.pop();
