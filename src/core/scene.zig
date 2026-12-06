@@ -47,10 +47,15 @@ pub const ViewSettings = struct {
     cartoon_pipe: f32 = 1.0,
     /// Coils and helices through the Cα atoms (false: coils smoothed too; strands always are).
     cartoon_trace: bool = true,
+    /// Effect parameters (`set ao strength|radius`, `set outline width|color`, `set depthcue strength`,
+    /// `set shadows strength`): how dark the occlusion gets (0–2) and how far it reaches (Å), the
+    /// line width (px) and color (sRGB), how much distant atoms fade (0–1), how dark the shadows are (0–1).
     ao_radius: f32 = 5.0,
     ao_strength: f32 = 1.0,
     outline_width: f32 = 1.0,
+    outline_color: [3]u8 = .{ 10, 11, 13 },
     depth_cue_strength: f32 = 0.5,
+    shadow_strength: f32 = 1.0,
     /// HUD for figures: a color bar for the last gradient scheme, a scale bar in Å.
     legend: bool = false,
     scale_bar: bool = false,

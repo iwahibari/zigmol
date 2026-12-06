@@ -64,6 +64,10 @@ pub const State = struct {
     repr_menu: ?usize = null,
     repr_menu_open: bool = false,
     repr_menu_pos: w.Vec2 = .{ .x = 0, .y = 0 },
+    /// Options menu (⋯) of the Effects rows: which effect, test hook, where it opens.
+    fx_menu: ?usize = null,
+    fx_menu_open: bool = false,
+    fx_menu_pos: w.Vec2 = .{ .x = 0, .y = 0 },
     /// Test hook: open the Atom row's color picker on the next frame.
     repr_picker_open: bool = false,
     settings_win: SettingsWindow = .{},
@@ -114,7 +118,7 @@ pub const State = struct {
         return st.left_open and st.panel == .terminal;
     }
 
-    /// `--ui <name>` test hook: view|view-menu|view-color|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|settings
+    /// `--ui <name>` test hook: view|view-menu|view-fx|view-color|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|settings
     /// ("log" is an alias of command).
     pub fn selectUi(st: *State, name: []const u8) bool {
         if (std.mem.eql(u8, name, "docks-closed")) {
@@ -136,6 +140,13 @@ pub const State = struct {
             st.panel = .view;
             st.repr_menu = 0;
             st.repr_menu_open = true;
+            return true;
+        }
+        if (std.mem.eql(u8, name, "view-fx")) {
+            st.left_open = true;
+            st.panel = .view;
+            st.fx_menu = 0;
+            st.fx_menu_open = true;
             return true;
         }
         if (std.mem.eql(u8, name, "view-color")) {
@@ -1133,6 +1144,180 @@ fn reprRow(ctx: *Context, layer: structure.Layer, x: f32, y: f32, width: f32) vo
     if (w.itemTooltip(ctx.font_ui, "Color and scheme")) ctx.keep_awake = true;
 }
 
+const fx_names = [_][]const u8{ "AO", "Outline", "Depth cue", "Shadows", "Glow" };
+const fx_tips = [_][]const u8{ "Ambient occlusion: darken crevices and pockets", "Silhouette lines around everything", "Fade distant atoms toward the background", "Shadows from the light", "Halo around the atoms marked with `glow`" };
+
+/// Whether any atom of the scene is marked to glow (the Glow row's state).
+fn anyGlow(scene: *const Scene) bool {
+    for (scene.models.items) |m| {
+        for (m.atom_glow) |gl| if (gl > 0) return true;
+    }
+    return false;
+}
+
+/// One Effects row: name, on / off switch, options (⋯). The switch runs the `set` command
+/// (Glow marks the target with `glow` / `glow off`); the options menu holds the parameters.
+fn fxRow(ctx: *Context, i: usize, x: f32, y: f32, width: f32, h: f32) void {
+    const s = ctx.scale;
+    const st = ctx.state;
+    const v = ctx.scene.view;
+    const dl = c.igGetWindowDrawList();
+    c.ImDrawList_AddRectFilled(dl, w.v2(x, y), w.v2(x + width, y + h), theme.col32(theme.panel_bg, 255), 6 * s, 0);
+    c.ImDrawList_AddRect(dl, w.v2(x, y), w.v2(x + width, y + h), theme.col32(theme.border, 255), 6 * s, 1, 0);
+    const name = fx_names[i];
+    const ts = w.textSize(name);
+    c.ImDrawList_AddText_Vec2(dl, w.v2(x + 10 * s, y + (h - ts.y) / 2), theme.col32(theme.text_strong, 255), name.ptr, name.ptr + name.len);
+    var id_buf: [32]u8 = undefined;
+    // the name explains the effect in a (delayed) tooltip
+    c.igSetCursorScreenPos(w.v2(x, y));
+    _ = c.igInvisibleButton(w.fmtZ(&id_buf, "##fx-name-{d}", .{i}), w.v2(@max(ts.x + 20 * s, 1), h), 0);
+    if (w.itemTooltip(ctx.font_ui, fx_tips[i])) ctx.keep_awake = true;
+    const dots_w = 24 * s;
+    const act_h = 26 * s;
+    const act_y = y + (h - act_h) / 2;
+    const dots_x = x + width - 4 * s - dots_w;
+    c.igSetCursorScreenPos(w.v2(dots_x, act_y));
+    const menu_on = st.fx_menu == i and c.igIsPopupOpen_Str("##fx-menu", 0);
+    if (w.iconButton(w.fmtZ(&id_buf, "##fx-more-{d}", .{i}), .dots, menu_on, .{ .w = dots_w / s, .h = act_h / s, .icon_size = 15 }, s)) {
+        st.fx_menu = i;
+        st.fx_menu_pos = w.v2(dots_x, act_y + act_h + 2 * s);
+        _ = c.igOpenPopup_Str("##fx-menu", 0);
+    }
+    if (w.itemTooltip(ctx.font_ui, "Options")) ctx.keep_awake = true;
+    const on = switch (i) {
+        0 => v.ambient_occlusion,
+        1 => v.outline,
+        2 => v.depth_cue,
+        3 => v.shadows,
+        else => anyGlow(ctx.scene),
+    };
+    c.igSetCursorScreenPos(w.v2(dots_x - 8 * s - 32 * s, y + (h - 18 * s) / 2));
+    if (w.toggle(w.fmtZ(&id_buf, "##fx-on-{d}", .{i}), on, s)) {
+        const cmd: []const u8 = switch (i) {
+            0 => if (on) "set ao off" else "set ao on",
+            1 => if (on) "set outline off" else "set outline on",
+            2 => if (on) "set depthcue off" else "set depthcue on",
+            3 => if (on) "set shadows off" else "set shadows on",
+            else => if (on) "glow off" else "glow",
+        };
+        _ = ctx.engine.run(.gui, cmd);
+    }
+    if (w.itemTooltip(ctx.font_ui, if (on) "Turn off" else "Turn on")) ctx.keep_awake = true;
+}
+
+/// Options menu (⋯) of the Effects rows: AO has strength and radius, Outline width and color,
+/// Depth cue / Shadows / Glow a strength. Every choice runs one `set` command.
+fn drawFxMenu(ctx: *Context) void {
+    const s = ctx.scale;
+    const st = ctx.state;
+    const i = st.fx_menu orelse return;
+    const v = ctx.scene.view;
+    c.igPushStyleVar_Vec2(c.ImGuiStyleVar_WindowPadding, w.v2(0, 2 * s));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_PopupBg, theme.vec4(theme.panel_bg, 1));
+    c.igPushStyleColor_Vec4(c.ImGuiCol_Border, theme.vec4(theme.border, 1));
+    defer {
+        c.igPopStyleColor(2);
+        c.igPopStyleVar(1);
+    }
+    const menu_w = 150 * s;
+    const item: w.ButtonStyle = .{ .pad_x = 10, .min_width = 150, .height = theme.bar_h, .rounding = 0, .align_x = 0, .bg_hover = theme.btn_hover_bg };
+    const sub_item: w.ButtonStyle = .{ .pad_x = 26, .min_width = 140, .height = theme.bar_h, .rounding = 0, .align_x = 0, .bg_hover = theme.btn_hover_bg };
+    c.igSetNextWindowPos(st.fx_menu_pos, c.ImGuiCond_Appearing, w.v2(1, 0));
+    if (!c.igBeginPopup("##fx-menu", c.ImGuiWindowFlags_NoMove)) return;
+    defer c.igEndPopup();
+    var close_all = false;
+    var ib: [32]u8 = undefined;
+    var cb: [96]u8 = undefined;
+    const check = struct {
+        fn draw(r: w.Vec2, sc: f32) void {
+            w.icon(c.igGetWindowDrawList(), .check, w.v2(r.x + 8 * sc, r.y + (theme.bar_h * sc - 12 * sc) / 2), 12 * sc, theme.col32(theme.accent, 255), sc);
+        }
+    };
+    // a submenu of numeric levels: `label` shows them (percent or with a unit), `cmd` takes the value
+    const Levels = struct {
+        id: [:0]const u8,
+        sub_id: [:0]const u8,
+        title: []const u8,
+        values: []const f32,
+        /// Displayed as percent of 1.0 when true, else as the number with `unit`.
+        percent: bool,
+        unit: []const u8 = "",
+        cmd: []const u8,
+        current: f32,
+    };
+    const levels: []const Levels = switch (i) {
+        0 => &.{
+            .{ .id = "##fx-str", .sub_id = "##fx-str-sub", .title = "strength", .values = &.{ 0.25, 0.5, 0.75, 1.0, 1.5, 2.0 }, .percent = true, .cmd = "set ao strength", .current = v.ao_strength },
+            .{ .id = "##fx-rad", .sub_id = "##fx-rad-sub", .title = "radius", .values = &.{ 2, 3, 5, 8, 12 }, .percent = false, .unit = " Å", .cmd = "set ao radius", .current = v.ao_radius },
+        },
+        1 => &.{
+            .{ .id = "##fx-wid", .sub_id = "##fx-wid-sub", .title = "width", .values = &.{ 0.5, 1.0, 1.5, 2.0, 3.0 }, .percent = false, .unit = " px", .cmd = "set outline width", .current = v.outline_width },
+        },
+        2 => &.{
+            .{ .id = "##fx-str", .sub_id = "##fx-str-sub", .title = "strength", .values = &.{ 0.25, 0.5, 0.75, 1.0 }, .percent = true, .cmd = "set depthcue strength", .current = v.depth_cue_strength },
+        },
+        3 => &.{
+            .{ .id = "##fx-str", .sub_id = "##fx-str-sub", .title = "strength", .values = &.{ 0.25, 0.5, 0.75, 1.0 }, .percent = true, .cmd = "set shadows strength", .current = v.shadow_strength },
+        },
+        else => &.{
+            .{ .id = "##fx-str", .sub_id = "##fx-str-sub", .title = "strength", .values = &.{ 0.5, 1.0, 2.0, 3.0 }, .percent = true, .cmd = "set glow", .current = v.glow_strength },
+        },
+    };
+    for (levels, 0..) |lv, li| {
+        if (subMenuRow(lv.id, lv.sub_id, lv.title, item, menu_w, s)) {
+            for (lv.values, 0..) |val, k| {
+                var lb: [16]u8 = undefined;
+                const r = c.igGetCursorScreenPos();
+                const text: []const u8 = if (lv.percent) w.fmtZ(&lb, "{d:.0} %", .{val * 100}) else w.fmtZ(&lb, "{d}{s}", .{ val, lv.unit });
+                if (w.button(w.fmtZ(&ib, "##fx-lv-{d}-{d}", .{ li, k }), text, sub_item, s)) {
+                    _ = ctx.engine.run(.gui, w.fmtZ(&cb, "{s} {d}", .{ lv.cmd, val }));
+                    close_all = true;
+                    c.igCloseCurrentPopup();
+                }
+                if (@abs(val - lv.current) < 0.01) check.draw(r, s);
+            }
+            c.igEndPopup();
+        }
+    }
+    if (i == 1) {
+        if (subMenuRow("##fx-col", "##fx-col-sub", "color", item, menu_w, s)) {
+            const Choice = struct { name: []const u8, rgb: ?[3]u8 };
+            const choices = [_]Choice{
+                .{ .name = "black", .rgb = .{ 10, 11, 13 } },
+                .{ .name = "gray", .rgb = .{ 128, 128, 128 } },
+                .{ .name = "white", .rgb = .{ 255, 255, 255 } },
+                .{ .name = "custom…", .rgb = null },
+            };
+            for (choices, 0..) |ch, k| {
+                const r = c.igGetCursorScreenPos();
+                if (w.button(w.fmtZ(&ib, "##fx-col-{d}", .{k}), ch.name, sub_item, s)) {
+                    if (ch.rgb) |rgb| {
+                        var hb: [7]u8 = undefined;
+                        _ = ctx.engine.run(.gui, w.fmtZ(&cb, "set outline color {s}", .{color_mod.hex(&hb, rgb)}));
+                    } else {
+                        st.picker.show("Outline color", "set outline color ", v.outline_color, w.v2(r.x, r.y + theme.bar_h * s + 6 * s));
+                    }
+                    close_all = true;
+                    c.igCloseCurrentPopup();
+                }
+                if (ch.rgb) |rgb| {
+                    // swatch of the choice at the right edge
+                    const sw = 12 * s;
+                    w.rect(w.v2(r.x + 140 * s - 10 * s - sw, r.y + (theme.bar_h * s - sw) / 2), w.v2(r.x + 140 * s - 10 * s, r.y + (theme.bar_h * s + sw) / 2), .{ .r = rgb[0], .g = rgb[1], .b = rgb[2] }, 255, 2 * s);
+                    if (std.mem.eql(u8, &rgb, &v.outline_color)) check.draw(r, s);
+                } else if (!matchesFxColor(v.outline_color, &choices)) check.draw(r, s);
+            }
+            c.igEndPopup();
+        }
+    }
+    if (close_all) c.igCloseCurrentPopup();
+}
+
+fn matchesFxColor(rgb: [3]u8, choices: anytype) bool {
+    for (choices) |ch| if (ch.rgb) |r| if (std.mem.eql(u8, &r, &rgb)) return true;
+    return false;
+}
+
 /// A "label ▸" row of a popup menu: opens the submenu `sub_id` beside it while hovered.
 /// Returns true while the submenu is open (the caller draws its rows and calls igEndPopup).
 fn subMenuRow(id: [:0]const u8, sub_id: [:0]const u8, label: []const u8, item: w.ButtonStyle, menu_w: f32, s: f32) bool {
@@ -1413,30 +1598,23 @@ fn drawViewPanel(ctx: *Context) void {
             if (color_mod.parse(std.mem.sliceTo(&st.bg_hex, 0)) != null) _ = ctx.engine.run(.gui, w.fmtZ(&cb, "set bg {s}", .{std.mem.sliceTo(&st.bg_hex, 0)}));
         }
         y += row_h + gap + 2 * s;
-        // effects: toggles that show their state
-        const v = scene.view;
-        var any_glow = false;
-        for (scene.models.items) |m| {
-            for (m.atom_glow) |gl| if (gl > 0) {
-                any_glow = true;
-                break;
-            };
-            if (any_glow) break;
-        }
+        // effects: one row each (name, on / off switch, ⋯ options)
         c.igSetCursorScreenPos(w.v2(x0, y + (row_h - lh) / 2));
         w.textColored(theme.text_muted, "Effects");
-        const fx = [_]struct { label: []const u8, on: bool, cmd: []const u8 }{
-            .{ .label = "AO", .on = v.ambient_occlusion, .cmd = if (v.ambient_occlusion) "set ao off" else "set ao on" },
-            .{ .label = "outline", .on = v.outline, .cmd = if (v.outline) "set outline off" else "set outline on" },
-            .{ .label = "depth cue", .on = v.depth_cue, .cmd = if (v.depth_cue) "set depthcue off" else "set depthcue on" },
-            .{ .label = "shadows", .on = v.shadows, .cmd = if (v.shadows) "set shadows off" else "set shadows on" },
-            .{ .label = "glow", .on = any_glow, .cmd = if (any_glow) "glow off" else "glow" },
-        };
-        const g = Grid.init(x0 + label_w, x1, 3, s);
-        for (fx, 0..) |f, i| {
-            if (toggleCell(w.fmtZ(&id_buf, "##fx-{d}", .{i}), f.label, f.on, g.x(i), g.y(y, i, s), g.cell_w, s)) _ = ctx.engine.run(.gui, f.cmd);
+        const fx_row_h = 32 * s;
+        for (0..fx_names.len) |i| {
+            fxRow(ctx, i, x0 + label_w, y, x1 - x0 - label_w, fx_row_h);
+            y += fx_row_h + 4 * s;
         }
-        y += g.height(fx.len, s) + gap + 2 * s;
+        y -= 4 * s;
+        if (st.fx_menu_open) {
+            // test hook: open the first row's menu
+            st.fx_menu_open = false;
+            st.fx_menu_pos = w.v2(x1 - 4 * s, y - 4 * (fx_row_h + 4 * s));
+            _ = c.igOpenPopup_Str("##fx-menu", 0);
+        }
+        drawFxMenu(ctx);
+        y += gap + 2 * s;
         // camera projection
         c.igSetCursorScreenPos(w.v2(x0, y + (row_h - lh) / 2));
         w.textColored(theme.text_muted, "Camera");

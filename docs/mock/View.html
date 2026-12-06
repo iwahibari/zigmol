@@ -37,9 +37,12 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 .seg button{flex:1;display:flex;align-items:center;justify-content:center;font-size:14px;color:#c4c4c4;border-right:1px solid #8a8a8a}
 .seg button:last-child{border-right:0}
 .seg button.on{background:#4a4a4a;color:#ffffff}
-.fx{display:flex;gap:6px}
-.fx button{flex:1;height:34px;border:1px solid #8a8a8a;border-radius:4px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:#c4c4c4;font-size:10.5px}
-.fx button.on{background:#4a4a4a;border-color:#bdbdbd;color:#ffffff}
+.fx{display:flex;flex-direction:column;gap:4px;flex:1}
+.fx .layer{height:32px}
+.sw2{width:32px;height:18px;border-radius:9px;border:1px solid #8a8a8a;background:#3a3a3a;position:relative;flex:none;margin-right:4px}
+.sw2::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:6px;background:#ececec}
+.sw2.on{background:#46a758;border-color:#46a758}
+.sw2.on::after{left:16px;background:#ffffff}
 .menu{position:absolute;background:#2b2b2b;border:1px solid #474747;border-radius:4px;padding:4px 0;display:flex;flex-direction:column;box-shadow:0 6px 18px rgba(0,0,0,.45);min-width:140px}
 .menu button{height:30px;padding:0 12px;display:flex;align-items:center;gap:8px;font-size:14px;color:#ececec;text-align:left;white-space:nowrap}
 .menu button .lab{flex:1}
@@ -134,12 +137,12 @@ svg{display:block}
     <div class="h">Scene</div>
     <div class="row"><span class="sub" style="width:80px">Background</span><span class="sw" style="width:22px;height:22px;background:#000000"></span><span class="mono sub">#000000</span></div>
     <div class="row" style="align-items:flex-start;height:auto"><span class="sub" style="width:80px;padding-top:9px">Effects</span>
-      <div class="fx" style="flex:1">
-        <button class="on" aria-label="Ambient occlusion"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 2.5a5.5 5.5 0 0 0 0 11z" fill="currentColor" opacity=".6"/></svg>AO</button>
-        <button class="on" aria-label="Outline"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="2.2"/></svg>Outline</button>
-        <button aria-label="Depth cue"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h12M3.5 8.5h9M5 12h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" opacity=".9"/></svg>Depth</button>
-        <button aria-label="Shadows"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="6.5" r="4" fill="none" stroke="currentColor" stroke-width="1.3"/><ellipse cx="9" cy="13" rx="5" ry="1.5" fill="currentColor" opacity=".6"/></svg>Shadow</button>
-        <button aria-label="Glow"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3" fill="currentColor"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>Glow</button>
+      <div class="fx">
+        <div class="layer"><span class="nm">AO</span><button class="sw2 on" role="switch" aria-checked="true" aria-label="Ambient occlusion on"></button><button class="more" aria-label="Ambient occlusion options"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.5" fill="currentColor"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><circle cx="8" cy="13" r="1.5" fill="currentColor"/></svg></button></div>
+        <div class="layer"><span class="nm">Outline</span><button class="sw2 on" role="switch" aria-checked="true" aria-label="Outline on"></button><button class="more" aria-label="Outline options"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.5" fill="currentColor"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><circle cx="8" cy="13" r="1.5" fill="currentColor"/></svg></button></div>
+        <div class="layer"><span class="nm">Depth cue</span><button class="sw2" role="switch" aria-checked="false" aria-label="Depth cue on"></button><button class="more" aria-label="Depth cue options"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.5" fill="currentColor"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><circle cx="8" cy="13" r="1.5" fill="currentColor"/></svg></button></div>
+        <div class="layer"><span class="nm">Shadows</span><button class="sw2" role="switch" aria-checked="false" aria-label="Shadows on"></button><button class="more" aria-label="Shadows options"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.5" fill="currentColor"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><circle cx="8" cy="13" r="1.5" fill="currentColor"/></svg></button></div>
+        <div class="layer"><span class="nm">Glow</span><button class="sw2" role="switch" aria-checked="false" aria-label="Glow on"></button><button class="more" aria-label="Glow options"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.5" fill="currentColor"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><circle cx="8" cy="13" r="1.5" fill="currentColor"/></svg></button></div>
       </div>
     </div>
     <div class="row"><span class="sub" style="width:80px">Camera</span><div class="seg"><button class="on">Perspective</button><button>Orthographic</button></div></div>
@@ -177,7 +180,7 @@ svg{display:block}
     <li>Selection: 今の選択（原子数）と ×（<code>select clear</code>）、種別のピル、指定子の欄（Enter で <code>select</code>）。下の行はすべて「選択があれば選択、無ければ全体」に効く。</li>
     <li>Representations: Atom / Cartoon / Surface / Labels の 4 行。色見本＝その表現の色（原子は表現ごとに色を持つ）。目（show）/ 斜線の目（hide）は動作ボタンで、状態は表示しない。⋯ は全行にあり、Atom 行は Atom style ▸ sticks / spheres / ball &amp; stick / lines（✓ が今の選び方）と Glow ▸、Cartoon / Surface 行は Glow ▸ off / 25 / 50 / 75 / 100 %（<code>glow &lt;pct&gt; &lt;層&gt;</code>。グローは表現ごとに持てる）と Outline ▸ off / on（<code>outline &lt;on|off&gt; &lt;層&gt;</code>。Scene の Outline が off でもその表現のその原子にだけ輪郭線）、Labels 行は Label ▸ residues / atoms、Size ▸ 12–32 px = <code>setting render.label_size</code>。</li>
     <li>ピッカー: 彩度・明度の面、色相バー、不透明度バー（labels 以外。コマンドは <code>color #rrggbbaa &lt;層&gt;</code> 1 つ）、hex、パレット、最近の色、Colored by のチップ（chain / element / hetero / rainbow / B-factor / hydrophobic / charge / follow atoms。押すと <code>color &lt;scheme&gt; &lt;層&gt;</code> を実行して閉じる）。</li>
-    <li>Scene: Background（スウォッチ＋hex）、Effects のトグル（塗りが今の状態）、Camera（perspective / orthographic）。Quality は設定画面（render.quality、既定 high）。</li>
+    <li>Scene: Background（スウォッチ＋hex）、Effects は 1 行に 1 効果（AO / Outline / Depth cue / Shadows / Glow。名前・on / off のスイッチ＝<code>set &lt;効果&gt; on|off</code>（Glow は <code>glow</code> / <code>glow off</code>）・⋯）。⋯ のメニューは効果ごとのパラメータで、AO は Strength ▸ 25–200 %（<code>set ao strength</code>、どれだけ暗くするか）と Radius ▸ 2–12 Å（<code>set ao radius</code>）、Outline は Width ▸ 0.5–3 px（<code>set outline width</code>）と Color ▸ black / gray / white / custom…（<code>set outline color</code>、custom はピッカー）、Depth cue と Shadows は Strength ▸ 25–100 %、Glow は Strength ▸ 50–300 %（<code>set glow</code>）。✓ が今の値。Camera（perspective / orthographic）。Quality は設定画面（render.quality、既定 high）。</li>
   </ul>
 </div>
 </body></html>

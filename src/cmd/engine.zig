@@ -1764,6 +1764,43 @@ test "glow marks atoms, scales with set glow, and undoes" {
     try std.testing.expectEqual(@as(u8, 255), s.atom_glow[0]);
 }
 
+test "set effect options: ao strength / radius, outline width / color, depthcue and shadows strength, ranges and undo" {
+    const gpa = std.testing.allocator;
+    var env = try TestEnv.init(gpa);
+    defer env.deinit(gpa);
+    const v = &env.scene.view;
+    try std.testing.expect(env.run("set ao strength 1.5").ok);
+    try std.testing.expectEqual(@as(f32, 1.5), v.ao_strength);
+    try std.testing.expect(env.run("set ao radius 8").ok);
+    try std.testing.expectEqual(@as(f32, 8), v.ao_radius);
+    try std.testing.expect(env.run("set outline width 2").ok);
+    try std.testing.expectEqual(@as(f32, 2), v.outline_width);
+    try std.testing.expect(env.run("set outline color #ff0000").ok);
+    try std.testing.expectEqual([3]u8{ 255, 0, 0 }, v.outline_color);
+    try std.testing.expect(env.run("set depthcue strength 0.8").ok);
+    try std.testing.expectEqual(@as(f32, 0.8), v.depth_cue_strength);
+    try std.testing.expect(env.run("set shadows strength 0.25").ok);
+    try std.testing.expectEqual(@as(f32, 0.25), v.shadow_strength);
+    // on / off still works and takes no extra words; options reject bad names, ranges and colors
+    try std.testing.expect(env.run("set ao on").ok);
+    try std.testing.expect(v.ambient_occlusion);
+    try std.testing.expect(!env.run("set ao on extra").ok);
+    try std.testing.expect(!env.run("set ao foo 1").ok);
+    try std.testing.expect(!env.run("set ao strength 5").ok);
+    try std.testing.expect(!env.run("set outline width 0.1").ok);
+    try std.testing.expect(!env.run("set outline color nope").ok);
+    try std.testing.expect(!env.run("set shadows strength").ok);
+    try std.testing.expectEqual(@as(f32, 0.25), v.shadow_strength);
+    // each option is one undo step
+    try std.testing.expect(env.run("undo").ok); // ao on
+    try std.testing.expect(!v.ambient_occlusion);
+    try std.testing.expect(env.run("undo").ok); // shadows strength
+    try std.testing.expectEqual(@as(f32, 1), v.shadow_strength);
+    try std.testing.expect(env.run("undo").ok); // depthcue strength
+    try std.testing.expect(env.run("undo").ok); // outline color
+    try std.testing.expectEqual([3]u8{ 10, 11, 13 }, v.outline_color);
+}
+
 test "renumber shifts a chain and undoes" {
     const gpa = std.testing.allocator;
     var env = try TestEnv.init(gpa);

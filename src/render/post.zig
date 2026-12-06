@@ -35,6 +35,8 @@ pub const Params = struct {
     ao_strength: f32 = 1.0,
     outline: bool = true,
     outline_width: f32 = 1.0,
+    /// Line color in sRGB bytes (converted to linear like the background).
+    outline_color: [3]u8 = .{ 10, 11, 13 },
     outline_depth_threshold: f32 = 1.2,
     depth_cue: f32 = 0.0,
     fxaa: bool = true,
@@ -43,6 +45,8 @@ pub const Params = struct {
     ambient: f32 = 0.12,
     /// Camera view space -> light clip space (MolRenderer.drawShadow); null = no shadows.
     shadow: ?math.Mat4 = null,
+    /// How much of the blocked light is removed (1 = fully, toward the ambient term).
+    shadow_strength: f32 = 1.0,
     /// Halo strength for atoms marked by `glow` (G-buffer normal alpha); 0 = skip the blur passes.
     glow: f32 = 0,
 };
@@ -60,6 +64,7 @@ const Uniforms = extern struct {
     light: [4]f32,
     shadow: [4]f32,
     glow: [4]f32,
+    line: [4]f32,
 };
 
 const Target = struct {
@@ -386,6 +391,11 @@ pub const Post = struct {
             .shadow = .{ if (p.shadow != null) 1 else 0, @floatFromInt(@max(self.shadow_size, 1)), 0.35, 0.0015 },
             // x = on, y = strength, zw = texel of the half-resolution glow textures
             .glow = .{ if (p.glow > 0) 1 else 0, p.glow, 2.0 / @as(f32, @floatFromInt(self.width)), 2.0 / @as(f32, @floatFromInt(self.height)) },
+            // rgb = outline color (linear), w = shadow strength
+            .line = blk: {
+                const lc = linearBg(.{ @as(f32, @floatFromInt(p.outline_color[0])) / 255.0, @as(f32, @floatFromInt(p.outline_color[1])) / 255.0, @as(f32, @floatFromInt(p.outline_color[2])) / 255.0, 1 });
+                break :blk .{ lc[0], lc[1], lc[2], p.shadow_strength };
+            },
         };
         c.wgpuQueueWriteBuffer(self.gpu.queue, self.uniform_buf, 0, &u, @sizeOf(Uniforms));
     }

@@ -203,9 +203,9 @@ pub const all = [_]Command{
         .usage = "set <key> <value>",
         .args = &.{
             .{ .name = "key", .kind = .choice, .choices = &.{ "bg", "projection", "outline", "ao", "depthcue", "shadows", "legend", "scalebar", "glow", "quality", "lighting", "cartoon" }, .desc = "see the `set` key table" },
-            .{ .name = "value", .kind = .text, .desc = "color, on/off, perspective/orthographic, low/medium/high, full/soft/flat; cartoon: xsection|width|thickness|pipe|trace <value>" },
+            .{ .name = "value", .kind = .text, .desc = "color, on/off, perspective/orthographic, low/medium/high, full/soft/flat; ao: strength|radius <value>; outline: width|color <value>; depthcue / shadows: strength <value>; cartoon: xsection|width|thickness|pipe|trace <value>" },
         },
-        .examples = &.{ "set bg white", "set projection orthographic", "set outline on", "set cartoon xsection barbell", "set cartoon width 1.3", "set cartoon trace off" },
+        .examples = &.{ "set bg white", "set projection orthographic", "set outline on", "set outline width 2", "set outline color #404040", "set ao strength 1.5", "set depthcue strength 0.8", "set cartoon xsection barbell", "set cartoon width 1.3", "set cartoon trace off" },
         .run = cmdSet,
     },
     .{
@@ -1523,7 +1523,11 @@ fn cmdSet(ctx: *Context, args: *Args) RunError!Result {
     const val = args.next() orelse return ctx.fail(args.i, "expected a value for '{s}'", .{key.text});
     const sc = ctx.scene();
     const k = key.text;
-    if (!std.mem.eql(u8, k, "cartoon")) try ctx.rejectExtra(args);
+    const fx_keys = [_][]const u8{ "ao", "outline", "depthcue", "shadows" };
+    const is_fx = for (fx_keys) |f| {
+        if (std.mem.eql(u8, k, f)) break true;
+    } else false;
+    if (!std.mem.eql(u8, k, "cartoon") and !is_fx) try ctx.rejectExtra(args);
     if (std.mem.eql(u8, k, "bg") or std.mem.eql(u8, k, "background")) {
         const rgb = color.parse(val.text) orelse return ctx.failUnknown(val, "color", color.suggest(val.text));
         ctx.beginView();
@@ -1585,6 +1589,39 @@ fn cmdSet(ctx: *Context, args: *Args) RunError!Result {
         ctx.redraw();
         return ctx.ok(0, "quality {s}", .{val.text});
     }
+    if (is_fx and parseBool(val.text) == null) {
+        // set ao strength F | radius F; set outline width F | color C; set depthcue strength F; set shadows strength F
+        const v2 = args.next() orelse return ctx.fail(args.i, "usage: set {s} on|off, or set {s} {s} <value>", .{ k, k, fxOptionNames(k) });
+        try ctx.rejectExtra(args);
+        const opt = val.text;
+        if (std.mem.eql(u8, k, "outline") and std.mem.eql(u8, opt, "color")) {
+            const rgb = color.parse(v2.text) orelse return ctx.failUnknown(v2, "color", color.suggest(v2.text));
+            ctx.beginView();
+            sc.view.outline_color = rgb;
+            ctx.redraw();
+            var hb: [7]u8 = undefined;
+            return ctx.ok(0, "outline color {s}", .{color.describe(&hb, rgb)});
+        }
+        const f = std.fmt.parseFloat(f32, v2.text) catch return ctx.fail(v2.pos, "expected a number, got '{s}'", .{v2.text});
+        const Opt = struct { key: []const u8, opt: []const u8, field: []const u8, min: f32, max: f32 };
+        const opts = [_]Opt{
+            .{ .key = "ao", .opt = "strength", .field = "ao_strength", .min = 0, .max = 2 },
+            .{ .key = "ao", .opt = "radius", .field = "ao_radius", .min = 0.5, .max = 30 },
+            .{ .key = "outline", .opt = "width", .field = "outline_width", .min = 0.5, .max = 6 },
+            .{ .key = "depthcue", .opt = "strength", .field = "depth_cue_strength", .min = 0, .max = 1 },
+            .{ .key = "shadows", .opt = "strength", .field = "shadow_strength", .min = 0, .max = 1 },
+        };
+        inline for (opts) |o| {
+            if (std.mem.eql(u8, k, o.key) and std.mem.eql(u8, opt, o.opt)) {
+                if (!(f >= o.min and f <= o.max)) return ctx.fail(v2.pos, "{s} {s} must be between {d} and {d}", .{ o.key, o.opt, o.min, o.max });
+                ctx.beginView();
+                @field(sc.view, o.field) = f;
+                ctx.redraw();
+                return ctx.ok(0, "{s} {s} {d}", .{ o.key, o.opt, f });
+            }
+        }
+        return ctx.fail(val.pos, "{s} option must be on, off or {s}", .{ k, fxOptionNames(k) });
+    }
     const flags = [_]struct { key: []const u8, field: []const u8 }{
         .{ .key = "outline", .field = "outline" },
         .{ .key = "ao", .field = "ambient_occlusion" },
@@ -1596,6 +1633,7 @@ fn cmdSet(ctx: *Context, args: *Args) RunError!Result {
     inline for (flags) |f| {
         if (std.mem.eql(u8, k, f.key)) {
             const on = parseBool(val.text) orelse return ctx.fail(val.pos, "{s} must be on or off", .{f.key});
+            try ctx.rejectExtra(args);
             ctx.beginView();
             @field(sc.view, f.field) = on;
             ctx.redraw();
@@ -1604,6 +1642,13 @@ fn cmdSet(ctx: *Context, args: *Args) RunError!Result {
     }
     var kb: [16][]const u8 = undefined;
     return ctx.failUnknown(key, "set key", spec.closest(k, registry.setKeyList(&kb), 2));
+}
+
+/// The parameters a `set <effect>` key takes besides on / off (for messages).
+fn fxOptionNames(key: []const u8) []const u8 {
+    if (std.mem.eql(u8, key, "ao")) return "strength <0-2> | radius <Å>";
+    if (std.mem.eql(u8, key, "outline")) return "width <px> | color <color>";
+    return "strength <0-1>";
 }
 
 fn cmdTheme(ctx: *Context, args: *Args) RunError!Result {

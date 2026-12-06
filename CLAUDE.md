@@ -12,7 +12,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
 - 画面確認: zigmol <file> --frames 10 --screenshot out.ppm（GPU 読み戻し）。ピッキング確認: --pick x,y、ID バッファのダンプは環境変数 ZIGMOL_DEBUG_PICK=out.pgm。
   ドラッグ確認: --drag x0,y0,x1,y1（論理 px、フレーム 3〜23 で左ドラッグを合成し、終了後にドック幅をログに出す）
 - コマンド確認: zigmol <file> --cmd "select :1-10; color sel red" --frames 6 --ui command --screenshot out.ppm
-  （--ui は view|view-menu|view-color|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|tabs|tab-menu|tab-rename|settings|theme|picker|open|open-native）。
+  （--ui は view|view-menu|view-fx|view-color|sequence|command|terminal|analysis|plugin|chat|chat-model|docks-closed|tabs|tab-menu|tab-rename|settings|theme|picker|open|open-native）。
   テスト中は ZIGMOL_NO_SETTINGS=1 か XDG_CONFIG_HOME を一時ディレクトリにして、実際の setting.json を汚さない。
 - docs/commands.md の再生成: zig build docs（レジストリ src/cmd/commands.zig から生成。手で編集しない）
 - ゴールデン画像テスト: zig build golden（tests/golden/cases.txt をヘッドレスで描画し参照 PNG と比較。描画結果は zig-out/golden/）。
@@ -139,8 +139,11 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   `label <mode>` / `label [sel] off`）。⋯ は全行（drawReprMenu: State.repr_menu、subMenuRow で Atom は atom style ▸ と
   glow ▸ と outline ▸、Cartoon / Surface は glow ▸ = `glow <0|25|50|75|100> <層>` と outline ▸ off / on = `outline <on|off> <層>`
   （✓ は targetAttrPercent）、Labels は label ▸ / size ▸ = `setting render.label_size`）。Scene は Background（スウォッチ＋hex）、Effects
-  （toggleCell: scene.view を読んで塗る）、Camera（perspective / orthographic）。Quality はパネルに無く設定画面の
-  render.quality。確認は --ui view / --ui view-menu（Atom 行のメニュー）/ --ui view-color（Atom 行のピッカー）。
+  （fxRow: 1 行に 1 効果 AO / Outline / Depth cue / Shadows / Glow。名前（ツールチップが説明）、w.toggle のスイッチ＝
+  `set <効果> on|off`（Glow は `glow` / `glow off`）、⋯ = drawFxMenu（State.fx_menu）: AO は strength ▸ / radius ▸、Outline は
+  width ▸ / color ▸（black / gray / white / custom… = ピッカーに prefix "set outline color "）、Depth cue / Shadows / Glow は
+  strength ▸。どれも `set` を 1 つ実行し、✓ は scene.view の値）、Camera（perspective / orthographic）。Quality はパネルに無く設定画面の
+  render.quality。確認は --ui view / --ui view-menu（Atom 行のメニュー）/ --ui view-fx（AO 行のメニュー）/ --ui view-color（Atom 行のピッカー）。
 - 半透明: 色の α < 255 の原子（球・棒）・cartoon の残基・surface は G バッファに描かず（mol.wgsl の is_opaque で discard、影も落とさない）、
   合成後の drawTransparent で alpha_sphere / alpha_cyl / alpha_cartoon_back|front / alpha_mesh_back|front がブレンドする
   （Model.atom_alpha / cartoon_alpha / surf_alpha）。`transparency [spec] <pct> [surface|cartoon|atom]` は既定で surface 層の α。
@@ -295,7 +298,10 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   オーバーレイは落とさない）、post.wgsl の合成が比較サンプラの 3×3 PCF で「遮られた分だけ ambient に戻す」。錐台は
   app.sceneBounds（座標が変わるまでキャッシュ）の外接球。5F2B で 0.62 → 1.00 ms/フレーム。
   AO は 2 スケール（post.wgsl occlusion_at: 半径 0.3r と r、各 count サンプル）の積、輪郭は 8 近傍の深度差を smoothstep で
-  立ち上げ（閾値 outline_depth_threshold）、同じ深さで法線が折れた所を弱い線にする。
+  立ち上げ（閾値 outline_depth_threshold）、同じ深さで法線が折れた所を弱い線にする。効果のパラメータは ViewSettings
+  （`set ao strength <0-2> | radius <Å>`、`set outline width <px> | color <色>`、`set depthcue strength <0-1>`、
+  `set shadows strength <0-1>`。commands.cmdSet の opts 表）で、app.postParams が post.Params に写し、uniform の params と
+  line（rgb = 輪郭色の線形値、w = 影の強さ）に載る。
   ヘッドレス（--render / --headless / mcp --headless）は AppOptions.figure_defaults で白背景・輪郭・AO・影・quality high から
   始まる（app.applyViewSettings）。ゴールデンと GUI は従来の既定のまま。
   surface は src/render/surface.zig（CPU、ガウス密度 + surface nets）を src/render/surface_jobs.zig のワーカーで作り、

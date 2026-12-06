@@ -14,6 +14,7 @@ struct PostUniforms {
     light: vec4<f32>,   // view-space direction toward the light; w = ambient fraction
     shadow: vec4<f32>,  // x = shadows on, y = map size, z = normal offset (Å), w = depth bias
     glow: vec4<f32>,    // x = glow on, y = strength, zw = texel size of the half-res glow textures
+    line: vec4<f32>,    // rgb = outline color (linear), w = shadow strength (0..1)
 };
 
 @group(0) @binding(0) var<uniform> u: PostUniforms;
@@ -248,7 +249,7 @@ fn fs_composite(in: Vary) -> @location(0) vec4<f32> {
                             vis += textureSampleCompareLevel(tex_shadow, samp_cmp, suv + vec2<f32>(f32(i), f32(j)) * texel, q.z - u.shadow.w);
                         }
                     }
-                    vis = vis / 9.0;
+                    vis = mix(1.0, vis / 9.0, u.line.w);
                     let a = u.light.w;
                     col = col * (a + (1.0 - a) * ndl * vis) / max(a + (1.0 - a) * ndl, 1e-3);
                 }
@@ -290,8 +291,7 @@ fn fs_composite(in: Vary) -> @location(0) vec4<f32> {
             }
             // thin lines: soften by the fractional part of the width
             edge = edge * clamp(wf, 0.5, 1.0);
-            let line = vec3<f32>(0.003, 0.0035, 0.004); // ≈ sRGB (0.04, 0.045, 0.05)
-            col = mix(col, line, edge * 0.9 * want);
+            col = mix(col, u.line.rgb, edge * 0.9 * want);
         }
 
         if (u.params.w > 0.0) {

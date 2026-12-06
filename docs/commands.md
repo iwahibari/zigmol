@@ -374,7 +374,7 @@ Change a view setting for this session (not saved; use `setting` to persist)
 | 引数 | 種類 | 説明 |
 | --- | --- | --- |
 | `key` | choice: `bg` / `projection` / `outline` / `ao` / `depthcue` / `shadows` / `legend` / `scalebar` / `glow` / `quality` / `lighting` / `cartoon` | see the `set` key table |
-| `value` | text | color, on/off, perspective/orthographic, low/medium/high, full/soft/flat; cartoon: xsection|width|thickness|pipe|trace <value> |
+| `value` | text | color, on/off, perspective/orthographic, low/medium/high, full/soft/flat; ao: strength|radius <value>; outline: width|color <value>; depthcue / shadows: strength <value>; cartoon: xsection|width|thickness|pipe|trace <value> |
 
 例:
 
@@ -382,6 +382,10 @@ Change a view setting for this session (not saved; use `setting` to persist)
 set bg white
 set projection orthographic
 set outline on
+set outline width 2
+set outline color #404040
+set ao strength 1.5
+set depthcue strength 0.8
 set cartoon xsection barbell
 set cartoon width 1.3
 set cartoon trace off
@@ -760,10 +764,10 @@ Exit zigmol
 | --- | --- | --- |
 | `bg` | `<color>` | background color (alias: background) |
 | `projection` | `perspective|orthographic` | camera projection |
-| `outline` | `on|off` | silhouette outlines |
-| `ao` | `on|off` | screen-space ambient occlusion |
-| `depthcue` | `on|off` | fade distant atoms toward the background |
-| `shadows` | `on|off` | shadow map from the light (soft, off at quality low) |
+| `outline` | `on|off, width <0.5-6>, color <color>` | silhouette outlines around everything (the `outline` command marks atoms individually); line width in px (default 1) and color (default near-black #0a0b0d) |
+| `ao` | `on|off, strength <0-2>, radius <0.5-30>` | screen-space ambient occlusion; strength = how dark the crevices get (default 1), radius in Å = how far the occlusion reaches (default 5) |
+| `depthcue` | `on|off, strength <0-1>` | fade distant atoms toward the background; strength = how much the far end fades (default 0.5) |
+| `shadows` | `on|off, strength <0-1>` | shadow map from the light (soft, off at quality low); strength = how dark the shadow is (default 1) |
 | `legend` | `on|off` | color bar for the last gradient scheme (bfactor, plddt, rainbow, hydrophobic, electrostatic) at the right edge |
 | `scalebar` | `on|off` | scale bar in Å at the bottom left |
 | `glow` | `<0-3>|on|off` | strength of the halo around atoms marked with the `glow` command (default 1) |
