@@ -29,6 +29,10 @@ pub const ModelState = struct {
     glow: ?[]const u8 = null,
     cartoon_glow: ?[]const u8 = null,
     surface_glow: ?[]const u8 = null,
+    /// Per-atom outlines (`outline`), likewise.
+    outline: ?[]const u8 = null,
+    cartoon_outline: ?[]const u8 = null,
+    surface_outline: ?[]const u8 = null,
     /// Trajectory file attached with `open` ("" = none) and the frame shown.
     trajectory: []const u8 = "",
     frame: u32 = 0,
@@ -128,6 +132,9 @@ pub fn capture(arena: std.mem.Allocator, scene: *const Scene) !Session {
             .glow = if (anyNonZero(m.atom_glow)) try rleAlloc(arena, m.atom_glow, 1) else null,
             .cartoon_glow = if (m.cartoon_glow) |g| try rleAlloc(arena, g, 1) else null,
             .surface_glow = if (m.surface_glow) |g| try rleAlloc(arena, g, 1) else null,
+            .outline = if (anyNonZero(m.atom_outline)) try rleAlloc(arena, m.atom_outline, 1) else null,
+            .cartoon_outline = if (m.cartoon_outline) |g| try rleAlloc(arena, g, 1) else null,
+            .surface_outline = if (m.surface_outline) |g| try rleAlloc(arena, g, 1) else null,
             .trajectory = m.trajectory_source,
             .frame = m.current_frame,
         };
@@ -176,9 +183,15 @@ pub fn applyModel(st: ModelState, m: *Structure) bool {
         }
     }
     if (st.glow) |text| unrle(text, m.atom_glow, 1) catch return false;
-    inline for (.{ .{ st.cartoon_glow, structure.Layer.cartoon }, .{ st.surface_glow, structure.Layer.surface } }) |pair| {
-        if (pair[0]) |text| {
-            const own = m.ensureGlowLayer(pair[1]) catch return false;
+    if (st.outline) |text| unrle(text, m.atom_outline, 1) catch return false;
+    inline for (.{
+        .{ st.cartoon_glow, structure.Structure.Attr.glow, structure.Layer.cartoon },
+        .{ st.surface_glow, structure.Structure.Attr.glow, structure.Layer.surface },
+        .{ st.cartoon_outline, structure.Structure.Attr.outline, structure.Layer.cartoon },
+        .{ st.surface_outline, structure.Structure.Attr.outline, structure.Layer.surface },
+    }) |triple| {
+        if (triple[0]) |text| {
+            const own = m.ensureAttrLayer(triple[1], triple[2]) catch return false;
             unrle(text, own, 1) catch return false;
         }
     }
@@ -250,7 +263,9 @@ test "session round trip" {
     (try s.ensureLayer(.cartoon))[5] = .{ 4, 5, 6, 255 };
     (try s.ensureLayer(.labels))[9] = .{ 7, 8, 9, 255 };
     s.atom_glow[3] = 200;
-    (try s.ensureGlowLayer(.surface))[3] = 50;
+    (try s.ensureAttrLayer(.glow, .surface))[3] = 50;
+    s.atom_outline[4] = 255;
+    (try s.ensureAttrLayer(.outline, .cartoon))[4] = 0;
     scene.camera.distance = 42;
     scene.view.bg = .{ 9, 8, 7 };
     try scene.addMeasure(.{ .kind = .distance, .atoms = .{ .{ .model = 0, .atom = 1 }, .{ .model = 0, .atom = 2 }, undefined, undefined }, .n = 2, .value = 1.5 });
@@ -284,6 +299,9 @@ test "session round trip" {
     try std.testing.expectEqual(@as(u8, 200), s2.atom_glow[3]);
     try std.testing.expectEqual(@as(u8, 50), s2.surface_glow.?[3]);
     try std.testing.expect(s2.cartoon_glow == null);
+    try std.testing.expectEqual(@as(u8, 255), s2.atom_outline[4]);
+    try std.testing.expectEqual(@as(u8, 0), s2.cartoon_outline.?[4]);
+    try std.testing.expect(s2.surface_outline == null);
     try std.testing.expect(s2.atom_repr[7].spheres);
     try std.testing.expectEqual(structure.Label.residue, s2.atom_label[9]);
     try std.testing.expect(s2.selected.isSet(11) and !s2.selected.isSet(10));

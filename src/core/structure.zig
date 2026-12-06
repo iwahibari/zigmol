@@ -119,6 +119,11 @@ pub const Structure = struct {
     /// (`glow … cartoon`), then a copy of atom_glow that is edited separately.
     cartoon_glow: ?[]u8 = null,
     surface_glow: ?[]u8 = null,
+    /// Outline strength 0..255 (`outline` command): a silhouette drawn by the post pass around
+    /// these atoms even while `set outline` is off. Layers as for the glow.
+    atom_outline: []u8 = &.{},
+    cartoon_outline: ?[]u8 = null,
+    surface_outline: ?[]u8 = null,
     /// Selection bitset (the single selection shared by 3D, sequence and commands).
     selected: std.DynamicBitSetUnmanaged = .{},
 
@@ -208,6 +213,8 @@ pub const Structure = struct {
         self.atom_label = try a.alloc(Label, n);
         self.atom_glow = try a.alloc(u8, n);
         @memset(self.atom_glow, 0);
+        self.atom_outline = try a.alloc(u8, n);
+        @memset(self.atom_outline, 0);
         @memset(self.atom_color, .{ 0x90, 0x90, 0x90, 0xff });
         @memset(self.atom_repr, Repr.none);
         @memset(self.atom_label, .none);
@@ -255,36 +262,63 @@ pub const Structure = struct {
         return own;
     }
 
-    /// The glow drawn for `layer` (the atom glow while the layer follows it). Labels have none.
-    pub fn layerGlow(self: *const Structure, layer: Layer) []u8 {
-        return switch (layer) {
-            .atom, .labels => self.atom_glow,
-            .cartoon => self.cartoon_glow orelse self.atom_glow,
-            .surface => self.surface_glow orelse self.atom_glow,
+    /// Per-atom effect strengths that the atom, cartoon and surface layers hold separately.
+    pub const Attr = enum {
+        glow,
+        outline,
+
+        pub fn name(a: Attr) []const u8 {
+            return @tagName(a);
+        }
+    };
+
+    fn attrField(self: anytype, attr: Attr, layer: Layer) @TypeOf(&self.cartoon_glow) {
+        return switch (attr) {
+            .glow => switch (layer) {
+                .cartoon => &self.cartoon_glow,
+                .surface => &self.surface_glow,
+                .atom, .labels => unreachable,
+            },
+            .outline => switch (layer) {
+                .cartoon => &self.cartoon_outline,
+                .surface => &self.surface_outline,
+                .atom, .labels => unreachable,
+            },
         };
     }
 
-    /// The layer's own glow array (null while it follows the atom glow).
-    pub fn layerGlowOwn(self: *const Structure, layer: Layer) ?[]u8 {
+    /// The atoms' array of `attr`.
+    pub fn atomAttr(self: *const Structure, attr: Attr) []u8 {
+        return switch (attr) {
+            .glow => self.atom_glow,
+            .outline => self.atom_outline,
+        };
+    }
+
+    /// The `attr` drawn for `layer` (the atoms' while the layer follows it). Labels have none.
+    pub fn layerAttr(self: *const Structure, attr: Attr, layer: Layer) []u8 {
         return switch (layer) {
-            .atom => self.atom_glow,
-            .cartoon => self.cartoon_glow,
-            .surface => self.surface_glow,
+            .atom, .labels => self.atomAttr(attr),
+            .cartoon, .surface => @constCast(self).attrField(attr, layer).* orelse self.atomAttr(attr),
+        };
+    }
+
+    /// The layer's own array of `attr` (null while it follows the atoms).
+    pub fn layerAttrOwn(self: *const Structure, attr: Attr, layer: Layer) ?[]u8 {
+        return switch (layer) {
+            .atom => self.atomAttr(attr),
+            .cartoon, .surface => @constCast(self).attrField(attr, layer).*,
             .labels => null,
         };
     }
 
-    /// Give the cartoon or surface layer its own glow: a copy of the atom glow. Returns the array.
-    pub fn ensureGlowLayer(self: *Structure, layer: Layer) ![]u8 {
-        if (self.layerGlowOwn(layer)) |own| return own;
+    /// Give the cartoon or surface layer its own `attr`: a copy of the atoms'. Returns the array.
+    pub fn ensureAttrLayer(self: *Structure, attr: Attr, layer: Layer) ![]u8 {
+        if (self.layerAttrOwn(attr, layer)) |own| return own;
         std.debug.assert(layer == .cartoon or layer == .surface);
         const own = try self.allocator().alloc(u8, self.atomCount());
-        @memcpy(own, self.atom_glow);
-        switch (layer) {
-            .cartoon => self.cartoon_glow = own,
-            .surface => self.surface_glow = own,
-            else => unreachable,
-        }
+        @memcpy(own, self.atomAttr(attr));
+        self.attrField(attr, layer).* = own;
         return own;
     }
 
@@ -513,6 +547,7 @@ pub const Builder = struct {
             s.atom_repr = s.atom_repr[0..n];
             s.atom_label = s.atom_label[0..n];
             s.atom_glow = s.atom_glow[0..n];
+            s.atom_outline = s.atom_outline[0..n];
             for (s.frames) |*f| f.* = f.*[0 .. 3 * n];
             s.selected = try std.DynamicBitSetUnmanaged.initEmpty(a, n);
         }

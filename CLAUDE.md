@@ -136,8 +136,8 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   `color <scheme|auto> <層>` を即実行して閉じる。不透明度はコマンドの hex を `#rrggbbaa` にして 1 コマンドのまま）。目は動作
   ボタンで状態を示さない（Atom は State.atom_style で `show <style>` / `hide atoms`、Labels は State.label_mode で
   `label <mode>` / `label [sel] off`）。⋯ は全行（drawReprMenu: State.repr_menu、subMenuRow で Atom は atom style ▸ と
-  glow ▸、Cartoon / Surface は glow ▸ = `glow <0|25|50|75|100> <層>`（✓ は targetGlowPercent）、Labels は label ▸ /
-  size ▸ = `setting render.label_size`）。Scene は Background（スウォッチ＋hex）、Effects
+  glow ▸ と outline ▸、Cartoon / Surface は glow ▸ = `glow <0|25|50|75|100> <層>` と outline ▸ off / on = `outline <on|off> <層>`
+  （✓ は targetAttrPercent）、Labels は label ▸ / size ▸ = `setting render.label_size`）。Scene は Background（スウォッチ＋hex）、Effects
   （toggleCell: scene.view を読んで塗る）、Camera（perspective / orthographic）。Quality はパネルに無く設定画面の
   render.quality。確認は --ui view / --ui view-menu（Atom 行のメニュー）/ --ui view-color（Atom 行のピッカー）。
 - 半透明: 色の α < 255 の原子（球・棒）・cartoon の残基・surface は G バッファに描かず（mol.wgsl の is_opaque で discard、影も落とさない）、
@@ -298,8 +298,13 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   グロー: `glow [spec] [0-100|off] [atom|cartoon|surface]` が Structure.atom_glow（EditKind.glow、dirty.colors）を書き、
   cartoon_glow / surface_glow は色の層と同じく `glow … cartoon` で初めて確保される（null = 原子の glow に従う。層省略時は
   atom と独自の glow を持つ層。EditKind cartoon_glow / surface_glow、layerGlow / ensureGlowLayer。labels は光らない）。
-  renderer.updateGlow(atom, cartoon, surface) がモデルのバインド 7（u32/原子）に載せ、cartoon_bind_group / surf_bind_group は
-  独自の色か glow のどちらかがあるときだけ作る（refreshLayerGroup）。セッションは glow / cartoon_glow / surface_glow を省略可で持つ。mol.wgsl は光る原子を自己発光（shade_glow: 陰影を明るい原子色へ寄せる）で描き、
+  renderer.updateEffects(s) がモデルのバインド 7（u32/原子 = glow | outline << 8）に載せ、cartoon_bind_group / surf_bind_group は
+  独自の色・glow・outline のどれかがあるときだけ作る（refreshLayerGroup）。セッションは glow / cartoon_glow / surface_glow /
+  outline / … を省略可で持つ。Structure.Attr（glow / outline）で layerAttr / layerAttrOwn / ensureAttrLayer が両方を扱う。
+  原子ごとの輪郭線: `outline [spec] [on|off|0-100] [atom|cartoon|surface]`（commands.runAttr が glow と共通、EditKind outline /
+  cartoon_outline / surface_outline）。mol.wgsl は fx_of(atom).y を G バッファの色の α に書き（オーバーレイは 0）、post.wgsl の
+  合成は `want = set outline on ? 1 : α` でその画素の輪郭を描く（手前の画素にだけ線が乗るので、輪郭なしの物の手前には出ない）。
+  半透明の表現には掛からない。mol.wgsl は光る原子を自己発光（shade_glow: 陰影を明るい原子色へ寄せる）で描き、
   G バッファの法線 α にグローを書く。post は半解像度で抽出（fs_glow_extract: 原子の色相を最大輝度にしたもの×グロー と被覆）→
   9 タップのガウス縦横（bloom_t: 近傍の強い光）→ もう 1 回（bloom_a: 広い光）→ 合成で、暗い背景では光として加算
   （1 − (1 − col)·e^(−light) で飽和しない）、白背景では色相のオーラへブレンド（背景輝度で補間）。強さは `set glow <0-3>`、

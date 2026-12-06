@@ -1152,15 +1152,15 @@ fn subMenuRow(id: [:0]const u8, sub_id: [:0]const u8, label: []const u8, item: w
     return true;
 }
 
-/// Glow of the target's first atom in `layer`, as the percentage the `glow` command takes.
-fn targetGlowPercent(scene: *const Scene, layer: structure.Layer) u8 {
+/// Glow / outline of the target's first atom in `layer`, as the percentage the command takes.
+fn targetAttrPercent(scene: *const Scene, attr: structure.Structure.Attr, layer: structure.Layer) u8 {
     const t = targetAtom(scene) orelse return 0;
-    const g: u32 = scene.models.items[t.model].layerGlow(layer)[t.atom];
+    const g: u32 = scene.models.items[t.model].layerAttr(attr, layer)[t.atom];
     return @intCast((g * 100 + 127) / 255);
 }
 
-/// Options menu (⋯) of the representation rows: Atom has atom style and glow, Cartoon and
-/// Surface have glow, Labels has what to label and the text size.
+/// Options menu (⋯) of the representation rows: Atom has atom style, glow and outline, Cartoon and
+/// Surface have glow and outline, Labels has what to label and the text size.
 /// Colors and schemes live in the swatch's picker. Every choice runs one command.
 fn drawReprMenu(ctx: *Context) void {
     const s = ctx.scale;
@@ -1206,7 +1206,7 @@ fn drawReprMenu(ctx: *Context) void {
     }
     if (layer != .labels) {
         if (subMenuRow("##rm-glow", "##rm-glow-sub", "glow", item, menu_w, s)) {
-            const current = targetGlowPercent(ctx.scene, layer);
+            const current = targetAttrPercent(ctx.scene, .glow, layer);
             const levels = [_]u8{ 0, 25, 50, 75, 100 };
             for (levels, 0..) |pct, k| {
                 var lb: [12]u8 = undefined;
@@ -1219,6 +1219,22 @@ fn drawReprMenu(ctx: *Context) void {
                     c.igCloseCurrentPopup();
                 }
                 if (pct == current) check.draw(r, s);
+            }
+            c.igEndPopup();
+        }
+    }
+    if (layer != .labels) {
+        if (subMenuRow("##rm-outline", "##rm-outline-sub", "outline", item, menu_w, s)) {
+            const current = targetAttrPercent(ctx.scene, .outline, layer);
+            const choices = [_][]const u8{ "off", "on" };
+            for (choices, 0..) |text, k| {
+                const r = c.igGetCursorScreenPos();
+                if (w.button(w.fmtZ(&ib, "##rm-outline-{d}", .{k}), text, sub_item, s)) {
+                    _ = ctx.engine.run(.gui, w.fmtZ(&cb, "outline {s} {s}", .{ text, layer.name() }));
+                    close_all = true;
+                    c.igCloseCurrentPopup();
+                }
+                if ((current > 0) == (k == 1)) check.draw(r, s);
             }
             c.igEndPopup();
         }

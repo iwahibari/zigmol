@@ -55,8 +55,8 @@ pub const Model = struct {
     sphere_atoms: c.WGPUBuffer = null,
     bond_atoms: c.WGPUBuffer = null,
     line_atoms: c.WGPUBuffer = null,
-    /// One u32 per atom: halo strength 0..255 (`glow`), and the cartoon / surface glow layers
-    /// when they differ from it (null: the meshes read `glow`).
+    /// One u32 per atom: halo strength 0..255 (`glow`) | outline strength << 8 (`outline`), and
+    /// the cartoon / surface layers when either differs from it (null: the meshes read `glow`).
     glow: c.WGPUBuffer = null,
     cartoon_glow: c.WGPUBuffer = null,
     surf_glow: c.WGPUBuffer = null,
@@ -418,7 +418,7 @@ pub const MolRenderer = struct {
         try self.setLayerColors(m, .cartoon, s.cartoon_color);
         try self.setLayerColors(m, .surface, s.surface_color);
         try self.updateSelectionLines(index, s);
-        try self.updateGlow(index, s.atom_glow, s.cartoon_glow, s.surface_glow);
+        try self.updateEffects(index, s);
     }
 
     /// A bind group over the model's buffers with `colors` at binding 1, `lines` at 5 and `glow` at 7.
@@ -461,24 +461,24 @@ pub const MolRenderer = struct {
         try self.refreshLayerGroup(m, layer);
     }
 
-    /// Give the cartoon or surface mesh its own glow (null: back to the atom glow).
-    fn setLayerGlow(self: *MolRenderer, m: *Model, layer: MeshLayer, glow: ?[]const u8) !void {
+    /// Give the cartoon or surface mesh its own glow / outline words (null: back to the atoms').
+    fn setLayerGlow(self: *MolRenderer, m: *Model, layer: MeshLayer, glow: ?[]const u8, outline: ?[]const u8) !void {
         const buf = switch (layer) {
             .cartoon => &m.cartoon_glow,
             .surface => &m.surf_glow,
         };
-        const g = glow orelse {
+        if (glow == null and outline == null) {
             if (buf.* != null) {
                 c.wgpuBufferRelease(buf.*);
                 buf.* = null;
                 try self.refreshLayerGroup(m, layer);
             }
             return;
-        };
-        if (g.len != m.atom_count or m.bind_group == null) return;
+        }
+        if (m.bind_group == null) return;
         const fresh = buf.* == null;
-        if (fresh) buf.* = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str(if (layer == .cartoon) "cartoon glow" else "surface glow"), .usage = c.WGPUBufferUsage_Storage | c.WGPUBufferUsage_CopyDst, .size = @max(g.len, 1) * 4 }) orelse return error.Buffer;
-        try self.writeGlow(buf.*, g);
+        if (fresh) buf.* = c.wgpuDeviceCreateBuffer(self.gpu.device, &.{ .label = gpu_mod.str(if (layer == .cartoon) "cartoon glow" else "surface glow"), .usage = c.WGPUBufferUsage_Storage | c.WGPUBufferUsage_CopyDst, .size = @max(m.atom_count, 1) * 4 }) orelse return error.Buffer;
+        try self.writeGlow(buf.*, glow, outline, m.atom_count);
         if (fresh) try self.refreshLayerGroup(m, layer);
     }
 
@@ -503,12 +503,18 @@ pub const MolRenderer = struct {
         group.* = try self.modelBindGroup(m, colors orelse m.colors, m.line_atoms, glow orelse m.glow, if (layer == .cartoon) "model cartoon" else "model surface");
     }
 
-    /// Upload per-atom glow strengths as one u32 each (the shader reads a u32 array).
-    fn writeGlow(self: *MolRenderer, buf: c.WGPUBuffer, glow: []const u8) !void {
-        const words = try self.gpa.alloc(u32, @max(glow.len, 1));
+    /// Upload per-atom glow and outline strengths packed as one u32 each (glow | outline << 8;
+    /// a missing array is zero).
+    fn writeGlow(self: *MolRenderer, buf: c.WGPUBuffer, glow: ?[]const u8, outline: ?[]const u8, n: u32) !void {
+        const words = try self.gpa.alloc(u32, @max(n, 1));
         defer self.gpa.free(words);
-        words[0] = 0;
-        for (glow, 0..) |g, i| words[i] = g;
+        @memset(words, 0);
+        if (glow) |g| if (g.len == n) {
+            for (g, 0..) |v, i| words[i] = v;
+        };
+        if (outline) |o| if (o.len == n) {
+            for (o, 0..) |v, i| words[i] |= @as(u32, v) << 8;
+        };
         c.wgpuQueueWriteBuffer(self.gpu.queue, buf, 0, words.ptr, words.len * 4);
     }
 
@@ -631,16 +637,24 @@ pub const MolRenderer = struct {
         return false;
     }
 
-    /// Upload the per-atom glow strengths: the atom glow, and the cartoon / surface layers
-    /// when they glow on their own (null: the meshes use the atom glow).
-    pub fn updateGlow(self: *MolRenderer, index: usize, glow: []const u8, cartoon_glow: ?[]const u8, surface_glow: ?[]const u8) !void {
+    /// Upload the per-atom glow and outline strengths: the atoms', and the cartoon / surface
+    /// layers when either has its own (a layer with only one of them borrows the atoms' other).
+    pub fn updateEffects(self: *MolRenderer, index: usize, s: *const Structure) !void {
         if (index >= self.models.items.len) return;
         const m = &self.models.items[index];
-        if (m.glow == null or glow.len != m.atom_count) return;
-        try self.writeGlow(m.glow, glow);
-        try self.setLayerGlow(m, .cartoon, cartoon_glow);
-        try self.setLayerGlow(m, .surface, surface_glow);
-        m.any_glow = anyGlowIn(glow) or anyGlowIn(cartoon_glow orelse glow) or anyGlowIn(surface_glow orelse glow);
+        if (m.glow == null or s.atom_glow.len != m.atom_count) return;
+        try self.writeGlow(m.glow, s.atom_glow, s.atom_outline, m.atom_count);
+        inline for (.{ MeshLayer.cartoon, MeshLayer.surface }) |ml| {
+            const layer: structure.Layer = if (ml == .cartoon) .cartoon else .surface;
+            const own_glow = s.layerAttrOwn(.glow, layer);
+            const own_outline = s.layerAttrOwn(.outline, layer);
+            if (own_glow == null and own_outline == null) {
+                try self.setLayerGlow(m, ml, null, null);
+            } else {
+                try self.setLayerGlow(m, ml, own_glow orelse s.atom_glow, own_outline orelse s.atom_outline);
+            }
+        }
+        m.any_glow = anyGlowIn(s.atom_glow) or anyGlowIn(s.layerAttr(.glow, .cartoon)) or anyGlowIn(s.layerAttr(.glow, .surface));
     }
 
     /// Some atom glows: the post pass runs the halo blur.

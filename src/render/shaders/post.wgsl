@@ -221,7 +221,8 @@ fn fs_composite(in: Vary) -> @location(0) vec4<f32> {
     var alpha = u.bg.a;
     if (d < 1.0) {
         alpha = 1.0;
-        col = textureLoad(tex_color, p, 0).rgb;
+        let gcol = textureLoad(tex_color, p, 0);
+        col = gcol.rgb;
         let z = view_pos(p, d).z;
 
         if (u.flags.x > 0.5) {
@@ -254,7 +255,10 @@ fn fs_composite(in: Vary) -> @location(0) vec4<f32> {
             }
         }
 
-        if (u.flags.y > 0.5) {
+        // the G-buffer's alpha is the per-atom outline strength (`outline`); `set outline on`
+        // draws it around everything
+        let want = select(gcol.a, 1.0, u.flags.y > 0.5);
+        if (want > 0.002) {
             // Silhouette: a neighbour that lies farther back than the threshold; the strength ramps
             // with the depth gap so the line is anti-aliased instead of a hard step. Crease: a
             // neighbour at about the same depth whose normal turns away. Eight neighbours at the
@@ -287,7 +291,7 @@ fn fs_composite(in: Vary) -> @location(0) vec4<f32> {
             // thin lines: soften by the fractional part of the width
             edge = edge * clamp(wf, 0.5, 1.0);
             let line = vec3<f32>(0.003, 0.0035, 0.004); // ≈ sRGB (0.04, 0.045, 0.05)
-            col = mix(col, line, edge * 0.9);
+            col = mix(col, line, edge * 0.9 * want);
         }
 
         if (u.params.w > 0.0) {

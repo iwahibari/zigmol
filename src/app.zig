@@ -1371,7 +1371,7 @@ pub const App = struct {
                 const surface_cols: ?[][4]u8 = if (m.surface_color != null) try self.scene.displayColors(self.gpa, i, .surface) else null;
                 defer if (surface_cols) |sc| self.gpa.free(sc);
                 self.renderer.updateColors(i, cols, cartoon_cols, surface_cols);
-                try self.renderer.updateGlow(i, m.atom_glow, m.cartoon_glow, m.surface_glow);
+                try self.renderer.updateEffects(i, m);
                 try self.renderer.updateSelectionLines(i, m); // selection changes arrive as color changes
             }
             d.colors = false;

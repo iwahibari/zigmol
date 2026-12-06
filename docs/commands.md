@@ -17,6 +17,7 @@
 | `hide` | `hide [spec] [repr|atoms]` | Hide a representation (all representations when none is given) | ○ |
 | `color` | `color [spec] <color|scheme|auto> [atom|cartoon|surface|labels]` | Color atoms with a single color or a scheme, for every representation or one of them | ○ |
 | `glow` | `glow [spec] [<0-100>|off] [atom|cartoon|surface]` | Make atoms glow with a soft halo (figures: highlight a ligand or a site); `glow off` clears it | ○ |
+| `outline` | `outline [spec] [on|off|<0-100>] [atom|cartoon|surface]` | Draw a silhouette around atoms of one representation while `set outline` is off; `outline off` clears it | ○ |
 | `transparency` | `transparency [spec] <percent> [surface|cartoon|atom]` | Make a representation of atoms see-through (0 = opaque, 100 = invisible); colors keep it | ○ |
 | `renumber` | `renumber <spec> <+n|-n|start N>` | Shift the residue numbers of the chains touched by spec (+n / -n), or start them at N | ○ |
 | `label` | `label [spec] [residues|atoms|off|text <string>]` | Show residue or atom labels, or remove labels | ○ |
@@ -185,6 +186,28 @@ glow off
 glow sel cartoon
 glow sel 40 surface
 glow off cartoon
+```
+
+### outline
+
+`outline [spec] [on|off|<0-100>] [atom|cartoon|surface]`
+
+Draw a silhouette around atoms of one representation while `set outline` is off; `outline off` clears it
+
+| 引数 | 種類 | 説明 |
+| --- | --- | --- |
+| `spec`（省略可） | spec | atoms (default: the selection, else all) |
+| `strength`（省略可） | text | on (default), off or 0-100 (line darkness); `set outline on` outlines everything |
+| `layer`（省略可） | choice: `atom` / `cartoon` / `surface` | the representation outlined (default: atoms, plus the cartoon / surface layers that already have their own) |
+
+例:
+
+```
+outline ligand
+outline sel on cartoon
+outline protein 50 surface
+outline off
+outline off cartoon
 ```
 
 ### transparency
