@@ -196,7 +196,7 @@ pub const TrajectoryDialog = struct {
         w.popFont();
         c.igSameLine(0, 12 * s);
         w.pushFont(font_ui, theme.font_small);
-        w.textColored(theme.text_muted, "the frames (.xtc / .dcd / .nc) and the structure they belong to; a multi-model .cif / .pdb needs no topology");
+        w.textColored(theme.text_muted, "frames for a structure, or a multi-model .cif / .pdb on its own");
         w.popFont();
         c.igDummy(w.v2(inner_w, 6 * s)); // pins the content width so auto-resize settles on win_w
 
