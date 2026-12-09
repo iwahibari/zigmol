@@ -29,8 +29,8 @@ English: [README.md](README.md)
 
 [Releases](https://github.com/iwahibari/zigmol/releases) からダウンロードします。
 
-- **Ubuntu / Debian**: `sudo apt install ./zigmol_0.5.6_amd64.deb`
-- **Windows**: `zigmol-0.5.6-setup.exe` を実行（ユーザー単位のインストールで管理者権限は不要。署名なしのため SmartScreen の警告が出ます。「詳細情報」→「実行」）
+- **Ubuntu / Debian**: `sudo apt install ./zigmol_0.5.7_amd64.deb`
+- **Windows**: `zigmol-0.5.7-setup.exe` を実行（ユーザー単位のインストールで管理者権限は不要。署名なしのため SmartScreen の警告が出ます。「詳細情報」→「実行」）
 
 ソースから作る場合は Zig 0.17.1 で `zig build`、実行ファイルは `zig-out/bin/zigmol` です。
 

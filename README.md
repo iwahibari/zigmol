@@ -33,8 +33,8 @@ A light, fast molecular structure viewer written in Zig.
 
 Download from [Releases](https://github.com/iwahibari/zigmol/releases).
 
-- **Ubuntu / Debian**: `sudo apt install ./zigmol_0.5.6_amd64.deb`
-- **Windows**: run `zigmol-0.5.6-setup.exe` (installs for the current user, no administrator rights needed; not code-signed: choose "More info" → "Run anyway" at the SmartScreen prompt)
+- **Ubuntu / Debian**: `sudo apt install ./zigmol_0.5.7_amd64.deb`
+- **Windows**: run `zigmol-0.5.7-setup.exe` (installs for the current user, no administrator rights needed; not code-signed: choose "More info" → "Run anyway" at the SmartScreen prompt)
 
 To build from source you need Zig 0.17.1: `zig build` then `zig-out/bin/zigmol`.
 
