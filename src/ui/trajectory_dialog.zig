@@ -1,4 +1,6 @@
 //! File > Open trajectory…: a topology (structure) file and a trajectory file in one form.
+//! A multi-model .cif / .pdb carries its own topology: it opens as a structure whose models
+//! are the frames, and the Topology field is ignored.
 //! Each field has a Browse… button (the file chooser in `pick` mode fills the field). The
 //! topology is prefilled with the structure of the current tab; left as is, only the
 //! trajectory opens (`open x.xtc` attaches to that structure). A different topology opens
@@ -47,10 +49,20 @@ pub const TrajectoryDialog = struct {
         trajectory_only,
         /// Open the topology (new tab when the current one holds models), then the trajectory.
         both,
+        /// A multi-model structure file (.cif / .pdb): open it as the structure, frames included.
+        self_contained,
     };
 
+    /// Structure formats whose models are frames (mmCIF pdbx_PDB_model_num, PDB MODEL records).
+    pub fn selfContained(path: []const u8) bool {
+        const ext = std.fs.path.extension(path);
+        for ([_][]const u8{ ".cif", ".mmcif", ".pdb", ".ent" }) |e| if (std.ascii.eqlIgnoreCase(ext, e)) return true;
+        return false;
+    }
+
     pub fn plan(topo: []const u8, traj: []const u8, current: []const u8) Plan {
-        if (traj.len == 0) return .{ .err = "Choose a trajectory file (.xtc / .dcd / .nc)" };
+        if (traj.len == 0) return .{ .err = "Choose a trajectory file (.xtc / .dcd / .nc, or a multi-model .cif / .pdb)" };
+        if (selfContained(traj)) return .self_contained;
         if (topo.len == 0 or std.mem.eql(u8, topo, current)) {
             if (current.len == 0) return .{ .err = "Choose a topology file (the structure the frames belong to)" };
             return .trajectory_only;
@@ -71,6 +83,21 @@ pub const TrajectoryDialog = struct {
                 return;
             },
             .trajectory_only => {
+                const out = engine.run(.gui, traj_cmd);
+                if (!out.ok) {
+                    d.setError("{s}", .{out.message});
+                    return;
+                }
+            },
+            .self_contained => {
+                // like File > Open: the models of the file are its frames
+                if (engine.scene.models.items.len > 0) {
+                    const t = engine.run(.gui, "tab new");
+                    if (!t.ok) {
+                        d.setError("{s}", .{t.message});
+                        return;
+                    }
+                }
                 const out = engine.run(.gui, traj_cmd);
                 if (!out.ok) {
                     d.setError("{s}", .{out.message});
@@ -169,7 +196,7 @@ pub const TrajectoryDialog = struct {
         w.popFont();
         c.igSameLine(0, 12 * s);
         w.pushFont(font_ui, theme.font_small);
-        w.textColored(theme.text_muted, "the structure the frames belong to, and the frames (.xtc / .dcd / .nc)");
+        w.textColored(theme.text_muted, "the frames (.xtc / .dcd / .nc) and the structure they belong to; a multi-model .cif / .pdb needs no topology");
         w.popFont();
         c.igDummy(w.v2(inner_w, 6 * s)); // pins the content width so auto-resize settles on win_w
 
@@ -177,7 +204,7 @@ pub const TrajectoryDialog = struct {
         d.focus_traj = false;
         var enter = d.row(gpa, engine, fd, "##td-topo", "Topology", "structure file (.pdb / .gro / .cif …)", &d.topo_buf, .open, font_mono, s, false, inner_w);
         c.igDummy(w.v2(0, 4 * s));
-        enter = d.row(gpa, engine, fd, "##td-traj", "Trajectory", "frames (.xtc / .dcd / .nc)", &d.traj_buf, .open_trajectory, font_mono, s, focus, inner_w) or enter;
+        enter = d.row(gpa, engine, fd, "##td-traj", "Trajectory", "frames (.xtc / .dcd / .nc) or a multi-model .cif / .pdb", &d.traj_buf, .open_trajectory, font_mono, s, focus, inner_w) or enter;
         c.igDummy(w.v2(0, 8 * s));
 
         const err = std.mem.sliceTo(&d.error_buf, 0);
@@ -208,4 +235,9 @@ test "plan: trajectory alone attaches, a new topology opens both, empty fields e
     try std.testing.expect(P.plan("cur.pdb", "t.xtc", "cur.pdb") == .trajectory_only);
     try std.testing.expect(P.plan("a.gro", "t.xtc", "cur.pdb") == .both);
     try std.testing.expect(P.plan("a.gro", "t.xtc", "") == .both);
+    // a multi-model structure file needs no topology (and ignores one)
+    try std.testing.expect(P.plan("", "traj.cif", "") == .self_contained);
+    try std.testing.expect(P.plan("a.gro", "models.pdb", "cur.pdb") == .self_contained);
+    try std.testing.expect(P.selfContained("x.mmCIF"));
+    try std.testing.expect(!P.selfContained("x.xtc"));
 }

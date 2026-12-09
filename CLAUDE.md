@@ -258,6 +258,7 @@ Zig製の軽量・高速な分子立体構造ビューア。仕様は docs/SPEC.
   file_dialog.showPick（Verb.pick: 選んだパスを欄のバッファに書くだけ）で native_dialog.Mode.open / open_trajectory（.xtc / .dcd / .nc の
   フィルタ。Mode.isOpen が open 系をまとめる）を開く。Open は TrajectoryDialog.plan: トラジェクトリだけなら `open x.xtc`、トポロジーが今の
   構造と違えば `tab new`（今のタブが空でなければ）→ `open topo` → 裏読みなら OpenRequest.setThen で `open x.xtc` を積み、app.collectLoads が
+  （.cif / .pdb の複数モデル＝フレーム（mmcif.zig / pdb.zig が frames に読む）は selfContained: トポロジー欄を無視して `open` だけ）
   モデルを足した直後に run する（LoadJob.then。タブが非アクティブなら警告して捨てる）。同期読みならその場で続けて run）。
   エージェント（source .chat: チャットと MCP 接続）の `save x.png` / `movie x.gif` / render_to_file は、窓があり（engine.prompt_saves）
   ファイル名にフォルダが無ければ書かずに engine.pending_prompts（SavePrompt: verb・名前・残りの引数）に積み、file_dialog.draw が

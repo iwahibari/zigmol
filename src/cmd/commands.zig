@@ -703,7 +703,7 @@ fn cmdPlay(ctx: *Context, args: *Args) RunError!Result {
         }
     }
     const n = eng.frameCount();
-    if (start and n < 2) return ctx.fail(null, "no trajectory loaded (open a .xtc / .dcd / .nc file first)", .{});
+    if (start and n < 2) return ctx.fail(null, "no trajectory loaded (open a .xtc / .dcd / .nc file, or a multi-model .cif / .pdb, first)", .{});
     if (start) {
         pb.pos = @floatFromInt(eng.currentFrame());
         pb.playing = true;

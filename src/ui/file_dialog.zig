@@ -60,7 +60,7 @@ pub const FileDialog = struct {
     pub const Verb = enum { open, save, movie, pick };
 
     const structure_exts = [_][]const u8{ ".pdb", ".ent", ".cif", ".mmcif", ".sdf", ".sd", ".mol", ".mol2", ".gro", ".zms", ".gz" };
-    const trajectory_exts = [_][]const u8{ ".xtc", ".dcd", ".nc" };
+    const trajectory_exts = [_][]const u8{ ".xtc", ".dcd", ".nc", ".cif", ".mmcif", ".pdb", ".ent" };
 
     pub fn deinit(d: *FileDialog, gpa: std.mem.Allocator) void {
         if (d.native_thread) |t| t.join();
@@ -372,7 +372,7 @@ pub const FileDialog = struct {
         w.pushFont(font_ui, theme.font_small);
         w.textColored(theme.text_muted, switch (d.mode) {
             .open => "PDB / mmCIF / SDF / MOL2 / .zms — or type a PDB id",
-            .open_trajectory => ".xtc / .dcd / .nc — frames for the last structure of this tab",
+            .open_trajectory => ".xtc / .dcd / .nc, or a multi-model .cif / .pdb",
             .save_image => ".png or .ppm",
             .save_session => ".zms",
             .save_html => ".html",

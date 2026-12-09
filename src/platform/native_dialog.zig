@@ -115,7 +115,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.
             argv.append(arena, filename) catch return .{ .problem = "out of memory" };
             const filter: []const u8 = switch (mode) {
                 .open => "--file-filter=Structures and sessions | *.pdb *.ent *.cif *.mmcif *.sdf *.sd *.mol *.mol2 *.gro *.zms *.gz",
-                .open_trajectory => "--file-filter=Trajectories | *.xtc *.dcd *.nc",
+                .open_trajectory => "--file-filter=Trajectories | *.xtc *.dcd *.nc *.cif *.mmcif *.pdb *.ent",
                 .save_image => "--file-filter=Images | *.png *.ppm",
                 .save_session => "--file-filter=zigmol sessions | *.zms",
                 .save_html => "--file-filter=Web pages | *.html *.htm",
@@ -131,7 +131,7 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, env: ?*const std.process.Environ.
             const start = if (mode.isOpen()) dir else (std.fmt.allocPrint(arena, "{s}/{s}", .{ std.mem.trimEnd(u8, dir, "/"), default_name }) catch return .{ .problem = "out of memory" });
             const filter: []const u8 = switch (mode) {
                 .open => "Structures and sessions (*.pdb *.ent *.cif *.mmcif *.sdf *.sd *.mol *.mol2 *.gro *.zms *.gz);;All files (*)",
-                .open_trajectory => "Trajectories (*.xtc *.dcd *.nc);;All files (*)",
+                .open_trajectory => "Trajectories (*.xtc *.dcd *.nc *.cif *.mmcif *.pdb *.ent);;All files (*)",
                 .save_image => "Images (*.png *.ppm);;All files (*)",
                 .save_session => "zigmol sessions (*.zms);;All files (*)",
                 .save_html => "Web pages (*.html *.htm);;All files (*)",
@@ -196,7 +196,7 @@ fn runWindows(gpa: std.mem.Allocator, mode: Mode, start_dir: ?[]const u8, name: 
     // filter: "name\0pattern\0...\0\0" as UTF-16
     const filter_utf8: []const u8 = switch (mode) {
         .open => "Structures and sessions\x00*.pdb;*.ent;*.cif;*.mmcif;*.sdf;*.sd;*.mol;*.mol2;*.gro;*.zms;*.gz\x00All files\x00*.*\x00",
-        .open_trajectory => "Trajectories\x00*.xtc;*.dcd;*.nc\x00All files\x00*.*\x00",
+        .open_trajectory => "Trajectories\x00*.xtc;*.dcd;*.nc;*.cif;*.mmcif;*.pdb;*.ent\x00All files\x00*.*\x00",
         .save_image => "PNG image\x00*.png\x00PPM image\x00*.ppm\x00",
         .save_session => "zigmol session\x00*.zms\x00",
         .save_html => "Web page\x00*.html\x00",
